@@ -471,8 +471,17 @@ static void oq_land(int si) {                     /* slot_wait: the slot's GPU w
     int n = g_oq_used[si];
     static uint64_t r[OQ_MAX];
     if (!g_oq_nev[si]) return;
-    if (n && vkGetQueryPoolResults(V.device, g_oq_pool, (uint32_t)(si * OQ_MAX), (uint32_t)n, sizeof r[0] * (size_t)n, r, 8, VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT) != VK_SUCCESS)
-        memset(r, 0, sizeof r[0] * (size_t)n);
+    if (n) {
+        /* [issue 327] The slot's fence has already signalled in slot_wait. Read without WAIT_BIT first so a lost
+         * device or unwritten query on old Intel Windows drivers (igvk64.dll < 101.5000) does not busy-spin 5+ s
+         * in vkGetQueryPoolResults; retry with WAIT_BIT only on VK_NOT_READY when not on old Intel, and never
+         * swallow VK_ERROR_DEVICE_LOST. */
+        VkResult qr = vkGetQueryPoolResults(V.device, g_oq_pool, (uint32_t)(si * OQ_MAX), (uint32_t)n, sizeof r[0] * (size_t)n, r, 8, VK_QUERY_RESULT_64_BIT);
+        if (qr == VK_NOT_READY && !D.intel_old)
+            qr = vkGetQueryPoolResults(V.device, g_oq_pool, (uint32_t)(si * OQ_MAX), (uint32_t)n, sizeof r[0] * (size_t)n, r, 8, VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT);
+        if (qr == VK_ERROR_DEVICE_LOST) vk_fatal("vkGetQueryPoolResults", qr);
+        if (qr != VK_SUCCESS) memset(r, 0, sizeof r[0] * (size_t)n);
+    }
     for (int i = 0; i < g_oq_nev[si]; i++) {
         OqEv *e = &g_oq_ev[si][i];
         if (e->q >= 0) g_oq_run += r[e->q];
@@ -1201,7 +1210,7 @@ static VkRenderPass rp_get(const RpKey *k0) {
     VkAttachmentDescription atts[9];
     VkAttachmentReference cref[8], dref;
     uint32_t natt = 0;
-    int has_color = 0, has_depth = k.dfmt != 0, any_general = 0;
+    int has_color = 0, has_depth = k.dfmt != 0;
     for (int i = 0; i < k.ncolor; i++) {
         if (k.cfmt[i]) {
             VkImageLayout lay = k.clayout[i] ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
@@ -1213,7 +1222,7 @@ static VkRenderPass rp_get(const RpKey *k0) {
             a->stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE; a->stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
             a->initialLayout = lay; a->finalLayout = lay;
             cref[i].attachment = natt; cref[i].layout = lay;
-            natt++; has_color = 1; if (k.clayout[i]) any_general = 1;
+            natt++; has_color = 1;
         } else {
             cref[i].attachment = VK_ATTACHMENT_UNUSED; cref[i].layout = VK_IMAGE_LAYOUT_UNDEFINED;
         }
@@ -1230,7 +1239,7 @@ static VkRenderPass rp_get(const RpKey *k0) {
         a->stencilStoreOp = (asp & VK_IMAGE_ASPECT_STENCIL_BIT) ? VK_ATTACHMENT_STORE_OP_STORE : VK_ATTACHMENT_STORE_OP_DONT_CARE;
         a->initialLayout = lay; a->finalLayout = lay;
         dref.attachment = natt; dref.layout = lay;
-        natt++; if (k.dlayout) any_general = 1;
+        natt++;
     }
     VkSubpassDescription sub;
     memset(&sub, 0, sizeof sub);
@@ -1240,14 +1249,15 @@ static VkRenderPass rp_get(const RpKey *k0) {
     VkSubpassDependency dep[2];
     uint32_t ndep = 0;
     if (natt) {
-        VkPipelineStageFlags stg = 0; VkAccessFlags acc = 0;
+        /* [issue 327] Always include FRAGMENT_SHADER / SHADER_READ in pDependencies regardless of GENERAL vs OPTIMAL
+         * attachment layouts: pipelines are compiled against the OPTIMAL VkRenderPass (nvn_vk_m4.c), and Vulkan
+         * render-pass compatibility (VUID-vkCmdDraw*-renderPass-02684) requires identical subpass dependencies. */
+        VkPipelineStageFlags stg = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
+        VkAccessFlags acc = VK_ACCESS_SHADER_READ_BIT;
         if (has_color) { stg |= VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT; acc |= VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT; }
         if (has_depth) { stg |= VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT; acc |= VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT; }
-        if (any_general) { stg |= VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT; acc |= VK_ACCESS_SHADER_READ_BIT; }
-        if (stg) {
-            dep[ndep++] = (VkSubpassDependency){VK_SUBPASS_EXTERNAL, 0, stg, stg, acc, acc, 0};
-            dep[ndep++] = (VkSubpassDependency){0, VK_SUBPASS_EXTERNAL, stg, stg, acc, acc, 0};
-        }
+        dep[ndep++] = (VkSubpassDependency){VK_SUBPASS_EXTERNAL, 0, stg, stg, acc, acc, 0};
+        dep[ndep++] = (VkSubpassDependency){0, VK_SUBPASS_EXTERNAL, stg, stg, acc, acc, 0};
     }
     VkRenderPassCreateInfo ci = {VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO};
     ci.attachmentCount = natt; ci.pAttachments = natt ? atts : NULL;
@@ -2253,7 +2263,7 @@ static int pass_begin(void) {
     uint8_t clayout[8] = {0}, dlayout = 0;
     int w = 0, h = 0, samples = 1, has_depth = 0;
     if (R.in_pass) return 1;
-    if (g_split < 0) { const char *e = getenv("WT_VK_SPLIT"); g_split = e ? atoi(e) : strstr(V.props.deviceName, "Turnip") ? 20 : VK_SPLIT_DEFAULT; g_split_dense = !e && !g_split; }      /* Turnip: begin the GPU work while the rest is recorded */
+    if (g_split < 0) { const char *e = getenv("WT_VK_SPLIT"); g_split = e ? atoi(e) : (strstr(V.props.deviceName, "Turnip") || D.intel_old) ? 20 : VK_SPLIT_DEFAULT; g_split_dense = !e && !g_split; }      /* Turnip / old Intel Windows (issue 327): split submissions between passes */
     if (g_split > 0 && R.recording && g_cmd_draws >= g_split) { cmd_submit(NULL, NULL); g_splits++; }      /* round 16: the GPU starts on what is recorded so far (a pass has just ended: nothing is cut in two) */
     cmd_begin();
     R.pass_rs = 0;
