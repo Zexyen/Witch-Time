@@ -153,6 +153,41 @@ fn guard_attachment_blend(im: &Image, entry: i64, lines: &mut [(i64, String)]) {
     }
 }
 
+/// [witchtime] #322: WMB3 material init (f_7100bcd2e8) allocates paramGroups ([x19 + 96], count at [x19 + 104]) from
+/// material + 0x24, then allocates paramBuffers ([x19 + 112]) from material + 0x14 and loops x24 = 0 .. bufs * 16
+/// reading [x27 + x24] from paramGroups without a null or bounds check. Modded WMBs (e.g. Bayonetta 2 Cutscene Watch's
+/// nullMat) can ship +0x14 = 1 with +0x24 = 0; emulators that return 0 on unmapped reads skip via `cbz x8`, while a
+/// native read of 0x0 faults (exit code 4). Exit the loop when paramGroups is null or x24 reaches [x19 + 104] * 16.
+fn guard_material_param_groups(im: &Image, entry: i64, lines: &mut [(i64, String)]) {
+    const ENTRY: i64 = 0x7100bcd2e8;
+    const LOOP_EXIT_BRANCH: i64 = 0x7100bcd488;
+    const LOOP_EXIT: i64 = 0x7100bcd518;
+    const PARAM_GROUPS_LOAD: i64 = 0x7100bcd48c;
+    const PARAM_GROUP_DATA_LOAD: i64 = 0x7100bcd490;
+    const LDR_X27_X19_96: u32 = 0xf940327b;
+    const LDR_X8_X27_X24: u32 = 0xf8786b68;
+
+    if !im.b3 || entry != ENTRY {
+        return;
+    }
+    let done = format!("goto L_{};", hx(LOOP_EXIT));
+    let exit_branch = format!("if (cond(c, 0)) {}", done);
+    if !lines.iter().any(|(pc, stmt)| *pc == LOOP_EXIT_BRANCH && stmt == &exit_branch) {
+        return;
+    }
+    if !lines.iter().any(|(pc, _)| *pc == PARAM_GROUPS_LOAD && im.word(*pc) == LDR_X27_X19_96) {
+        return;
+    }
+    if let Some((pc, stmt)) = lines.iter_mut().find(|(pc, _)| *pc == PARAM_GROUP_DATA_LOAD) {
+        if im.word(*pc) == LDR_X8_X27_X24 {
+            *stmt = format!(
+                "if (!c->x[27] || c->x[24] >= ((uint64_t)rd32(c->x[19] + 104ULL) << 4)) {} {}",
+                done, stmt
+            );
+        }
+    }
+}
+
 /// runtime/options_row.c OPTX_BASE: the page after main's image
 const OPTX_PAGE: i64 = 0x7105a00000;
 
@@ -554,6 +589,7 @@ fn lift_function(cx: &Ctx, plt: &mut Plt, env: &mut FullEnv, entry: i64) -> (Str
     let census = if fps::census_on() { fps::sites(im, entry, end) } else { Vec::new() };
     let mut lines = lines;
     guard_attachment_blend(im, entry, &mut lines);
+    guard_material_param_groups(im, entry, &mut lines);
     for (pc, stmt) in lines.iter_mut().filter(|_| im.b3) {
         if let Some(&(_, r)) = UI_SIZE_SITES.iter().find(|s| s.0 == *pc) {
             for (bits, f) in [("0x44a00000", "wt_ui_w_bits"), ("0x44340000", "wt_ui_h_bits")] {
@@ -870,5 +906,50 @@ mod tests {
             eprintln!("{}the lift is kept in {}: diff -r it with an older build's `wtbuild lift <ELF> <dir> --no-patches`", m, dir.display());
         }
         crate::golden::check("lift_main.txt", &m);
+    }
+
+    #[test]
+    fn guard_material_param_groups_guards_only_matching_b3_site() {
+        let mut patches = HashMap::new();
+        patches.insert(0x7100bcd48c, 0xf940327b);
+        patches.insert(0x7100bcd490, 0xf8786b68);
+        let mk_image = |b3: bool| Image {
+            img: Vec::new(),
+            base: 0x7100000000,
+            file_off: 0,
+            text_size: 0x1323400,
+            rela: 0,
+            relasz: 0,
+            jmprel: 0,
+            pltrelsz: 0,
+            symtab: 0,
+            strtab: 0,
+            patches: patches.clone(),
+            fps_counters: std::collections::HashSet::new(),
+            b3,
+        };
+        let orig = "{  uint64_t a = c->x[27] + ((uint64_t)c->x[24]); c->x[8] = (uint64_t)(rd64(a));  }";
+        let mk_lines = || {
+            vec![
+                (0x7100bcd488, "if (cond(c, 0)) goto L_7100bcd518;".to_string()),
+                (0x7100bcd48c, "{  uint64_t a = c->x[19] + 96ULL; c->x[27] = (uint64_t)(rd64(a));  }".to_string()),
+                (0x7100bcd490, orig.to_string()),
+            ]
+        };
+
+        let mut lines = mk_lines();
+        guard_material_param_groups(&mk_image(true), 0x7100bcd2e8, &mut lines);
+        assert_eq!(
+            lines[2].1,
+            format!("if (!c->x[27] || c->x[24] >= ((uint64_t)rd32(c->x[19] + 104ULL) << 4)) goto L_7100bcd518; {}", orig)
+        );
+
+        let mut non_b3 = mk_lines();
+        guard_material_param_groups(&mk_image(false), 0x7100bcd2e8, &mut non_b3);
+        assert_eq!(non_b3[2].1, orig);
+
+        let mut wrong_entry = mk_lines();
+        guard_material_param_groups(&mk_image(true), 0x7100bcd2ec, &mut wrong_entry);
+        assert_eq!(wrong_entry[2].1, orig);
     }
 }
