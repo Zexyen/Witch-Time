@@ -188,6 +188,28 @@ fn guard_material_param_groups(im: &Image, entry: i64, lines: &mut [(i64, String
     }
 }
 
+/// [witchtime] #343: the model manager's init (f_7100bdb570) stores the new manager in its global (0x7104efdc30) and
+/// only then calls f_7100bd0ce8, which builds the pools and copies the allocators ([manager + 0 .. 24]) last. A file
+/// thread registering a model in between (f_7100bdbd10) takes a model from the pool and allocates with the null
+/// allocator: a read of 0x0 in f_7100cd5160 while the title loads. Store the global after the call instead: until then
+/// such a caller finds no manager and returns, as it does before the init. Nothing f_7100bd0ce8 calls reads the global.
+fn guard_model_manager_publish(im: &Image, entry: i64, lines: &mut [(i64, String)]) {
+    const ENTRY: i64 = 0x7100bdb570;
+    const PUBLISH: i64 = 0x7100bdb6a8;
+    const INIT_CALL: i64 = 0x7100bdb6ac;
+    const PUBLISH_STMT: &str = "{  uint64_t a = c->x[8] + 3120ULL; wr64(a, c->x[21]);  }";
+    const INIT_CALL_STMT: &str = "c->x[30] = 0x7100bdb6b0ULL; f_7100bd0ce8(c);";
+
+    if !im.b3 || entry != ENTRY {
+        return;
+    }
+    let at = |pc: i64, stmt: &str| lines.iter().position(|(p, s)| *p == pc && s == stmt);
+    if let (Some(publish), Some(call)) = (at(PUBLISH, PUBLISH_STMT), at(INIT_CALL, INIT_CALL_STMT)) {
+        lines[publish].1 = ";".to_string();
+        lines[call].1 = format!("{} wr64(0x7104efd000ULL + 3120ULL, c->x[21]);", INIT_CALL_STMT);
+    }
+}
+
 /// runtime/options_row.c OPTX_BASE: the page after main's image
 const OPTX_PAGE: i64 = 0x7105a00000;
 
@@ -590,6 +612,7 @@ fn lift_function(cx: &Ctx, plt: &mut Plt, env: &mut FullEnv, entry: i64) -> (Str
     let mut lines = lines;
     guard_attachment_blend(im, entry, &mut lines);
     guard_material_param_groups(im, entry, &mut lines);
+    guard_model_manager_publish(im, entry, &mut lines);
     for (pc, stmt) in lines.iter_mut().filter(|_| im.b3) {
         if let Some(&(_, r)) = UI_SIZE_SITES.iter().find(|s| s.0 == *pc) {
             for (bits, f) in [("0x44a00000", "wt_ui_w_bits"), ("0x44340000", "wt_ui_h_bits")] {
@@ -951,5 +974,42 @@ mod tests {
         let mut wrong_entry = mk_lines();
         guard_material_param_groups(&mk_image(true), 0x7100bcd2ec, &mut wrong_entry);
         assert_eq!(wrong_entry[2].1, orig);
+    }
+
+    #[test]
+    fn guard_model_manager_publish_stores_the_global_after_the_init() {
+        let mk_image = |b3: bool| Image {
+            img: Vec::new(),
+            base: 0x7100000000,
+            file_off: 0,
+            text_size: 0x1323400,
+            rela: 0,
+            relasz: 0,
+            jmprel: 0,
+            pltrelsz: 0,
+            symtab: 0,
+            strtab: 0,
+            patches: HashMap::new(),
+            fps_counters: std::collections::HashSet::new(),
+            b3,
+        };
+        let publish = "{  uint64_t a = c->x[8] + 3120ULL; wr64(a, c->x[21]);  }";
+        let call = "c->x[30] = 0x7100bdb6b0ULL; f_7100bd0ce8(c);";
+        let mk_lines = || vec![(0x7100bdb6a8, publish.to_string()), (0x7100bdb6ac, call.to_string())];
+
+        let mut lines = mk_lines();
+        guard_model_manager_publish(&mk_image(true), 0x7100bdb570, &mut lines);
+        assert_eq!(lines[0].1, ";");
+        assert_eq!(lines[1].1, format!("{} wr64(0x7104efd000ULL + 3120ULL, c->x[21]);", call));
+
+        let mut non_b3 = mk_lines();
+        guard_model_manager_publish(&mk_image(false), 0x7100bdb570, &mut non_b3);
+        assert_eq!(non_b3, mk_lines());
+
+        let mut other_call = mk_lines();
+        other_call[1].1 = "c->x[30] = 0x7100bdb6b0ULL; f_7100bd0cec(c);".to_string();
+        let expected = other_call.clone();
+        guard_model_manager_publish(&mk_image(true), 0x7100bdb570, &mut other_call);
+        assert_eq!(other_call, expected);
     }
 }
