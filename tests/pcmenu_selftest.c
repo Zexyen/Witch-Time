@@ -198,13 +198,18 @@ int main(int argc, char **argv) {
     assert(!g_quit_ask && activate(quit, 1) && !g_quits && activate(quit, 1) && g_quits == 1);
     g_sel = quit; g_ver++;
     panel(dir, "quit_1280x720", 1280, 720);
+    { int n = 0; for (int i = 0; i < NROW; i++) n += g_row_y[i] >= 0; assert(n == PCM_VIS && g_row_y[quit] >= 0 && g_row_y[0] < 0 && g_bar_n > PCM_VIS); }      /* scrolled to the last row */
     AcquireSRWLockExclusive(&g_lock); page_go(0); g_ver++; ReleaseSRWLockExclusive(&g_lock);
     /* the Controls page. No layout yet: the game's type shows; a change makes a layout from it, and the button that had it moves */
     int row[16], preset = -1, chr = -1;
     for (int i = 0; i < NROW; i++) { if (k_rows[i].apply == A_BIND) row[k_rows[i].slot] = i; if (k_rows[i].apply == A_PRESET) preset = i; if (k_rows[i].apply == A_CHAR) chr = i; }
-    assert(!row_on(row[RB_ZR]) && row_on(0));
+    int bp = row_of("button_prompts"), rb = row_of("controls");      /* the Controls page: the pad's rows and the way to the buttons, nothing else */
+    assert(!row_on(row[RB_ZR]) && row_on(0) && !row_on(bp) && !row_on(rb));
     AcquireSRWLockExclusive(&g_lock); page_go(1); g_ver++; ReleaseSRWLockExclusive(&g_lock);
-    assert(row_on(row[RB_ZR]) && !row_on(0) && g_sel == chr && g_cur[preset] == 0);
+    { int n = 0; for (int i = 0; i < NROW; i++) n += row_on(i); assert(n == 4 && row_on(bp) && row_on(rb) && g_sel == bp); }
+    panel(dir, "controls_tab_1280x720", 1280, 720);
+    AcquireSRWLockExclusive(&g_lock); assert(activate(rb, 1) && g_page == 2); g_ver++; ReleaseSRWLockExclusive(&g_lock);
+    assert(row_on(row[RB_ZR]) && !row_on(0) && !row_on(bp) && g_sel == chr && g_cur[preset] == 0);
     panel(dir, "controls_1920x1080", 1920, 1080);
     panel(dir, "controls_1280x720", 1280, 720);
     assert(!strcmp(val_name(row[RB_ZR]), "RT") && !strcmp(val_name(row[0]), "A"));        /* an Xbox pad, by letter */
@@ -222,8 +227,8 @@ int main(int argc, char **argv) {
     g_pad = 1u << 2; Sleep(100); assert(g_cap >= 0);       /* held from before */
     g_pad = 0; Sleep(100); g_pad = 1u << 3; Sleep(100); assert(g_cap < 0 && g_saved[0][RB_ZR] == 3 && rb_valid(g_saved[0]));
     g_pad = 0; Sleep(100);
-    assert(g_sel == row[RB_ZR] && g_page == 1);
-    /* back: to the first page, not out of the panel */
+    assert(g_sel == row[RB_ZR] && g_page == 2);
+    /* the first page again */
     AcquireSRWLockExclusive(&g_lock); page_go(0); g_ver++; ReleaseSRWLockExclusive(&g_lock);
     /* closing: every player reads an idle pad until that player has let go (player 2 = a keyboard holding Esc = Plus) */
     InterlockedExchange(&g_open, 0); Sleep(200);           /* the menu's thread ends: what it does at a close */
