@@ -32,6 +32,14 @@ int nnpad_prompts_by_letter(void) { return 0; }
 int nnpad_bind_get(int ch, unsigned char *o) { (void)ch; (void)o; return 0; }
 int nnpad_bind_set(int ch, const unsigned char *b) { (void)ch; (void)b; return 1; }
 int options_control_type(int ch) { (void)ch; return 0; }
+int nnhid_menu_any_vk(void) { return 0; }
+int display_mouse_wheel_take(void) { return 0; }
+int nnpad_mouse_cam_set(const char *v) { (void)v; return 1; }
+int nnpad_mouse_sens_set(const char *v) { (void)v; return 1; }
+int nnpad_mouse_inv_set(const char *v) { (void)v; return 1; }
+int nnpad_kb_vk(int idx) { (void)idx; return 0; }
+int nnpad_kb_set(int idx, int vk) { (void)idx; (void)vk; return 1; }
+int nnpad_kb_reset(void) { return 1; }
 static void save(const char *path) {
     FILE *f = fopen(path, "wb");
     int w = g_pw, h = g_ph; unsigned off = 54, size = off + (unsigned)w * h * 4;

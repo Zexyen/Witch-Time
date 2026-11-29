@@ -19,7 +19,22 @@ int display_window_apply(void) { g_win_applied++; return 1; }
 static int g_quits;
 void display_quit(void) { g_quits++; }
 void display_mouse_want(int on) { (void)on; }
-int nnpad_mouse_cfg(float *s, int *i) { (void)s; (void)i; return 0; }
+/* issue 338: the keyboard's bindings, as nnpad_sdl.c keeps them (first | second << 8) */
+#define TKB2(a, b) ((a) | ((b) << 8))
+static const int g_tkb_def[25] = {TKB2(VK_RBUTTON, VK_RETURN), TKB2(VK_SPACE, VK_BACK), VK_LBUTTON, 'E', 'C', TKB2(VK_MBUTTON, 'V'),
+    'R', 'F', TKB2('Q', VK_XBUTTON1), VK_LSHIFT, VK_ESCAPE, VK_TAB, TKB2(VK_LEFT, '1'), TKB2(VK_UP, '2'), TKB2(VK_RIGHT, '3'), TKB2(VK_DOWN, 'T'),
+    'A', 'W', 'D', 'S', 'J', 'I', 'L', 'K', VK_LCONTROL};
+static int g_tkb[25], g_mcam = 1, g_minv, g_any_vk;
+static float g_msens = 1.0f;
+int nnpad_mouse_cfg(float *s, int *i) { *s = g_msens; *i = g_minv; return g_mcam; }
+int nnpad_mouse_cam_set(const char *v) { g_mcam = !strcmp(v, "on"); return 1; }
+int nnpad_mouse_sens_set(const char *v) { g_msens = (float)atof(v); return 1; }
+int nnpad_mouse_inv_set(const char *v) { g_minv = !strcmp(v, "on"); return 1; }
+int nnpad_kb_vk(int idx) { return g_tkb[idx]; }
+int nnpad_kb_set(int idx, int vk) { g_tkb[idx] = vk; return 1; }
+int nnpad_kb_reset(void) { memcpy(g_tkb, g_tkb_def, sizeof g_tkb); g_mcam = 1; g_msens = 1.0f; g_minv = 0; return 1; }
+int nnhid_menu_any_vk(void) { return g_any_vk; }
+int display_mouse_wheel_take(void) { return 0; }
 static const char *g_prompts = "playstation";
 const char *nnpad_prompts_setting(void) { return g_prompts; }
 int nnpad_prompts_set(const char *val) { g_prompts = val; return 1; }
@@ -67,6 +82,7 @@ static void panel(const char *dir, const char *name, int W, int H) {
 }
 
 int main(int argc, char **argv) {
+    memcpy(g_tkb, g_tkb_def, sizeof g_tkb);
     const char *dir = argc > 1 ? argv[1] : "/tmp";
     char ini[300], buf[64];
     snprintf(ini, sizeof ini, "%s/graphics_test.ini", dir);
@@ -206,7 +222,7 @@ int main(int argc, char **argv) {
     int bp = row_of("button_prompts"), rb = row_of("controls");      /* the Controls page: the pad's rows and the way to the buttons, nothing else */
     assert(!row_on(row[RB_ZR]) && row_on(0) && !row_on(bp) && !row_on(rb));
     AcquireSRWLockExclusive(&g_lock); page_go(1); g_ver++; ReleaseSRWLockExclusive(&g_lock);
-    { int n = 0; for (int i = 0; i < NROW; i++) n += row_on(i); assert(n == 4 && row_on(bp) && row_on(rb) && g_sel == bp); }
+    { int n = 0; for (int i = 0; i < NROW; i++) n += row_on(i); assert(n == 5 && row_on(bp) && row_on(rb) && g_sel == bp); }
     panel(dir, "controls_tab_1280x720", 1280, 720);
     AcquireSRWLockExclusive(&g_lock); assert(activate(rb, 1) && g_page == 2); g_ver++; ReleaseSRWLockExclusive(&g_lock);
     assert(row_on(row[RB_ZR]) && !row_on(0) && !row_on(bp) && g_sel == chr && g_cur[preset] == 0);
@@ -228,6 +244,30 @@ int main(int argc, char **argv) {
     g_pad = 0; Sleep(100); g_pad = 1u << 3; Sleep(100); assert(g_cap < 0 && g_saved[0][RB_ZR] == 3 && rb_valid(g_saved[0]));
     g_pad = 0; Sleep(100);
     assert(g_sel == row[RB_ZR] && g_page == 2);
+    /* issue 338: the keys' page. A key taken from another action changes places with it, and that action keeps its second key */
+    {
+        int kbr = row_of("kb_controls"), rst = row_of("kb_reset"), sens = row_of("mouse_sensitivity"), kick = row_of("kb_kick"), dodge = row_of("kb_dodge"), camr = row_of("kb_cam_r");
+        AcquireSRWLockExclusive(&g_lock); page_go(1); assert(row_on(kbr) && activate(kbr, 1) && g_page == 3 && g_sel == rst && !row_on(kbr)); g_ver++; ReleaseSRWLockExclusive(&g_lock);
+        { int n = 0; for (int i = 0; i < NROW; i++) n += row_on(i); assert(n == 29); }
+        panel(dir, "keys_1280x720", 1280, 720);
+        change(sens, 1, 0); assert(fabsf(g_msens - 1.25f) < 0.01f);
+        change(kick, 1, 0); change(kick, -1, 1); assert(g_tkb[0] == g_tkb_def[0]);      /* left / right step through nothing on a key row */
+        AcquireSRWLockExclusive(&g_lock); g_sel = dodge; g_kb_col = 0; activate(dodge, 1); ReleaseSRWLockExclusive(&g_lock);
+        assert(g_cap == dodge && g_cap_col == 0);
+        g_any_vk = VK_RETURN; Sleep(100); assert(g_cap == dodge);      /* held from before (the Enter that opened it) */
+        g_any_vk = 0; Sleep(100); g_any_vk = VK_RBUTTON; Sleep(100); g_any_vk = 0; Sleep(100);
+        assert(g_cap < 0 && g_tkb[RB_ZR] == VK_RBUTTON && g_tkb[0] == TKB2(VK_LSHIFT, VK_RETURN) && g_sel == dodge);      /* Mouse 2 and LShift changed places; Enter still confirms */
+        AcquireSRWLockExclusive(&g_lock);
+        kb_assign(0, 0, VK_RETURN); assert(g_tkb[0] == TKB2(VK_RETURN, VK_LSHIFT));      /* a row's own other key: the two change places */
+        kb_assign(0, 1, 0); assert(g_tkb[0] == VK_RETURN);                              /* Del */
+        kb_assign(0, 1, 'K'); assert(g_tkb[0] == TKB2(VK_RETURN, 'K') && g_tkb[23] == 0);      /* a second key taken from a row with one key: that row is left without */
+        g_sel = camr; g_kb_col = 1; g_ver++;
+        ReleaseSRWLockExclusive(&g_lock);
+        panel(dir, "keys_end_1280x720", 1280, 720);
+        assert(g_scroll == 29 - PCM_VIS && g_row_y[camr] >= 0 && g_row_y[rst] < 0 && g_pill_x[camr][1] > g_pill_x[camr][0]);
+        assert(activate(rst, 1) && g_tkb[0] != g_tkb_def[0] && !strcmp(val_name(rst), "Press again to reset"));
+        assert(activate(rst, 1) && !memcmp(g_tkb, g_tkb_def, sizeof g_tkb) && g_mcam && fabsf(g_msens - 1.0f) < 0.01f && g_cur[kick] == g_tkb_def[0]);
+    }
     /* the first page again */
     AcquireSRWLockExclusive(&g_lock); page_go(0); g_ver++; ReleaseSRWLockExclusive(&g_lock);
     /* closing: every player reads an idle pad until that player has let go (player 2 = a keyboard holding Esc = Plus) */
