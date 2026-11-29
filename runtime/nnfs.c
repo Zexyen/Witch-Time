@@ -85,6 +85,7 @@ static void fs_lock(void) {
 }
 static void fs_unlock(void) { LeaveCriticalSection(&g_fs_lock); }
 
+static void builtin_mods_init(void);
 static void rom_mods_init(void);
 static void rom_mods_layers(const char *dir, const char *prompt);
 static int g_pkz_tops;
@@ -94,6 +95,7 @@ static void fs_roots(void) {
     strncpy(g_rom_root, env && env[0] ? env : "..\\romfs", MAX_PATH - 1);
     strncpy(g_user_root, user && user[0] ? user : "..\\userdata", MAX_PATH - 1);
     CreateDirectoryA(g_user_root, NULL);
+    builtin_mods_init();
     rom_mods_init();
     if (!g_pkz_tops) rom_mods_layers("", "");             /* #278: no mods folder, or none on: the archives' names are still hidden */
 }
@@ -549,6 +551,40 @@ static void rom_mods_layers(const char *dir, const char *prompt) {
                    "folder named like its archive (romfs\\pl_000\\pl\\... for pl_000.pkz)\n", name, unused, first);
         trace_printf("     romfs mod %d (first wins): %s, %d files, %d replace the game's, %d inside archives\n", i, g_rom_mod[i], files[i], repl[i], mf->n - unused);
     }
+}
+#include "training_mod.h"
+__declspec(dllimport) extern volatile int game_training_inf_hp;   /* game_shim_eh.c */
+
+/* Built-in runtime mods toggled in config/mods.ini (default off); read even when no mods/ folder exists. */
+static void builtin_mods_init(void) {
+    const char *env = getenv("WT_TRAINING_INF_HP");
+    if (env && env[0]) {
+        game_training_inf_hp = wt_training_mod_val_on(env);
+        printf("builtin mods: %s is %s (WT_TRAINING_INF_HP)\n", WT_MOD_TRAINING_INF_HP_KEY, game_training_inf_hp ? "on" : "off");
+        return;
+    }
+    const char *mods_env = getenv("WT_MODS");
+    if (mods_env && (!_stricmp(mods_env, "none") || !strcmp(mods_env, "0"))) {
+        game_training_inf_hp = 0;
+        return;
+    }
+    char ini_path[MAX_PATH], val[32] = "";
+    mods_ini_path(ini_path);
+    FILE *f = fopen(ini_path, "rb");
+    if (f) {
+        fseek(f, 0, SEEK_END); long sz = ftell(f); fseek(f, 0, SEEK_SET);
+        char *ini = calloc(1, (size_t)(sz > 0 ? sz : 0) + 1);
+        if (ini) {
+            if (sz > 0) fread(ini, 1, (size_t)sz, f);
+            mods_ini_get(ini, "mods", WT_MOD_TRAINING_INF_HP_KEY, val, sizeof val);
+            if (!val[0]) mods_ini_get(ini, "", WT_MOD_TRAINING_INF_HP_KEY, val, sizeof val);
+            free(ini);
+        }
+        fclose(f);
+    }
+    game_training_inf_hp = wt_training_mod_val_on(val);
+    if (game_training_inf_hp)
+        printf("builtin mods: %s is on (mods.ini)\n", WT_MOD_TRAINING_INF_HP_KEY);
 }
 static void rom_mods_init(void) {
     const char *env = getenv("WT_MODS");

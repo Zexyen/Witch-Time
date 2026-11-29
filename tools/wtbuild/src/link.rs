@@ -183,6 +183,7 @@ const GAME_EXPORTS: (&[&str], &[&str]) = (
         "game_presence",
         "game_hud_centre",
         "game_opt_five",
+        "game_training_inf_hp",
         "game_fsr_w",
         "game_fsr_h",
         "game_fsr_phases",

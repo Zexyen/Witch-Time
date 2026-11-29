@@ -194,7 +194,7 @@
 		<h2>Mods</h2>
 		<div class="flourish"></div>
 		<p>Each mod sits in its own folder in the mods folder: code patches (<em>.pchtxt</em>, <em>.ips</em>) or a romfs folder. Turn them on or off here.</p>
-		<p>Data mods apply at the next start. Code mods rebuild from the mods step.</p>
+		<p>Built-in and data mods apply at the next start. Code mods rebuild from the mods step.</p>
 		<div class="actions">
 			<div class="btn primary" id="mods_apply" data-if="mods_rebuild" data-event-click="start_build()"><div class="fill"></div><span>Apply and rebuild</span></div>
 			<div class="btn" id="mods_open" data-class-autofocus="mods.size == 0" data-event-click="open_mods()"><div class="fill"></div><span>Open mods folder</span></div>

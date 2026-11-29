@@ -47,8 +47,8 @@ the build tool only ("Build (macOS)").
   progress. Stop sends SIGTERM (on Windows it ends the build's job object); the next build resumes.
 - **Button hints.** The footer shows the game's own prompts (`gen:glyph`, drawn by `runtime/prompt_art.h`): those of the
   device used last, or of `button_prompts` in `config/controllers.ini` when that names one (read at start).
-- **Mods.** Listed with `wtbuild mods-tree`; switches are written to `config/mods.ini` (the rules: `tools/wtbuild/README.md`, "Mods"). Code mods need a rebuild
-  from the mods step, data mods apply at the next start.
+- **Mods.** Built-in runtime mods plus mods from `mods/` listed with `wtbuild mods-tree`; switches are written to `config/mods.ini` (the rules: `tools/wtbuild/README.md`, "Mods"). Code mods need a rebuild
+  from the mods step, built-in and data mods apply at the next start.
 - **Converted textures.** After a build that succeeds, `wtbuild textures` (#54) runs on the build screen unless `bc7_textures`
   is off or the drive lacks the room, which the screen says. It can be stopped; Settings shows its size and continues it.
   Remove sets `bc7_textures = off`, which later builds respect, and deletes `build/cache/bc7`.
