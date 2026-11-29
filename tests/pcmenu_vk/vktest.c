@@ -77,6 +77,7 @@ static int g_sc_src;
 static void pcm_upload(int wait); static void pcm_vk_draw(VkImage tgt); static void pcm_vk_free(void);
 #include "../../runtime/nvn_vk_pcmenu.c"
 void t_setup(int which, int anim);
+void t_perf_tick(int fps, double ms);
 static void save_bmp(const char *path, const uint8_t *px, int w, int h) {
     FILE *f = fopen(path, "wb"); unsigned off = 54, size = off + (unsigned)w * h * 4;
     unsigned char hd[54] = {'B','M', size, size >> 8, size >> 16, size >> 24, 0,0,0,0, off,0,0,0, 40,0,0,0, w, w >> 8, w >> 16, w >> 24, h, h >> 8, h >> 16, h >> 24, 1,0, 32,0, 0,0,0,0};
@@ -106,12 +107,14 @@ int main(int argc, char **argv) {
     t_setup(which, anim);
     /* the CPU composition, as a reference */
     uint8_t *cpu = malloc((size_t)W * H * 4), *gpu = malloc((size_t)W * H * 4);
-    { int r[4]; unsigned gen; pcmenu_gpu(0); if (!pcmenu_panel_size(W, H, r, &gen)) { printf("no panel\n"); return 1; } pcmenu_panel_read(cpu, r[2], r[3]); }
+    int r_ref[4] = {0, 0, W, H};
+    { unsigned gen; pcmenu_gpu(0); if (!pcmenu_panel_size(W, H, r_ref, &gen)) { printf("no panel\n"); return 1; } pcmenu_panel_read(cpu, r_ref[2], r_ref[3]); }
     /* the GPU path: the target image in TRANSFER_DST as the swapchain image is, the panel drawn over it, read back */
     VkImage tgt; VMem tmem; VkImageView tview;
     cmd_begin();
     pcm_upload(1);
-    if (!g_gpu.on) { printf("GPU path not taken\n"); return 1; }
+    if (which != 2 && !g_gpu.on) { printf("GPU path not taken\n"); return 1; }
+    if (which == 2 && (!g_pcm.ready || g_pcm.panel != 2)) { printf("perf overlay not uploaded\n"); return 1; }
     pcm_image_new(W, H, VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, &tgt, &tmem, &tview);
     image_barrier(tgt, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
     VkClearColorValue z = {{1, 0, 1, 1}}; VkImageSubresourceRange sr = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
@@ -123,11 +126,20 @@ int main(int argc, char **argv) {
         uint8_t *g = gm.map;
         for (int y = 0; y < H; y++) for (int x = 0; x < W; x++) { uint8_t *p = g + ((size_t)y * W + x) * 4; int grid = x % 80 < 2 || y % 80 < 2; p[0] = grid ? 255 : 40 + 160 * x / W; p[1] = grid ? 255 : 60 + 120 * y / H; p[2] = grid ? 255 : 120; p[3] = 255; }
     }
+    int cur0 = g_pcm.cur;
     for (int pass = 0; pass < 3; pass++) {         /* three presents: the uploads in the first, then the steady state */
         if (gbuf) { xfer_wait(); vkCmdCopyBufferToImage(R.cmd, gbuf, tgt, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &gc); }      /* (as a present blits the game's frame first) */
         pcm_vk_draw(tgt);
-        if (pass < 2) { cmd_run(); cmd_begin(); pcm_upload(1); }
+        if (pass < 2) {
+            cmd_run(); cmd_begin();
+            if (which == 2 && pass == 1) {
+                t_perf_tick(59, 16.95);
+                unsigned gen; pcmenu_panel_size(W, H, r_ref, &gen); pcmenu_panel_read(cpu, r_ref[2], r_ref[3]);
+            }
+            pcm_upload(1);
+        }
     }
+    if (which == 2 && g_pcm.cur == cur0) { printf("perf overlay did not flip staging slot\n"); return 1; }
     VMem rb; VkBuffer rbuf = vbuf_new((uint64_t)W * H * 4, VK_BUFFER_USAGE_TRANSFER_DST_BIT, &rb);
     image_barrier(tgt, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
     VkBufferImageCopy c; memset(&c, 0, sizeof c); c.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT; c.imageSubresource.layerCount = 1; c.imageExtent.width = W; c.imageExtent.height = H; c.imageExtent.depth = 1;
@@ -144,6 +156,21 @@ int main(int argc, char **argv) {
     }
     /* compare */
     long bad = 0, worst = 0; double sum = 0; uint8_t *diff = calloc((size_t)W * H, 4);
+    if (which == 2) {
+        for (int y = 0; y < r_ref[3]; y++) for (int x = 0; x < r_ref[2]; x++) {
+            const uint8_t *cp = cpu + ((size_t)y * r_ref[2] + x) * 4;
+            const uint8_t *gp = gpu + ((size_t)(r_ref[1] + y) * W + (r_ref[0] + x)) * 4;
+            int d = 0; for (int k = 0; k < 3; k++) { int e = abs(cp[k] - gp[k]); if (e > d) d = e; }
+            sum += d; if (d > worst) worst = d; if (d > 0) bad++;
+            size_t di = ((size_t)(r_ref[1] + y) * W + (r_ref[0] + x)) * 4;
+            diff[di] = diff[di + 1] = diff[di + 2] = d > 255 ? 255 : d * 4 > 255 ? 255 : d * 4;
+        }
+        long n_px = (long)r_ref[2] * r_ref[3];
+        printf("%dx%d screen 2 (perf %dx%d at %d,%d): worst channel difference %ld, mean %.3f, mismatched pixels: %ld of %ld\n", W, H, r_ref[2], r_ref[3], r_ref[0], r_ref[1], worst, sum / (double)n_px, bad, n_px);
+        snprintf(nm, sizeof nm, "gpu%d.bmp", which); save_bmp(nm, gpu, W, H);
+        pcm_vk_free();
+        return bad ? 1 : 0;
+    }
     float sc = (float)W / 1280 < (float)H / 720 ? (float)W / 1280 : (float)H / 720; if (sc < 0.45f) sc = 0.45f;      /* (scale_of) */
     for (long i = 0; i < (long)W * H; i++) {
         if (which == 1 && (i % W) < 360 * sc + (i / W) * 0.4040f + 1) continue;      /* left of the panel's edge the game shows: the CPU fallback's flat indigo is not compared */
