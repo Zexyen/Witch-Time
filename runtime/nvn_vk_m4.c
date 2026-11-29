@@ -187,12 +187,21 @@ static int fs_ordered_filter(int len, uint64_t code_hash) {
     return (len == 1040 && code_hash == 0x89a1fad9a86ac3ceULL) ||
            (len == 5968 && code_hash == 0x1e227fc7f1b56424ULL);
 }
+static int cs_no_wave(void) {
+    return D.no_wave || (D.sg_known && (!(D.sg_stages & VK_SHADER_STAGE_COMPUTE_BIT) ||
+           (D.sg_ops & (VK_SUBGROUP_FEATURE_BASIC_BIT | VK_SUBGROUP_FEATURE_ARITHMETIC_BIT)) != (VK_SUBGROUP_FEATURE_BASIC_BIT | VK_SUBGROUP_FEATURE_ARITHMETIC_BIT)));
+}
 static uint64_t ssrc_hb(const SSrc *o) {
     uint32_t ver = MX_VK_VERSION, ld = vk_loopdebug();
     uint64_t h = fnv(0xcbf29ce484222325ULL ^ (uint64_t)o->stage, o->code, (size_t)o->code_len);
     int seq = D.seq_all || (o->stage == 1 && fs_ordered_filter(o->code_len, h));
-    if (o->stage == 5) { h = fnv(h, o->local, sizeof o->local); h = fnv(h, &o->smem, 4); h = fnv(h, &o->lmem, 4); }
-    if (o->stage == 5) h = fnv(h, "cs2", 3);      /* [issue 163] the compute stages' own version (BAR outside the dispatcher), as tess2 below */
+    if (o->stage == 5) {
+        h = fnv(h, o->local, sizeof o->local); h = fnv(h, &o->smem, 4); h = fnv(h, &o->lmem, 4);
+        const char *e_cs = getenv("WT_MX_CSSEQ");
+        if (e_cs && !atoi(e_cs)) h = fnv(h, "cs2w", 4);
+        else h = fnv(h, "cs3", 3);      /* [issue 251] in-order non-looping compute stages + per-invocation write-mask accumulator (was cs2 for issue 163) */
+        if (cs_no_wave()) h = fnv(h, "nw1", 3);
+    }
     if (o->stage == 4) h = fnv(h, o->tess, sizeof o->tess);      /* [witchtime] the mode is part of the evaluation stage's text */
     if (o->stage == 3 || o->stage == 4) h = fnv(h, "tess2", 5);    /* [witchtime] the tessellation stages' own version: change it when their text changes (not MX_VK_VERSION: that makes every stage again) */
     if (o->cdata) h = fnv(h ^ o->cdata_size, o->cdata, o->cdata_size);
@@ -478,6 +487,7 @@ static void vstage_build(VStage *v, const SSrc *src) {
             in.seq_all = fs_ordered_filter(src->code_len, fnv(0xcbf29ce484222325ULL ^ 1, src->code, (size_t)src->code_len));
         if (s == 5) {                              /* compute has a layout of its own (design, section 4): the bindings of stage 0 */
             in.binding_base = 0; in.ssbo_base = 20; in.tex_base = 0; in.image_base = 32; in.wmask_binding = 38; in.track_writes = 1;
+            if (cs_no_wave()) in.no_wave = 1;
             memcpy(in.local_size, src->local, sizeof in.local_size); in.smem_bytes = src->smem; in.lmem_bytes = src->lmem;
         }
         if (s == 4) { in.tess_prim = src->tess[0]; in.tess_spacing = src->tess[1]; in.tess_point = src->tess[2]; in.tess_order = src->tess[3]; }

@@ -83,18 +83,44 @@ int main(int argc, char **argv) {
     ok = ok && n && strstr(n, "if (p1) { if (true) discard; }") && !strstr(n, "mx_kill = true") && !strstr(n, "while (");
     if (!ok && k) puts(k);
     if (!ok && n) puts(n);
-    /* [issue 163] a compute BAR leaves the dispatcher: barrier() stands once, in a loop of a fixed count, never inside the switch;
+    /* [issue 163 / issue 251] a compute BAR without back-edges runs its blocks in order with barrier() at top level
+     * right before the resume block (no switch, no for-loop unroll); WT_MX_CSSEQ=0 keeps the issue 163 fixed-count loop;
      * with a step back in the stage the old text stays */
     uint64_t bar = 0xf0a8000000000000ull | 1ull << 39 | 1ull << 43 | 1ull << 44 | 7ull << 16;
     uint64_t b1[4] = {0, bar, 0x50b0000000000f00ull | 7ull << 16, 0xe30000000000000full | 7ull << 16};                          /* BAR, NOP, EXIT */
     uint64_t b2[4] = {0, bar, 0xe24000000000000full | (uint64_t)(-16 & 0xffffff) << 20, 0xe30000000000000full | 7ull << 16};    /* BAR, @P0 BRA to it, EXIT */
     char *cb = translate(5, (const uint8_t *)b1, sizeof b1, 0), *cl = translate(5, (const uint8_t *)b2, sizeof b2, 0);
-    const char *sw = cb ? strstr(cb, "switch (pc)") : NULL, *first = cb ? strstr(cb, "barrier();") : NULL;
-    int bok = sw && first && first < sw && !strstr(first + 1, "barrier();") && strstr(cb, "for (uint mx_b = 0u; mx_b <= 1u; mx_b++) {") &&
-              strstr(cb, "{ mx_bar = true; pc = 2u; continue; }") && strstr(cb, "case 2u:") && strstr(cb, "while (pc != 0u && !mx_bar)") &&
-              cl && !strstr(cl, "mx_bar") && strstr(cl, "barrier();");
+    const char *b_first = cb ? strstr(cb, "barrier();") : NULL, *b_blk2 = cb ? strstr(cb, "do { if (pc != 2u) continue;") : NULL;
+    int bok = cb && !strstr(cb, "switch (pc)") && !strstr(cb, "mx_bar") && b_first && b_blk2 && b_first < b_blk2 && !strstr(b_first + 1, "barrier();") &&
+              strstr(cb, "{ pc = 2u; continue; }") && cl && !strstr(cl, "mx_bar") && strstr(cl, "barrier();");
+    putenv("WT_MX_CSSEQ=0");
+    char *cb_old = translate(5, (const uint8_t *)b1, sizeof b1, 0);
+    putenv("WT_MX_CSSEQ=1");
+    const char *sw = cb_old ? strstr(cb_old, "switch (pc)") : NULL, *first = cb_old ? strstr(cb_old, "barrier();") : NULL;
+    bok = bok && sw && first && first < sw && !strstr(first + 1, "barrier();") && strstr(cb_old, "for (uint mx_b = 0u; mx_b <= 1u; mx_b++) {") &&
+          strstr(cb_old, "{ mx_bar = true; pc = 2u; continue; }") && strstr(cb_old, "case 2u:") && strstr(cb_old, "while (pc != 0u && !mx_bar)");
     if (!bok && cb) puts(cb);
+    if (!bok && cb_old) puts(cb_old);
     ok = ok && bok;
+    /* [issue 251] compute track_writes accumulates mx_wml in mx_stg and flushes once at exit via mx_wm_flush() */
+    {
+        uint64_t stg_w[4] = {0,
+            0xeed8000000000000ull | 4ull << 48 | 1ull << 8,                 /* STG r0, [r1] */
+            0x50b0000000000f00ull | 7ull << 16,                             /* NOP */
+            0xe30000000000000full | 7ull << 16};                            /* EXIT */
+        MxIn win; MxOut wout, wout_nw;
+        memset(&win, 0, sizeof win); memset(&wout, 0, sizeof wout); memset(&wout_nw, 0, sizeof wout_nw);
+        win.stage = 5; win.code = (const uint8_t *)stg_w; win.code_len = sizeof stg_w; win.target = 1; win.track_writes = 1; win.wmask_binding = 38;
+        mx_translate(&win, &wout);
+        win.no_wave = 1;
+        mx_translate(&win, &wout_nw);
+        int wok = wout.glsl && strstr(wout.glsl, "uint mx_wml = 0u;") && strstr(wout.glsl, "subgroupOr(mx_wml)") &&
+                  strstr(wout.glsl, "mx_wm_flush();") &&
+                  wout_nw.glsl && !strstr(wout_nw.glsl, "subgroupOr") && strstr(wout_nw.glsl, "atomicOr(mx_wm, mx_wml)") &&
+                  strstr(wout_nw.glsl, "mx_wm_flush();");
+        if (!wok) { if (wout.glsl) puts(wout.glsl); if (wout_nw.glsl) puts(wout_nw.glsl); }
+        ok = ok && wok;
+    }
     /* [issue 257] a loop inside a loop is a for inside a for; a loop after another one is a for of its own */
     if (!old) {
         uint8_t nest[0x50 + 12 * 8];
