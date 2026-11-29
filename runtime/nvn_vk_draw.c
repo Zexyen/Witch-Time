@@ -4014,14 +4014,17 @@ static CB *cb_new(uint64_t addr, uint64_t size) {
         int found = 0;
         for (uint32_t i = 0; i < D.mp.memoryTypeCount; i++) if ((rq.memoryTypeBits >> i & 1) && (D.mp.memoryTypes[i].propertyFlags & want) == want) found = 1;
         if (!found) want &= ~(VkFlags)VK_MEMORY_PROPERTY_HOST_CACHED_BIT;
-        /* [witchtime] issue 286 / issue 257: default 1 on a discrete NVIDIA GPU: shader stores into host-cached memory cross
+        /* [issue 251] also the default on a discrete AMD GPU: the particle update (compute program #7835, a 192-byte record per
+         * particle in an 18 MB buffer) took 16.5 ms in one dispatch on an RX 9070 XT (RADV) with the buffer in host memory, 0.16 ms
+         * in device memory.
+         * [witchtime] issue 286 / issue 257: default 1 on a discrete NVIDIA GPU: shader stores into host-cached memory cross
          * PCIe and stall NVIDIA's GPU and interrupt handler (~15 ms GPU/frame). With resizable BAR (>= 2 GB device-local
          * host-visible heap), buffers use that memory (g_cb_dl = 1); without resizable BAR (e.g. a 256 MB BAR), buffers use
          * pure DEVICE_LOCAL VRAM (g_cb_dl = 2) with GPU staging copies for fills and landings. Other GPUs keep host memory by
          * default; WT_VK_CBMEM=0 keeps host memory, =1 tries ReBAR then pure DEVICE_LOCAL, =2 forces pure DEVICE_LOCAL. */
         if (g_cb_dl < 0) {
             const char *e = getenv("WT_VK_CBMEM");
-            int want_dl = e ? atoi(e) : (V.props.vendorID == 0x10de && V.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU);
+            int want_dl = e ? atoi(e) : ((V.props.vendorID == 0x10de || V.props.vendorID == 0x1002) && V.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU);
             g_cb_dl = 0;
             if (want_dl == 1) {
                 VkFlags dl = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT | VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
@@ -4030,7 +4033,7 @@ static CB *cb_new(uint64_t addr, uint64_t size) {
                         g_cb_dl = 1;
                         printf("nvn_vk: compute buffers in device-local host-visible memory (type %u, heap %llu MB; %s)\n", i,
                                (unsigned long long)(D.mp.memoryHeaps[D.mp.memoryTypes[i].heapIndex].size >> 20),
-                               e ? "WT_VK_CBMEM=1" : "default on discrete NVIDIA; WT_VK_CBMEM=0: host memory");
+                               e ? "WT_VK_CBMEM=1" : "default on a discrete NVIDIA or AMD GPU; WT_VK_CBMEM=0: host memory");
                         break;
                     }
             }
@@ -4041,11 +4044,11 @@ static CB *cb_new(uint64_t addr, uint64_t size) {
                         g_cb_dl = 2;
                         printf("nvn_vk: compute buffers in device-local memory via staging copies (type %u, heap %llu MB; %s)\n", i,
                                (unsigned long long)(D.mp.memoryHeaps[D.mp.memoryTypes[i].heapIndex].size >> 20),
-                               e ? (want_dl == 2 ? "WT_VK_CBMEM=2" : "WT_VK_CBMEM=1, no >= 2 GB BAR") : "default on discrete NVIDIA without resizable BAR; WT_VK_CBMEM=0: host memory");
+                               e ? (want_dl == 2 ? "WT_VK_CBMEM=2" : "WT_VK_CBMEM=1, no >= 2 GB BAR") : "default on a discrete NVIDIA or AMD GPU without resizable BAR; WT_VK_CBMEM=0: host memory");
                         break;
                     }
                 if (!g_cb_dl) printf("nvn_vk: compute buffers stay in host memory (no suitable device-local memory type; %s)\n",
-                                     e ? "WT_VK_CBMEM" : "discrete NVIDIA default");
+                                     e ? "WT_VK_CBMEM" : "discrete NVIDIA or AMD default");
             } else if (e && !g_cb_dl) {
                 printf("nvn_vk: compute buffers in host memory (WT_VK_CBMEM=%d)\n", want_dl);
             }
