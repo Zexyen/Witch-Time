@@ -6,6 +6,9 @@
   <a href="https://github.com/Zexyen/Witch-Time/releases">
     <img src="https://img.shields.io/github/downloads/Zexyen/Witch-Time/total" alt="GitHub Downloads (all assets, all releases)">
   </a>
+  <a href="https://discord.gg/HtNpZzJgSq">
+    <img src="https://img.shields.io/badge/Discord-Zexcomps-5865F2?logo=discord&logoColor=white" alt="Join the Zexcomps Discord">
+  </a>
 </p>
 
 <p align="center">
