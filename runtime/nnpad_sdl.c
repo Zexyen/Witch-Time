@@ -36,7 +36,7 @@ typedef struct {
     char ignore[16][40]; int nignore;   /* [general] ignore = <GUID>: devices that are never used */
     int kb_player;                      /* -2 auto, -1 none, 0..7 */
     int kb_vk[KB_N];                    /* [Recomps#1] up to two keys per binding: vk | vk2 << 8 */
-    int mouse_cam, mouse_inv;           /* [Recomps#1] [keyboard] mouse_camera (default on), mouse_invert_y */
+    int mouse_cam, mouse_inv, mouse_spin;/* [Recomps#1] [keyboard] mouse_camera (default on), mouse_invert_y; [witchtime] mouse_spin (default on, #194) */
     float mouse_sens;                   /* [Recomps#1] [keyboard] mouse_sensitivity (default 1.0) */
     int prompts;                        /* [Recomps#1] [general] button_prompts: 0 auto, 1 switch, 2 playstation, 3 xbox */
     int menu_swap;                      /* [witchtime] [general] swap_confirm */
@@ -234,7 +234,8 @@ static const char *const g_default_ini =
 "; The mouse moves the camera (the right stick) once you click into the game (borderless / fullscreen: at once): the cursor\r\n"
 "; is hidden and kept in the window (the capturing click is not passed to the game); Esc (pause) or Alt+Tab lets it go.\r\n"
 "; mouse_sensitivity: 1.0 = full stick at 1200 counts a second (a brisk move); mouse_invert_y = on: mouse up = camera down.\r\n"
-"mouse_camera = on\r\nmouse_sensitivity = 1.0\r\nmouse_invert_y = off\r\n"
+"; mouse_spin = on: circling the mouse triggers 360-degree spin moves (Bullet Climax, Demon Slave spin), as in Bayonetta 1 on PC (needs mouse_camera = on).\r\n"
+"mouse_camera = on\r\nmouse_sensitivity = 1.0\r\nmouse_invert_y = off\r\nmouse_spin = on\r\n"
 "\r\n"
 "; Per device (GUID from --pad-test). Every key is optional; what is missing falls back to [general] and the built-in default:\r\n"
 "; [device 03000000de280000ff11000000007801]\r\n"
@@ -263,7 +264,7 @@ static void cfg_defaults(Cfg *c) {
     c->def.layout = 2; c->def.dz = 0.10f; c->def.outer = 0.98f; c->def.trig = 0.33f; c->def.rstr = 1.0f; c->def.rumble = 1;
     c->kb_player = -2;
     memcpy(c->kb_vk, g_kb_default, sizeof c->kb_vk);
-    c->mouse_cam = 1; c->mouse_sens = 1.0f;
+    c->mouse_cam = 1; c->mouse_sens = 1.0f; c->mouse_spin = 1;
 }
 static int parse_vk1(const char *t) {
     char b[24];
@@ -427,6 +428,7 @@ static void cfg_parse(Cfg *c, char *text) {
             else if (!_stricmp(key, "mouse_camera")) c->mouse_cam = parse_bool(val);            /* [Recomps#1] */
             else if (!_stricmp(key, "mouse_sensitivity")) { float v = (float)atof(val); if (v > 0.01f && v <= 20.0f) c->mouse_sens = v; }
             else if (!_stricmp(key, "mouse_invert_y")) c->mouse_inv = parse_bool(val);
+            else if (!_stricmp(key, "mouse_spin")) c->mouse_spin = parse_bool(val);
             else for (int i = 0; i < KB_N; i++) if (!_stricmp(key, g_kbn[i])) c->kb_vk[i] = parse_vk(val, g_kbn[i]);
         }
     }
@@ -962,6 +964,10 @@ int nnpad_mouse_cfg(float *sens, int *invert) {      /* [Recomps#1] mouse_camera
     if (invert) *invert = g_cfg.mouse_inv;
     return g_cfg.mouse_cam;
 }
+int nnpad_mouse_spin(void) {                         /* [witchtime] #194: [keyboard] mouse_spin on? */
+    if (!g_inited) { lock(); if (!g_cfg.path[0]) { cfg_load(1); } unlock(); }
+    return g_cfg.mouse_spin;
+}
 /* [Recomps#1] button_prompts of [general] -> 1 switch, 2 playstation, 3 xbox, 4 keyboard. auto: the keyboard when it was used
  * last, else the SDL gamepad type of player 1's pad (else of the first pad) at the moment of the call, the keyboard without
  * one. prompts.c asks all the time; nnfs.c once, when it sets up the RomFS mods at the first file access. Scripted runs (WT_SEQ) and the XInput backend never read pads, so auto means switch there. */
@@ -971,9 +977,11 @@ const char *nnpad_prompts_setting(void) {
     lock(); if (!g_cfg.path[0]) cfg_load(1); const char *s = g_prompts_name[g_cfg.prompts]; unlock();
     return s;
 }
-static int cfg_key_set(const char *key, const char *val) {      /* lock held */
+static int cfg_key_set_sec(const char *sect, const char *key, const char *val) {      /* lock held */
     if (!g_cfg.path[0]) cfg_load(1);
-    size_t len = 0, done = 0, kn = strlen(key);
+    size_t len = 0, done = 0, kn = strlen(key), sn = strlen(sect);
+    int in_sec = 0;
+    const char *nl = "\r\n";
     char *b = read_file(g_cfg.path, &len), tmp[MAX_PATH + 8];
     snprintf(tmp, sizeof tmp, "%s.tmp", g_cfg.path);
     FILE *f = fopen(tmp, "wb");
@@ -981,20 +989,30 @@ static int cfg_key_set(const char *key, const char *val) {      /* lock held */
     for (size_t s = 0; f && b && s < len; ) {
         size_t e = s, k = s;
         while (e < len && b[e] != '\n') e++;
-        if (e < len) e++;
+        if (e < len) { nl = e > s && b[e - 1] == '\r' ? "\r\n" : "\n"; e++; }
+        if (s == 0 && len >= 3 && (unsigned char)b[0] == 0xEF && (unsigned char)b[1] == 0xBB && (unsigned char)b[2] == 0xBF) k = 3;
         while (k < e && (b[k] == ' ' || b[k] == '\t')) k++;
-        if (!done && e - k > kn && !_strnicmp(b + k, key, kn) && (b[k + kn] == ' ' || b[k + kn] == '\t' || b[k + kn] == '=')) {
+        if (k < e && b[k] == '[') {
+            if (in_sec && !done) { fprintf(f, "%s = %s%s", key, val, nl); done = 1; }
+            in_sec = e - k > sn + 1 && !_strnicmp(b + k + 1, sect, sn) && b[k + 1 + sn] == ']';
+            fwrite(b + s, 1, e - s, f);
+        } else if (in_sec && !done && e - k > kn && !_strnicmp(b + k, key, kn) && (b[k + kn] == ' ' || b[k + kn] == '\t' || b[k + kn] == '=')) {
             fprintf(f, "%s = %s%s", key, val, b[e - 1] != '\n' ? "" : e - s > 1 && b[e - 2] == '\r' ? "\r\n" : "\n");
             done = 1;
         } else fwrite(b + s, 1, e - s, f);
         s = e;
     }
+    if (f && !done) {
+        if (in_sec) fprintf(f, "%s%s = %s%s", len && b && b[len - 1] != '\n' ? nl : "", key, val, nl);
+        else fprintf(f, "%s[%s]%s%s = %s%s", nl, sect, nl, key, val, nl);
+    }
     free(b);
-    if (f) { if (!done) fprintf(f, "\r\n[general]\r\n%s = %s\r\n", key, val); ok = !fclose(f); }
+    if (f) ok = !fclose(f);
     if (ok) ok = MoveFileExA(tmp, g_cfg.path, MOVEFILE_REPLACE_EXISTING) != 0;
     if (!ok) DeleteFileA(tmp);
     return ok;
 }
+static int cfg_key_set(const char *key, const char *val) { return cfg_key_set_sec("general", key, val); }
 int nnpad_prompts_set(const char *val) {
     lock();
     int ok = cfg_key_set("button_prompts", val);
@@ -1023,6 +1041,18 @@ int nnpad_layout_set(const char *val) {
     lock();
     int ok = cfg_key_set("layout", val);
     if (ok) g_cfg.def.layout = !_stricmp(val, "labels") ? 1 : !_stricmp(val, "auto") ? 2 : 0;
+    unlock();
+    return ok;
+}
+/* [witchtime] #194: [keyboard] mouse_spin, the same way */
+const char *nnpad_mouse_spin_setting(void) {
+    lock(); if (!g_cfg.path[0]) cfg_load(1); const char *s = g_cfg.mouse_spin ? "on" : "off"; unlock();
+    return s;
+}
+int nnpad_mouse_spin_set(const char *val) {
+    lock();
+    int ok = cfg_key_set_sec("keyboard", "mouse_spin", val);
+    if (ok) g_cfg.mouse_spin = parse_bool(val);
     unlock();
     return ok;
 }
@@ -1558,6 +1588,10 @@ int nnpad_selftest(const NnHidHooks *h) {
         int ok = !strcmp(nnpad_menu_swap_setting(), "on") && nnpad_menu_swap_set("off") && !strcmp(nnpad_menu_swap_setting(), "off");
         { size_t n = 0; char *t = read_file(g_cfg.path, &n); ok = ok && t && strstr(t, "swap_confirm = off\r\n[keyboard]") && strstr(t, "deadzone = 0.10\r\n"); free(t); }
         check(ok, "swap_confirm read from the ini; set keeps the file's other lines");
+        ok = !strcmp(nnpad_mouse_spin_setting(), "on") && nnpad_mouse_spin_set("off") && !strcmp(nnpad_mouse_spin_setting(), "off") && !nnpad_mouse_spin();
+        { size_t n = 0; char *t = read_file(g_cfg.path, &n); ok = ok && t && strstr(t, "[keyboard]\r\nplayer = none\r\nmouse_spin = off\r\n[device "); free(t); }
+        ok = ok && nnpad_mouse_spin_set("on") && nnpad_mouse_spin();
+        check(ok, "mouse_spin defaults on, inserts into [keyboard] when absent, and toggles in place");
         SDL_SetJoystickVirtualAxis(js[0], SDL_GAMEPAD_AXIS_LEFTY, 0);
         h->vibrate(0, 1.0f, 1.0f);
         check(g_vj[0].lo == 0 && g_vj[0].hi == 0, "rumble = off for this device: nothing reaches the pad");

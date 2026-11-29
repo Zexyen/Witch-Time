@@ -112,6 +112,8 @@ const std::vector<SettingDef>& setting_defs()
 		{"swap_confirm", "Swap Confirm", "Menus only: B confirms, A goes back", {{"off", "Off"}, {"on", "On"}}, 3, nullptr, "/controllers.ini", "general"},
 		{"layout", "Face buttons", "Position (Switch) or Printed letter (Xbox / PlayStation)",
 			{{"auto", "Auto"}, {"positional", "Position"}, {"labels", "Printed letter"}}, 3, nullptr, "/controllers.ini", "general"},
+		{"mouse_spin", "Mouse spin", "Circle the mouse to trigger 360-degree attacks and Bullet Climax",
+			{{"on", "On"}, {"off", "Off"}}, 3, nullptr, "/controllers.ini", "keyboard"},
 	};
 	return d;
 }

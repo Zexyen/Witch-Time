@@ -73,14 +73,16 @@ int nnpad_menu_swap_set(const char *val);
 int nnpad_menu_swapped(void);
 const char *nnpad_layout_setting(void);
 int nnpad_layout_set(const char *val);
+const char *nnpad_mouse_spin_setting(void);
+int nnpad_mouse_spin_set(const char *val);
 int nnpad_button_prompts(void);
 int nnpad_prompts_by_letter(void);
 int nnpad_bind_get(int ch, unsigned char *out);
 int nnpad_bind_set(int ch, const unsigned char *b);
 int options_control_type(int ch);                          /* options_row.c */
 
-/* A_PROMPTS, A_MENU_SWAP, A_LAYOUT: keys of controllers.ini. A_PAGE: a row that opens the Controls page; A_QUIT: ends the game; from A_CHAR on the Controls page's rows */
-enum { A_LIVE, A_MODEL, A_VSYNC, A_WINDOW, A_SIZE, A_SCALE, A_RESTART, A_HUD, A_PROMPTS, A_MENU_SWAP, A_LAYOUT, A_PAGE, A_QUIT, A_CHAR, A_PRESET, A_BIND };
+/* A_PROMPTS, A_MENU_SWAP, A_LAYOUT, A_MOUSE_SPIN: keys of controllers.ini. A_PAGE: a row that opens the Controls page; A_QUIT: ends the game; from A_CHAR on the Controls page's rows */
+enum { A_LIVE, A_MODEL, A_VSYNC, A_WINDOW, A_SIZE, A_SCALE, A_RESTART, A_HUD, A_PROMPTS, A_MENU_SWAP, A_LAYOUT, A_MOUSE_SPIN, A_PAGE, A_QUIT, A_CHAR, A_PRESET, A_BIND };
 #define ROW_VALUES 16
 typedef struct {
     const char *key, *label, *help, *env, *dflt;           /* dflt: the reader's value when the key is not in the file */
@@ -136,6 +138,8 @@ static const Row k_rows[] = {
      {"off", "on"}, {"Off", "On"}},
     {"layout", "Face buttons", "Position: the right button acts as A, as on a Switch. Printed letter: the button marked A, Cross as A on PlayStation pads. Prompts follow.", NULL, "auto", A_LAYOUT, 0,
      {"auto", "positional", "labels"}, {"Auto", "Position", "Printed letter"}},
+    {"mouse_spin", "Mouse spin", "Circle the mouse to trigger 360-degree attacks, Bullet Climax and Demon Slave spins (with mouse_camera on). WASD always works too.", NULL, "on", A_MOUSE_SPIN, 0,
+     {"on", "off"}, {"On", "Off"}},
     {"frame_time_overlay", "Performance overlay", "The frame rate and the frame time of the last second, at the top right of the picture.", NULL, "off", A_LIVE, 0,
      {"off", "on"}, {"Off", "On"}},
     {"language", "Language", "The game's language. Auto follows your system display language. Applies at the next start.", "WT_LANGUAGE", "auto", A_RESTART, 0,
@@ -226,6 +230,7 @@ static void menu_init(void) {                              /* the first opening:
         else if (r->apply == A_PROMPTS) snprintf(v, sizeof v, "%s", nnpad_prompts_setting());
         else if (r->apply == A_MENU_SWAP) snprintf(v, sizeof v, "%s", nnpad_menu_swap_setting());
         else if (r->apply == A_LAYOUT) snprintf(v, sizeof v, "%s", nnpad_layout_setting());
+        else if (r->apply == A_MOUSE_SPIN) snprintf(v, sizeof v, "%s", nnpad_mouse_spin_setting());
         else if (r->apply == A_BIND) { g_shown[i] = 1; continue; }
         else if (!have || r->apply >= A_PAGE) snprintf(v, sizeof v, "%s", r->dflt);
         g_shown[i] = !r->optional || have;
@@ -1090,6 +1095,7 @@ static void set_value(int i, int k) {                    /* value k of row i: wr
     else if (r->apply == A_PROMPTS) { ok = nnpad_prompts_set(r->val[k]); g_fam = nnpad_button_prompts(); g_letter = nnpad_prompts_by_letter(); }      /* the hints and the bind names follow */
     else if (r->apply == A_MENU_SWAP) ok = nnpad_menu_swap_set(r->val[k]);
     else if (r->apply == A_LAYOUT) { ok = nnpad_layout_set(r->val[k]); g_letter = nnpad_prompts_by_letter(); }
+    else if (r->apply == A_MOUSE_SPIN) ok = nnpad_mouse_spin_set(r->val[k]);
     else if (r->apply == A_CHAR) { g_ch = k; binds_show(); return; }
     else if (r->apply == A_BIND) { if (bind_assign(r->slot, k)) printf("pcmenu: %s = %s (%s)\n", r->key, pad_name(k), g_ch ? "Viola" : "Bayonetta"); binds_show(); return; }
     else if (r->apply == A_PRESET) {

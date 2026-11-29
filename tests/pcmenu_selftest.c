@@ -30,6 +30,9 @@ int nnpad_menu_swapped(void) { return !strcmp(g_menu_swap, "on"); }
 static const char *g_layout = "auto";
 const char *nnpad_layout_setting(void) { return g_layout; }
 int nnpad_layout_set(const char *val) { g_layout = val; return 1; }
+static const char *g_mouse_spin = "on";
+const char *nnpad_mouse_spin_setting(void) { return g_mouse_spin; }
+int nnpad_mouse_spin_set(const char *val) { g_mouse_spin = val; return 1; }
 int nnpad_button_prompts(void) { return 3; }
 int nnpad_prompts_by_letter(void) { return 1; }
 static uint8_t g_saved[2][16];
@@ -245,6 +248,8 @@ int main(int argc, char **argv) {
     pcmenu_key_set("swap_confirm", "on"); assert(!strcmp(g_menu_swap, "on") && !strcmp(pcmenu_key_get("swap_confirm", NULL), "on"));      /* a key of controllers.ini */
     pcmenu_key_set("swap_confirm", "off"); assert(!strcmp(g_menu_swap, "off"));
     pcmenu_key_set("layout", "labels"); assert(!strcmp(g_layout, "labels") && !strcmp(pcmenu_key_get("layout", NULL), "labels"));
+    pcmenu_key_set("mouse_spin", "off"); assert(!strcmp(g_mouse_spin, "off") && !strcmp(pcmenu_key_get("mouse_spin", NULL), "off"));
+    pcmenu_key_set("mouse_spin", "on"); assert(!strcmp(g_mouse_spin, "on"));
     /* a new version over a player's file: its comments and keys, the player's values and keys, the old file kept */
     char old[320], bak[330];
     snprintf(old, sizeof old, "%s/graphics_old.ini", dir); snprintf(bak, sizeof bak, "%s.bak", old);
