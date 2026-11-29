@@ -622,14 +622,16 @@ int nvn_vk_cutc_live(void) {
  * "nvn_vk_timeline:" line (every 300 frames, frames with fighters): when, after the start of the batch replay, the first
  *   and the last submission of the frame were made, when the present job began, and the game's waits for a fence. */
 #define PT_MAX 240
-#define PT_KINDS 64
+#define PT_KINDS 128
+#define PT_HEAVY_MS 8.0                      /* [issue 251] a command buffer longer than this is counted a second time, apart: a heavy effect of a second is lost in the run's average */
 typedef struct { int w, h, ncol, cf, depth, win, what; } PtKind;      /* what: 0 pass, 1 compute dispatches, 2 present blit */
 static int g_pt_on = -1, g_pt_nkind, g_split = -1;
 static int g_split_dense, g_hostcount, g_count_kick;
 static LONG64 g_count_empty, g_count_direct, g_count_frame_empty;
 static VkQueryPool g_pt_pool;
 static PtKind g_pt_kind[PT_KINDS];
-static double g_pt_ns[PT_KINDS];
+static double g_pt_ns[PT_KINDS], g_pt_hns[PT_KINDS], g_pt_maxns[PT_KINDS];      /* [issue 251] hns: the part in heavy command buffers; maxns: the longest segment */
+static LONG64 g_pt_hbuf;
 static LONG64 g_pt_cnt[PT_KINDS], g_pt_draws[PT_KINDS], g_pt_frames, g_cmd_draws, g_splits;
 static struct { int n, fight, last_what; uint8_t kind[PT_MAX]; LONG64 d0; } g_pt_slot[NSLOT];
 /* Round 16, the owner's "something in our shaders": every frame with fighters in which a pipeline (a program pair in a
@@ -665,7 +667,9 @@ static void slot_wait(Slot *s) {
             static uint64_t pt[PT_MAX];
             int n = g_pt_slot[si].n;
             static int pd_any = -1; if (pd_any < 0) pd_any = getenv("WT_VK_PASSDUMP") != NULL;      /* the dump is of any frame (no compute dispatch is counted on some paths: no "fight") */
-            if (ts[1] && vkGetQueryPoolResults(V.device, g_pt_pool, (uint32_t)si * PT_MAX, (uint32_t)n, sizeof pt[0] * (size_t)n, pt, 8, VK_QUERY_RESULT_64_BIT) == VK_SUCCESS && (g_pt_slot[si].fight || pd_any))
+            int heavy = ts[1] >= ts[0] && (double)(ts[1] - ts[0]) * (double)V.props.limits.timestampPeriod > PT_HEAVY_MS * 1e6;
+            if (ts[1] && vkGetQueryPoolResults(V.device, g_pt_pool, (uint32_t)si * PT_MAX, (uint32_t)n, sizeof pt[0] * (size_t)n, pt, 8, VK_QUERY_RESULT_64_BIT) == VK_SUCCESS && (g_pt_slot[si].fight || pd_any)) {
+                g_pt_hbuf += heavy;
                 for (int i = 0; i < n; i++) {
                     uint64_t end = i + 1 < n ? pt[i + 1] : ts[1];
                     {   static long long df = -2;      /* [witchtime] TEST ONLY: WT_VK_PASSDUMP=<frame>: every segment of that frame's command buffers, in order */
@@ -674,8 +678,14 @@ static void slot_wait(Slot *s) {
                         if (df >= 0 && s->ts_frame >= df && s->ts_frame < df + 4 && end >= pt[i]) printf("passdump: f%lld %3d %7.3f ms  %s %dx%d %d colour (0x%x)%s%s\n", (long long)s->ts_frame, i, (double)(end - pt[i]) * (double)V.props.limits.timestampPeriod / 1e6,
                                                                                   q->what == 1 ? "compute" : q->what == 2 ? "present blit" : "pass", q->w, q->h, q->ncol, q->cf, q->depth ? " + depth" : "", q->win ? " WINDOW" : "");
                     }
-                    if (end >= pt[i]) { g_pt_ns[g_pt_slot[si].kind[i]] += (double)(end - pt[i]) * (double)V.props.limits.timestampPeriod; g_pt_cnt[g_pt_slot[si].kind[i]]++; }
+                    if (end >= pt[i]) {
+                        double ns = (double)(end - pt[i]) * (double)V.props.limits.timestampPeriod; int kk = g_pt_slot[si].kind[i];
+                        g_pt_ns[kk] += ns; g_pt_cnt[kk]++;
+                        if (heavy) g_pt_hns[kk] += ns;
+                        if (ns > g_pt_maxns[kk]) g_pt_maxns[kk] = ns;
+                    }
                 }
+            }
             g_pt_slot[si].n = 0;
         }
     }
@@ -4609,7 +4619,7 @@ static void compute_dispatch_run(Prog *p, Stage *st, VStage *v, uint32_t gx, uin
         for (unsigned k = 0; k < 16; k++) if (v->ssbos >> k & 1) drawlog_ssbo("cs", (int)k, R.ssbo[5][k], (int)(v->ssbo_w >> k & 1));
     }
     cmd_begin();
-    if (g_pt_on > 0 && g_pt_slot[R.cur].last_what != 1) pt_mark(0, 0, 0, 0, 0, 0, 1);
+    if (g_pt_on > 0) pt_mark(p->serial, 0, 0, 0, 0, 0, 1);      /* [issue 251] every dispatch a segment, a kind per program: one program was the whole cost of a burst */
     static VkWriteDescriptorSet w[80];
     static VkDescriptorBufferInfo bi[40];
     static VkDescriptorImageInfo ii[64];
@@ -7447,17 +7457,21 @@ static void frstat_report(void) {
                (long long)g_fu_fight_frames, (long long)g_fu_fight_slow, (long long)g_fu_frames, (long long)g_fu_total, (long long)g_fu_linked, (long long)g_fu_made, (long long)g_fu_newsig, (double)g_fu_tk * 1000.0 / (double)fq.QuadPart, (long long)g_fu_slow, (long long)g_fu_slow_tex);
     }
     if (g_pt_on > 0 && g_pt_frames) {             /* WT_VK_PASSTIME */
-        double tot = 0;
-        for (int k = 0; k < g_pt_nkind; k++) tot += g_pt_ns[k];
+        double tot = 0, cmp = 0;
+        for (int k = 0; k < g_pt_nkind; k++) { tot += g_pt_ns[k]; if (g_pt_kind[k].what == 1) cmp += g_pt_ns[k]; }
         printf("nvn_vk_pass: %lld frames with fighters, %.2f ms of GPU time per frame in marked segments; per kind (in the order of first use):\n", (long long)g_pt_frames, tot / 1e6 / (double)g_pt_frames);
         for (int k = 0; k < g_pt_nkind; k++) {
             PtKind *q = &g_pt_kind[k];
             char name[160];
-            if (q->what == 1) snprintf(name, sizeof name, "compute dispatches");
+            if (q->what == 1) snprintf(name, sizeof name, "compute program #%d", q->w);
             else if (q->what == 2) snprintf(name, sizeof name, "present blit to the window %dx%d (and what follows it)", q->w, q->h);
             else snprintf(name, sizeof name, "pass %dx%d, %d colour (format 0x%x)%s%s", q->w, q->h, q->ncol, q->cf, q->depth ? " + depth" : "", q->win ? ", WINDOW TEXTURE" : "");
             printf("nvn_vk_pass:   %6.3f ms per frame (%4.1f %%), %5.1f segments and %6.1f draws per frame: %s\n", g_pt_ns[k] / 1e6 / (double)g_pt_frames, tot > 0 ? 100.0 * g_pt_ns[k] / tot : 0.0, (double)g_pt_cnt[k] / (double)g_pt_frames, (double)g_pt_draws[k] / (double)g_pt_frames, name);
+            printf("nvn_vk_pass:     longest segment %.3f ms", g_pt_maxns[k] / 1e6);
+            if (g_pt_hbuf) printf("; in the %lld command buffers over %.0f ms: %.3f ms per such buffer", (long long)g_pt_hbuf, PT_HEAVY_MS, g_pt_hns[k] / 1e6 / (double)g_pt_hbuf);
+            printf("\n");
         }
+        printf("nvn_vk_pass: compute dispatches in all: %.3f ms per frame\n", cmp / 1e6 / (double)g_pt_frames);
     }
 }
 static void vkd_shutdown(void) {
