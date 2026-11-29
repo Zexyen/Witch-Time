@@ -993,11 +993,11 @@ void pcmenu_perf(int fps, double ms) {
 static int perf_on(void) { return g_perf[0] && gfx_options()->overlay; }
 static void draw_perf(int W, int H) {
     float s = scale_of(W, H), px = 17 * s;
-    int pad = (int)(8 * s), w = (int)text_w(&g_f_head, g_perf, px, 0) + 2 * pad, h = (int)(26 * s);
+    int pad = (int)(8 * s), w = (int)ceilf(text_w(&g_f_head, g_perf, px, 0)) + 2 * pad, h = (int)(26 * s);
     alloc_panel(w, h);
     if (!g_px) return;
     g_rect[0] = W - w - pad; g_rect[1] = pad; g_rect[2] = w; g_rect[3] = h;
-    rect(0, 0, w, h, C_BAND, 0.88f);
+    rect(0, 0, w, h, C_BAND, 1.0f);
     text(&g_f_head, (float)pad, (int)(h * 0.72f), g_perf, px, C_LILAC, 0);
 }
 
@@ -1009,21 +1009,21 @@ int pcmenu_visible(void) { return pcmenu_kind() != 0; }
 int pcmenu_panel_size(int W, int H, int r[4], unsigned *gen) {
     static int drawn_kind = -1;
     static ULONGLONG drawn_at;
-    int kind = pcmenu_kind(), hint = hint_on();
-    if (kind == 2 && !hint) kind = 4;                        /* the performance overlay: the renderer's kind 2, its own drawing */
-    if (!kind) return 0;
     AcquireSRWLockExclusive(&g_lock);
+    int kind = pcmenu_kind(), draw_k = kind == 2 && !hint_on() ? 4 : kind;      /* 4: the performance overlay (renderer's kind 2, its own drawing) */
+    if (!kind) { ReleaseSRWLockExclusive(&g_lock); return 0; }
     static ULONGLONG took = 33;
     ULONGLONG now = GetTickCount64();
-    int turn = !g_gpu && (kind == 1 || kind == 3) && now - drawn_at >= (took > 33 ? took : 33);     /* the wheel turns: up to 30 frames a second, never more than half a core (the GPU path turns it every frame) */
-    if (g_drawn_ver != g_ver || g_for_w != W || g_for_h != H || drawn_kind != kind || turn) {
-        if (kind == 1) draw_panel(W, H); else if (kind == 3) draw_prep(W, H); else if (kind == 4) draw_perf(W, H); else draw_hint(W, H);
-        g_drawn_ver = g_ver; g_for_w = W; g_for_h = H; drawn_kind = kind; g_gen++; drawn_at = now;
+    int turn = !g_gpu && (draw_k == 1 || draw_k == 3) && now - drawn_at >= (took > 33 ? took : 33);     /* the wheel turns: up to 30 frames a second, never more than half a core (the GPU path turns it every frame) */
+    if (g_drawn_ver != g_ver || g_for_w != W || g_for_h != H || drawn_kind != draw_k || turn) {
+        if (draw_k == 1) draw_panel(W, H); else if (draw_k == 3) draw_prep(W, H); else if (draw_k == 4) draw_perf(W, H); else draw_hint(W, H);
+        g_drawn_ver = g_ver; g_for_w = W; g_for_h = H; drawn_kind = draw_k; g_gen++; drawn_at = now;
         took = GetTickCount64() - now;
     }
     memcpy(r, g_rect, sizeof g_rect); *gen = g_gen;
+    int ok = g_px != NULL ? kind : 0;
     ReleaseSRWLockExclusive(&g_lock);
-    return g_px != NULL;
+    return ok;
 }
 void pcmenu_panel_read(void *dst, int w, int h) {
     AcquireSRWLockExclusive(&g_lock);

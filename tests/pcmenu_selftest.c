@@ -239,6 +239,48 @@ int main(int argc, char **argv) {
     assert(pcmenu_gate(1, 1u << 10) == 1);                 /* player 1's release does not free player 2 */
     assert(pcmenu_gate(1, 0) == 0 && pcmenu_gate(1, 1u << 10) == 0);      /* let go, then a new press reaches the game */
     assert(pcmenu_gate(0, 1u << 0) == 0);
+    /* performance overlay (kind 2, issue #339): renders opaque top-right pixels, updates on 1 Hz text / hint transition / resize, no ghosting */
+    {
+        int r[4], r2[4];
+        unsigned g1 = 0, g2 = 0, g3 = 0, g4 = 0, g5 = 0;
+        assert(pcmenu_kind() == 0 && !pcmenu_panel_size(1280, 720, r, &g1));
+        assert(gfx_option_set("frame_time_overlay", "on") && gfx_options()->overlay == 1);
+        assert(pcmenu_kind() == 0);                        /* still 0 until display.c reports the first second */
+        pcmenu_perf(60, 16.67);
+        assert(pcmenu_kind() == 2);
+        assert(pcmenu_panel_size(1280, 720, r, &g1) == 2);
+        assert(r[0] > 0 && r[1] > 0 && r[2] > 0 && r[3] > 0 && r[0] + r[2] <= 1280 && r[1] + r[3] <= 720);
+        uint8_t *px = malloc((size_t)r[2] * r[3] * 4);
+        assert(px != NULL);
+        pcmenu_panel_read(px, r[2], r[3]);
+        /* every pixel must have opaque alpha (255) and interior background pixels must match C_BAND cleanly */
+        int bright = 0;
+        for (int i = 0; i < r[2] * r[3]; i++) {
+            assert(px[i * 4 + 3] == 255);
+            if (px[i * 4 + 0] > 180 && px[i * 4 + 1] > 180 && px[i * 4 + 2] > 180) bright++;
+        }
+        assert(bright > 20);                               /* text glyphs actually rendered */
+        assert(px[((size_t)2 * r[2] + 1) * 4 + 0] == C_BAND.b && px[((size_t)2 * r[2] + 1) * 4 + 1] == C_BAND.g && px[((size_t)2 * r[2] + 1) * 4 + 2] == C_BAND.r);
+        /* poison g_px and redraw with updated text: no uninitialized/previous-frame bleed */
+        memset(g_px, 0xAA, (size_t)g_pw * g_ph * 4);
+        pcmenu_perf(59, 16.95);
+        assert(pcmenu_panel_size(1280, 720, r2, &g2) == 2 && g2 != g1);
+        uint8_t *px2 = malloc((size_t)r2[2] * r2[3] * 4);
+        assert(px2 != NULL);
+        pcmenu_panel_read(px2, r2[2], r2[3]);
+        assert(px2[((size_t)2 * r2[2] + 1) * 4 + 0] == C_BAND.b && px2[((size_t)2 * r2[2] + 1) * 4 + 1] == C_BAND.g && px2[((size_t)2 * r2[2] + 1) * 4 + 2] == C_BAND.r && px2[((size_t)2 * r2[2] + 1) * 4 + 3] == 255);
+        { char ppath[300]; snprintf(ppath, sizeof ppath, "%s/pcmenu_perf_1280x720.bmp", dir); save_bmp(ppath, px2, r2[2], r2[3]); }
+        /* pause hint preempts perf overlay while active, then perf returns cleanly when hint expires (both are kind 2) */
+        g_hint_until = GetTickCount64() + 5000;
+        assert(pcmenu_panel_size(1280, 720, r2, &g3) == 2 && g3 != g2 && r2[1] > r[1]);
+        g_hint_until = 0;
+        assert(pcmenu_panel_size(1280, 720, r2, &g4) == 2 && g4 != g3 && r2[1] == r[1]);
+        /* resize repositions to top-right of new window size and bumps gen */
+        assert(pcmenu_panel_size(1920, 1080, r2, &g5) == 2 && g5 != g4 && r2[0] > r[0] && r2[0] + r2[2] <= 1920);
+        free(px); free(px2);
+        assert(gfx_option_set("frame_time_overlay", "off") && gfx_options()->overlay == 0);
+        assert(pcmenu_kind() == 0 && !pcmenu_panel_size(1920, 1080, r2, &g5));
+    }
     /* the game's Options rows (options_row.c): by key, through the same change path */
     int pending;
     pcmenu_key_set("aspect", "keep"); assert(gfx_options()->aspect_stretch == 0 && !strcmp(pcmenu_key_get("aspect", NULL), "keep"));
