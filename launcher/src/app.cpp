@@ -1166,7 +1166,7 @@ void App::refresh_mods()
 	for (const ModEntry& m : mod_entries)
 	{
 		mods.push_back({m.label, m.note.empty() ? (m.code ? (m.data ? "Code patches and data files" : "Code patches") : "Data files, read at start") : m.note,
-			m.code ? (m.data ? "CODE + DATA" : "CODE") : "DATA", m.on});
+			m.builtin ? "BUILT-IN" : m.code ? (m.data ? "CODE + DATA" : "CODE") : "DATA", m.on});
 		on += m.on;
 		code_on += m.on && m.code;
 	}

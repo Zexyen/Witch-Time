@@ -521,4 +521,20 @@ to [Recomp Achievements](https://github.com/elripalda/RecompAchievements) over `
     `COP_ACHIEVEMENT_DETAIL_*` text hash in bank `0x1f` (`f_7100976870`), `f_7100b21340(out[5], chapter)` maps chapters to Bewitchment ids,
     and `f_7100b212c0(id)` returns icon index `0 .. 5`.
 
+## 13. Training room and enemy HP (`p9a0_training`, issue #214)
 
+- **Sub-phase identification**: phase `0x9a0` is shared by Gates of Hell (`p9a0_shop`, hash `0x12fe1475`), the Chapter 1
+  opening (`p9a0_ch01_start`, `0x0a340766`), the training room (`p9a0_training`, `0x58722612`), and the Rodin fight
+  (`p9a0_DemonRodin_Battle`, `0x7a507082`). The current phase and sub-phase hash (`crc32(lower(name)) & 0x7fffffff`,
+  `0x7100c1f9d0`) live at `0x7104d72f0c` (`+0x00` phase, `+0x04` hash).
+- **Training room task (`0x7100912604`)**: cycles enemy mode between None (`0`), Stratus (`em2000`, `0x22000`, mode `1`),
+  and Floccus (`em2050`, `0x22050`, mode `2`). When switching away from an enemy it calls `vtable[+0x328]` (`0x7100069c18`),
+  which sets `[em + 0x23830] = 1` and `[em + 0x160a0] |= 0x8000` (and `vtable[+0x338]` `0x7100069c40` sets `[em + 0x23834] = 1`)
+  so `0x71000af3d8` despawns it cleanly.
+- **`EmBase` HP & floor**: `EmBase` inherits from `Behavior` (`vtable[+0xf8]` returns `TypeInfo*`; `EmBase::TypeInfo` is
+  at GOT `0x710249c3c8` -> `0x71024b9e40`, walked via `parent` pointer at `+0`). Live entities are in the scene linked list
+  at `0x71024c1dc0` (`+0x70` head, `+0x78` end; node `+0` entity, `+0x10` next; entity `+0x2c` flags bits `0..1` = dead/destroying,
+  `+0x60` `Behavior*`). `EmBase` fields: `+0x16b0` (`s32` hp), `+0x16b4` (`s32` max_hp), `+0xddc8` (`s32` min_hp floor,
+  honored by `EmBase::applyDamage` `0x71000d0750`, `EmBase::subHp` `0x7100083618`, and `0x71000d3da4`).
+  `runtime/training_mod.h` + `game_shim_eh.c` (`training_inf_hp_tick`) keeps `min_hp >= max_hp / 2` and refills `hp = max_hp`
+  every frame in `p9a0_training` while clearing `min_hp` on forced despawn.
