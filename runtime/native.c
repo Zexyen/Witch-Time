@@ -63,13 +63,14 @@ void wt_nat_sig(int, siginfo_t *, void *);
 void wt_nat_call(Ctx *c, uint64_t addr);
 /* call_indirect's part: 0 = not native, or not an instruction of main's text */
 static void sdk_patch(void);
+static void selftest(void);
 static int g_sdk_done;
 static uint64_t g_sdk_text;                /* size of the SDK image's text once it runs in place */
 static ImportFn g_cut[1024];               /* host handlers of SDK functions the SDK's own code calls */
 static int g_ncut;
 int wt_native_enter(Ctx *c, uint64_t addr) {
     if (!g_on || (addr & 3)) return 0;
-    if (!g_sdk_done) sdk_patch();          /* before the first guest instruction: every handler is registered by then */
+    if (!g_sdk_done) { sdk_patch(); selftest(); }      /* before the first guest instruction: every handler is registered by then */
     if (addr - GUEST_BASE >= wt_native_text && addr - SDK_BASE >= g_sdk_text) return 0;
     wt_nat_call(c, addr);
     return 1;
@@ -179,6 +180,14 @@ __asm__(
 "  ldp x19, x20, [x17, #152]\n  ldp x21, x22, [x17, #168]\n  ldp x23, x24, [x17, #184]\n  ldp x25, x26, [x17, #200]\n"
 "  ldp x27, x28, [x17, #216]\n  ldr x29, [x17, #232]\n"
 "  ret\n"
+/* ---- the self-test's guest function (selftest below): x1 = setjmp, x2 = longjmp as main calls them. setjmp, then a
+ * callee-saved register changed and longjmp(7): returns x0 = 7 and x1 = the register as it was at setjmp */
+".globl wt_nat_selftest_code\n.type wt_nat_selftest_code,%function\nwt_nat_selftest_code:\n"
+"  stp x29, x30, [sp, #-0x180]!\n  stp x19, x20, [sp, #16]\n  stp x21, x22, [sp, #32]\n"
+"  mov x20, x1\n  mov x21, x2\n  mov x19, #0x1111\n"
+"  add x0, sp, #48\n  blr x20\n  cbnz w0, 2f\n"
+"  mov x19, #0x2222\n  add x0, sp, #48\n  mov w1, #7\n  blr x21\n  brk #1\n"
+"2: mov x1, x19\n  ldp x19, x20, [sp, #16]\n  ldp x21, x22, [sp, #32]\n  ldp x29, x30, [sp], #0x180\n  ret\n"
 /* ---- a signal that interrupted guest code: the host's x18 first, and "in host" for the handler's time */
 ".globl wt_nat_sig\n.type wt_nat_sig,%function\nwt_nat_sig:\n"
 "  mrs x16, tpidr_el0\n  ldr x16, [x16, #16]\n  cbz x16, 1f\n"
@@ -293,6 +302,25 @@ void wt_native_import_to(const char *name, uint64_t addr) {
         memcpy(t + 2, &addr, 8);
         __builtin___clear_cache((char *)t, (char *)(t + 4));
     }
+}
+
+/* WT_NATIVE_SELFTEST=1: a host function that returns elsewhere than to its caller (wt_native_resume: longjmp, and a
+ * landing pad the unwinder enters the same way), on a context and stack of its own, before the game's first instruction */
+void wt_nat_selftest_code(void);
+static void selftest(void) {
+    if (!getenv("WT_NATIVE_SELFTEST")) return;
+    Ctx *t = calloc(1, sizeof *t);
+    t->x[31] = ((uint64_t)(uintptr_t)malloc(1 << 16) + (1 << 16)) & ~15ULL;
+    for (int i = 0; i < dyn_sym_count; i++) {
+        if (dyn_syms[i].defined) continue;
+        if (!strcmp(dyn_syms[i].name, "setjmp")) t->x[1] = IMPORT_BASE + (uint64_t)i * IMPORT_SLOT;
+        if (!strcmp(dyn_syms[i].name, "longjmp")) t->x[2] = IMPORT_BASE + (uint64_t)i * IMPORT_SLOT;
+    }
+    if (t->x[1] && t->x[2]) wt_nat_call(t, (uint64_t)(uintptr_t)wt_nat_selftest_code);
+    int ok = t->x[0] == 7 && t->x[1] == 0x1111;
+    printf("native: self-test (setjmp, then longjmp out of a host call: the value and the registers kept): %s (x0 %llx, x19 %llx)\n", ok ? "passed" : "FAILED",
+           (unsigned long long)t->x[0], (unsigned long long)t->x[1]);
+    if (!ok) die("the self-test failed", t->x[0]);
 }
 
 static void sdk_patch(void) {

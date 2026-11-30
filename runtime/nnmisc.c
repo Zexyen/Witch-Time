@@ -15,6 +15,7 @@
 #include <stdlib.h>
 #include <malloc.h>
 #include <setjmp.h>
+#include "native.h"
 #include <windows.h>
 #include <wincrypt.h>
 #include "runtime.h"
@@ -102,7 +103,30 @@ typedef struct {
     uint64_t import_from;
 } JmpRec;
 
+/* [witchtime] main's own code in place (native.c): a real setjmp, as the console's. The guest's callee-saved registers go
+ * into its own jmp_buf (0x138 bytes there: x19..x30, sp, d8..d15 take 0xa8); longjmp puts them back and the call returns
+ * where setjmp did, with its value. No call-site pattern: Bayonetta 3's 14 sites are not the one above. */
+static int native_jmp(Ctx *c, int jump) {
+    if (!wt_native_on()) return 0;
+    uint64_t b = A0;
+    if (!jump) {
+        for (int i = 0; i < 12; i++) wr64(b + 8 * i, c->x[19 + i]);
+        wr64(b + 96, c->x[31]);
+        for (int i = 0; i < 8; i++) wr64(b + 104 + 8 * i, c->v[8 + i].d[0]);
+        c->x[0] = 0;
+        return 1;
+    }
+    uint32_t value = (uint32_t)c->x[1];
+    for (int i = 0; i < 12; i++) c->x[19 + i] = rd64(b + 8 * i);
+    c->x[31] = rd64(b + 96);
+    for (int i = 0; i < 8; i++) { c->v[8 + i].d[0] = rd64(b + 104 + 8 * i); c->v[8 + i].d[1] = 0; }
+    c->x[0] = value ? value : 1;
+    wt_native_resume(c->x[30]);
+    return 1;
+}
+
 static void c_setjmp(Ctx *c) {
+    if (native_jmp(c, 0)) return;
     Ctx *volatile cc = c;
     volatile uint64_t buf = A0;
     uint64_t site = c->x[30];                             /* the instruction after the bl */
@@ -136,6 +160,7 @@ static void c_setjmp(Ctx *c) {
 }
 
 static void c_longjmp(Ctx *c) {
+    if (native_jmp(c, 1)) return;
     if (!A0 || rd64(A0) != JMP_MAGIC)
         fatal(c, "longjmp: jmp_buf %llx was not filled by a setjmp that is still active", (unsigned long long)A0);
     JmpRec *r = (JmpRec *)(uintptr_t)rd64(A0 + 8);
