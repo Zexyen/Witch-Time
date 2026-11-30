@@ -109,6 +109,12 @@ int main(int argc, char **argv) {
     snprintf(g_raw[vs], sizeof g_raw[vs], "1");
     assert(nearest(vs, 1, 0) == 0 && nearest(vs, -1, 0) == row_count(vs) - 1);
     g_raw[rs][0] = g_raw[ar][0] = g_raw[ws][0] = g_raw[fr][0] = g_raw[vs][0] = 0;
+    {   /* the size row is locked while the window is not windowed (borderless and fullscreen take the monitor's size) */
+        int wm = row_of("window"), was = g_cur[wm];
+        set_value(wm, 2); assert(g_lock_why[ws] == 3);
+        set_value(wm, 0); assert(g_lock_why[ws] == 0);
+        set_value(wm, was);
+    }
     assert(gfx_options()->present == 0);                   /* the last vsync line wins: clock */
     assert(gfx_ini_get("vsync", buf, sizeof buf) && !strcmp(buf, "clock"));
     assert(fabsf(gfx_options()->aspect_ratio - 21.0f / 9.0f) < 1e-5f && fabs(atof(getenv("RECOMPS_ASPECT")) - 21.0 / 9.0) < 1e-5);      /* <w>:<h>, handed on */
