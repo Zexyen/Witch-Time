@@ -55,6 +55,7 @@ static struct {
     int has_gpl, ext_gpl, ext_so, has_budget;
     int use_rp;                                    /* [issue 55] VkRenderPass / VkFramebuffer instead of dynamic rendering (Intel Windows < 101.5000; WT_VK_RENDERPASS=0/1) */
     int intel_old;                                 /* [issue 55] Intel Windows igvk64.dll below 101.5000 (Vulkan 1.3.215, e.g. UHD 620 101.2127, Iris Xe 101.3111) */
+    int intel_igpu;                                /* [issues 330, 332] Intel's Windows driver on an integrated GPU, any version */
     int sg_known; uint32_t sg_stages, sg_ops;      /* [witchtime] the stages and ops with subgroup operations (nvn_vk_m4.c vk_lone_lane / cs_no_wave) */
     int dyn_a2c;                                   /* [issue 50] alpha to coverage is dynamic state (else part of the pipeline key) */
     VkPhysicalDeviceDriverProperties drv;
@@ -136,6 +137,7 @@ static void vkd_device_info(VkDeviceCreateInfo *di, const VkExtensionProperties 
      * 3D frame trails/ghosting with VK_EXT_extended_dynamic_state3 enabled; WT_VK_EDS3=0 alone fixes it. Keep blend /
      * write-mask / polygon / multisample state in the pipeline key there (WT_VK_EDS3=1 forces the extension back on). */
     int intel_igpu = intel_win && V.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU;
+    D.intel_igpu = intel_igpu;
     const char *eds3e = getenv("WT_VK_EDS3");
     int eds3_want = eds3e && eds3e[0] ? atoi(eds3e) != 0 : !intel_igpu;
     if (eds3_want) { EXT(has_eds3, "VK_EXT_extended_dynamic_state3", eds3, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_3_FEATURES_EXT) }
@@ -3899,11 +3901,13 @@ static int gpucount_on(void) {
     if (g_gpucount < 0) {
         const char *e = getenv("WT_VK_GPUCOUNT");
         /* [issue 55] Intel Windows igvk64.dll below 101.5000 (e.g. UHD 620 101.2127) hangs the GPU in
-         * vkCmdDrawIndexedIndirectCount when battle frames batch many GPU-counted indirect draws. */
-        int want = e && e[0] ? atoi(e) : (D.intel_old ? 0 : GPUCOUNT_DEFAULT);
+         * vkCmdDrawIndexedIndirectCount when battle frames batch many GPU-counted indirect draws.
+         * [issue 332] Current drivers on integrated GPUs (UHD 11th gen 8086:9a78, 101.7092) lose the device about 2 s into
+         * the scene after the first fight; of the old-driver switches only WT_VK_GPUCOUNT=0 stops it. */
+        int want = e && e[0] ? atoi(e) : (D.intel_old || D.intel_igpu ? 0 : GPUCOUNT_DEFAULT);
         g_gpucount = want == 1 && vkCmdDrawIndexedIndirectCount_ && vkCmdDrawIndirectCount_ && D.f2.features.drawIndirectFirstInstance;
         if (want && !g_gpucount && D.f2.features.drawIndirectFirstInstance && gce_init()) g_gpucount = 2;      /* no drawIndirectCount (MoltenVK), or WT_VK_GPUCOUNT=2 */
-        printf("nvn_vk: indirect draws whose count or records compute wrote: %s\n", g_gpucount == 2 ? "records read by the GPU (vkCmdDraw(Indexed)Indirect), a count applied by a compute pass before the command buffer (no drawIndirectCount, or WT_VK_GPUCOUNT=2)" : g_gpucount ? "read by the GPU (vkCmdDraw(Indexed)Indirect(Count))" : !want ? (e && e[0] ? "read on the CPU (WT_VK_GPUCOUNT=0)" : "read on the CPU (Intel Windows driver below 101.5000, issue 55; WT_VK_GPUCOUNT=1 enables it)") : "read on the CPU (the device lacks drawIndirectCount and what its stand-in needs: drawIndirectFirstInstance, VK_KHR_push_descriptor)");
+        printf("nvn_vk: indirect draws whose count or records compute wrote: %s\n", g_gpucount == 2 ? "records read by the GPU (vkCmdDraw(Indexed)Indirect), a count applied by a compute pass before the command buffer (no drawIndirectCount, or WT_VK_GPUCOUNT=2)" : g_gpucount ? "read by the GPU (vkCmdDraw(Indexed)Indirect(Count))" : !want ? (e && e[0] ? "read on the CPU (WT_VK_GPUCOUNT=0)" : D.intel_old ? "read on the CPU (Intel Windows driver below 101.5000, issue 55; WT_VK_GPUCOUNT=1 enables it)" : "read on the CPU (Intel integrated Windows driver, issue 332; WT_VK_GPUCOUNT=1 enables it)") : "read on the CPU (the device lacks drawIndirectCount and what its stand-in needs: drawIndirectFirstInstance, VK_KHR_push_descriptor)");
     }
     return g_gpucount;
 }
