@@ -18,8 +18,11 @@
  * guest's event is signalled then. Without an output device the buffers are released by the clock instead.
  *
  * Environment: WT_WAV=<file>          write the first 30 s of what is played to a WAV file
- *              WT_AUDIO_CHANNELS=6    grant 6 channels when the game asks for them (default: stereo, the game
- *                                       then does its own mix-down, as on a console set to stereo output)
+ *              WT_AUDIO_CHANNELS=6    grant 6 channels when the game asks for them and mix them down to stereo here
+ *                                       (default: stereo, the game then does its own mix-down, as on a console set to
+ *                                       stereo output). Set, it wins over graphics.ini's audio_output.
+ * graphics.ini (issue 351): audio_output = surround grants the 6 channels and hands all 6 to the device (g_host_ch);
+ *              volume = 0 .. 200 scales every sample (convert), while the game runs.
  *              WT_AUDIO_LOG=1         print the statistics every second instead of every 10 s
  *              WT_AUDIO_MUTE=1        no host device (clock-driven)
  *              WT_AUDIO_SDL=1         Windows: use SDL audio from the start instead of waveOut
@@ -41,6 +44,7 @@
 #include <mmsystem.h>
 #include "runtime.h"
 #include "hostrt.h"
+#include "gfx_options.h"
 
 #define A0 (c->x[0])
 #define A1 (c->x[1])
@@ -100,6 +104,7 @@ static int g_sdl;
 static CRITICAL_SECTION g_lock;
 static uint64_t g_audio_out, g_event, g_device_event;
 static int g_rate = 48000, g_channels = 2, g_open, g_started;
+static int g_host_ch = 2;                             /* channels of the host copy and the device: 2, or 6 (audio_output = surround) */
 static HWAVEOUT g_wave;
 static HANDLE g_wake;
 static Slot g_slots[SLOTS];
@@ -140,8 +145,8 @@ static LONGLONG now_ticks(void) { LARGE_INTEGER t; QueryPerformanceCounter(&t); 
 
 static void wav_header(void) {
     unsigned char h[44];
-    uint32_t data = (uint32_t)g_wav_bytes, riff = data + 36, rate = (uint32_t)g_rate, bytes_per_sec = rate * 4;
-    uint16_t fmt = 1, ch = 2, align = 4, bits = 16;
+    uint32_t data = (uint32_t)g_wav_bytes, riff = data + 36, rate = (uint32_t)g_rate, bytes_per_sec = rate * 2u * (unsigned)g_host_ch;
+    uint16_t fmt = 1, ch = (uint16_t)g_host_ch, align = (uint16_t)(2 * g_host_ch), bits = 16;
     uint32_t fmt_size = 16;
     memcpy(h, "RIFF", 4); memcpy(h + 4, &riff, 4); memcpy(h + 8, "WAVEfmt ", 8); memcpy(h + 16, &fmt_size, 4);
     memcpy(h + 20, &fmt, 2); memcpy(h + 22, &ch, 2); memcpy(h + 24, &rate, 4); memcpy(h + 28, &bytes_per_sec, 4);
@@ -154,16 +159,26 @@ static void wav_header(void) {
 
 static int16_t sat16(int v) { return (int16_t)(v > 32767 ? 32767 : v < -32768 ? -32768 : v); }
 
-/* Copies a guest buffer to host stereo samples; returns the number of frames and the peak amplitude. */
+/* Copies a guest buffer to host samples (stereo, or all 6 channels for surround); returns the number of frames and the peak amplitude. */
 static unsigned convert(Slot *s, const int16_t *in, size_t bytes, unsigned *peak_out) {
     unsigned frames = (unsigned)(bytes / (2u * (unsigned)g_channels)), peak = 0;
-    size_t need = (size_t)frames * 4;
+    size_t need = (size_t)frames * 2 * (unsigned)g_host_ch;
+    float vol = g_volume * gfx_options()->volume;
     if (need > s->capacity || !s->pcm) {
         free(s->pcm);
         s->capacity = need < 4096 ? 4096 : need;
         s->pcm = malloc(s->capacity);
     }
     int16_t *out = s->pcm;
+    if (g_host_ch == 6) {                             /* surround: the game's FL FR FC LFE RL RR as they are (SDL's 5.1 order too) */
+        for (unsigned i = 0; i < frames * 6; i++) {
+            out[i] = sat16((int)(in[i] * vol));
+            unsigned a = (unsigned)abs(out[i]);
+            if (a > peak) peak = a;
+        }
+        *peak_out = peak;
+        return frames;
+    }
     for (unsigned i = 0; i < frames; i++) {
         float l, r;
         if (g_channels == 6) {                        /* FL FR FC LFE RL RR */
@@ -177,7 +192,7 @@ static unsigned convert(Slot *s, const int16_t *in, size_t bytes, unsigned *peak
             l = p[0];
             r = p[1];
         }
-        int li = (int)(l * g_volume), ri = (int)(r * g_volume);
+        int li = (int)(l * vol), ri = (int)(r * vol);
         out[i * 2] = sat16(li);
         out[i * 2 + 1] = sat16(ri);
         unsigned a = (unsigned)abs(out[i * 2]), b = (unsigned)abs(out[i * 2 + 1]);
@@ -192,9 +207,10 @@ static unsigned convert(Slot *s, const int16_t *in, size_t bytes, unsigned *peak
 static unsigned add_tone(int16_t *pcm, unsigned frames, unsigned peak) {
     for (unsigned i = 0; i < frames; i++, g_tone_phase++) {
         int v = (int)(3000.0 * sin(6.283185307179586 * 440.0 * (double)g_tone_phase / g_rate));
-        for (int k = 0; k < 2; k++) {
-            pcm[i * 2 + k] = sat16(pcm[i * 2 + k] + v);
-            unsigned a = (unsigned)abs(pcm[i * 2 + k]);
+        for (int k = 0; k < 2; k++) {                 /* front left and right */
+            int16_t *q = &pcm[i * (unsigned)g_host_ch + (unsigned)k];
+            *q = sat16(*q + v);
+            unsigned a = (unsigned)abs(*q);
             if (a > peak) peak = a;
         }
     }
@@ -271,6 +287,9 @@ static DWORD WINAPI audio_thread(LPVOID arg) {
     }
 }
 
+/* [issue 351] What the game is told and granted: WT_AUDIO_CHANNELS wins when set, else graphics.ini's audio_output. */
+int audio_surround_wanted(void) { const char *env = getenv("WT_AUDIO_CHANNELS"); return env ? atoi(env) == 6 : gfx_options()->surround; }
+
 static void audio_InitializeAudioOutParameter(Ctx *c) {   /* (AudioOutParameter *): u32 sampleRate, u16 channelCount, u16 reserved */
     wr32(A0, 0);
     wr16(A0 + 4, 0);
@@ -283,8 +302,8 @@ static void audio_OpenDefaultAudioOut(Ctx *c) {       /* (AudioOut *, nn::os::Sy
     g_audio_out = A0;
     g_event = A1;
     g_rate = want_rate ? (int)want_rate : 48000;
-    const char *env = getenv("WT_AUDIO_CHANNELS");
-    g_channels = want_channels == 6 && env && atoi(env) == 6 ? 6 : 2;
+    g_channels = want_channels == 6 && audio_surround_wanted() ? 6 : 2;
+    g_host_ch = getenv("WT_AUDIO_CHANNELS") ? 2 : g_channels;      /* [issue 351] audio_output = surround: the 6 channels reach the device */
     g_head = g_tail = g_rel_head = g_rel_tail = g_relc = g_out = 0;
     g_frames_submitted = 0;
     g_started = 0;
@@ -295,11 +314,11 @@ static void audio_OpenDefaultAudioOut(Ctx *c) {       /* (AudioOut *, nn::os::Sy
         WAVEFORMATEX f;
         memset(&f, 0, sizeof f);
         f.wFormatTag = WAVE_FORMAT_PCM;
-        f.nChannels = 2;
+        f.nChannels = (WORD)g_host_ch;
         f.nSamplesPerSec = (DWORD)g_rate;
         f.wBitsPerSample = 16;
-        f.nBlockAlign = 4;
-        f.nAvgBytesPerSec = (DWORD)g_rate * 4;
+        f.nBlockAlign = (WORD)(2 * g_host_ch);
+        f.nAvgBytesPerSec = (DWORD)g_rate * f.nBlockAlign;
 #ifdef _WIN32
         {   /* [issue 182] the devices and the one Windows prefers: a game silent on one PC shows nothing else in the log */
             DWORD id = (DWORD)-1, flags = 0;
@@ -320,7 +339,7 @@ static void audio_OpenDefaultAudioOut(Ctx *c) {       /* (AudioOut *, nn::os::Sy
         /* [issue 182] Windows waveOutOpen(WAVE_MAPPER) can fail with error 2 (preferred device -1) while the
          * launcher's SDL audio plays fine: fall back to SDL audio, or take it from the start with WT_AUDIO_SDL=1. */
         g_sdl = 0;
-        if (getenv("WT_AUDIO_SDL")) {
+        if (getenv("WT_AUDIO_SDL") || g_host_ch > 2) {   /* shortcut: 6 channels always go through SDL (it maps them to the device's speakers), a WAVEFORMATEXTENSIBLE waveOut path if SDL audio ever fails where waveOut works */
             r = sdl_waveOutOpen(&g_wave, WAVE_MAPPER, &f, (DWORD_PTR)g_wake, 0, CALLBACK_EVENT);
             g_sdl = r == MMSYSERR_NOERROR;
         } else {
@@ -372,6 +391,7 @@ static void audio_OpenDefaultAudioOut(Ctx *c) {       /* (AudioOut *, nn::os::Sy
 #endif
     printf("nn::audio: OpenDefaultAudioOut: game asks %u Hz, %u channels -> %d Hz, %d channels, 16-bit, %s\n",
            want_rate, want_channels, g_rate, g_channels, host);
+    if (g_host_ch == 6) printf("nn::audio: surround: the game's 6 channels go to the device (graphics.ini audio_output)\n");
     RET(0);
 }
 
@@ -418,9 +438,9 @@ static void audio_AppendAudioOutBuffer(Ctx *c) {      /* (AudioOut *, AudioOutBu
                 if ((g_total_appended & 63) == 0) fflush(hf);
             }
         }
-        if (g_wav && g_wav_bytes < (unsigned long long)WAV_SECONDS * (unsigned)g_rate * 4) {
-            fwrite(s->pcm, 4, frames, g_wav);
-            g_wav_bytes += (unsigned long long)frames * 4;
+        if (g_wav && g_wav_bytes < (unsigned long long)WAV_SECONDS * (unsigned)g_rate * 2 * (unsigned)g_host_ch) {
+            fwrite(s->pcm, 2 * (size_t)g_host_ch, frames, g_wav);
+            g_wav_bytes += (unsigned long long)frames * 2 * (unsigned)g_host_ch;
         }
         if (g_wave) {
             if (g_started && g_heard && g_frames_submitted) {
@@ -432,7 +452,7 @@ static void audio_AppendAudioOutBuffer(Ctx *c) {      /* (AudioOut *, AudioOutBu
             g_frames_submitted += frames;
             memset(&s->hdr, 0, sizeof s->hdr);
             s->hdr.lpData = (LPSTR)s->pcm;
-            s->hdr.dwBufferLength = frames * 4;
+            s->hdr.dwBufferLength = frames * 2 * (unsigned)g_host_ch;
             MMRESULT wr = waveOutPrepareHeader(g_wave, &s->hdr, sizeof s->hdr);
             if (wr == MMSYSERR_NOERROR) {
                 if ((wr = waveOutWrite(g_wave, &s->hdr, sizeof s->hdr)) == MMSYSERR_NOERROR) s->prepared = 1;

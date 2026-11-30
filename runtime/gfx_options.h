@@ -40,6 +40,8 @@ typedef struct {
     int frame_gen_on, frame_gen_kind;      /* [witchtime] the file's frame_generation = off | on and frame_generator = fsr (1) | dlss (2) */
     int frame_gen;          /* [witchtime] what runs: 0 off | 1 fsr | 2 dlss (frame_generation on: the frame_generator): a generated picture between two frames, with the player's own DLLs (nvn_vk_fg.c); env WT_FRAMEGEN = off | on | fsr | dlss | test (3) wins */
     float hdr_peak;         /* [witchtime] hdr_peak: the scene's brightest parts in nits with HDR on (80 .. 10000); 0 = auto (nvn_vk_draw.c hdr_var) */
+    int surround;           /* issue 351: audio_output = stereo (0) | surround (1: the game's own 5.1 mix goes to the device, nnaudio.c); at the next start; env WT_AUDIO_CHANNELS wins */
+    float volume;           /* issue 351: volume = 0 .. 200 in the file, 0 .. 2 here (1 = the game's own level; above it loud passages can clip); live (nnaudio.c convert) */
     char language[16];      /* [witchtime] language = auto ("") | en-US | fr | de | it | es | ja | ko | zh-Hans | zh-Hant | ru;
                              * env WT_LANGUAGE wins; read by nnmisc.c desired_language */
 } GfxOptions;
