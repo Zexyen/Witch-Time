@@ -188,6 +188,11 @@ int main(int argc, char **argv) {
     g_sel = 2; g_ver++;
     panel(dir, "pcmenu_1920x1080", 1920, 1080);
     /* Quit to desktop (issues 212, 277): the first press asks, a move away forgets it, the second press quits; left / right do nothing */
+    /* issue 351: audio_output (next start) and volume (live, 0 .. 200 %) */
+    assert(!gfx_options()->surround && gfx_options()->volume == 1.0f);
+    assert(gfx_option_set("volume", "150") && gfx_options()->volume == 1.5f && gfx_option_set("volume", "999") && gfx_options()->volume == 2.0f);
+    assert(gfx_option_set("volume", "100") && gfx_options()->volume == 1.0f);
+    { int ao = row_of("audio_output"), vo = row_of("volume"); assert(ao >= 0 && row_count(ao) == 2 && k_rows[ao].apply == A_RESTART && vo >= 0 && row_count(vo) == 9 && k_rows[vo].apply == A_LIVE); }
     {   /* performance overlay row and language row */
         int po = row_of("frame_time_overlay");
         assert(po >= 0 && k_rows[po].apply == A_LIVE && g_cur[po] == 0);

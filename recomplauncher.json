@@ -130,6 +130,31 @@
       "defaults": { "language": "auto" }
     },
     {
+      "id": "audio_output", "label": "Audio output", "group": "Display",
+      "help": "Surround sends the game's own 5.1 mix to your sound device. Stereo is the game's own two-channel mix.",
+      "choices": [
+        { "label": "Stereo", "set": { "audio_output": "stereo" } },
+        { "label": "Surround (5.1)", "set": { "audio_output": "surround" } }
+      ],
+      "defaults": { "audio_output": "stereo" }
+    },
+    {
+      "id": "volume", "label": "Volume", "group": "Display",
+      "help": "100 % is the game's own level. Above it the loudest passages can distort.",
+      "choices": [
+        { "label": "Muted", "set": { "volume": "0" } },
+        { "label": "25 %", "set": { "volume": "25" } },
+        { "label": "50 %", "set": { "volume": "50" } },
+        { "label": "75 %", "set": { "volume": "75" } },
+        { "label": "100 %", "set": { "volume": "100" } },
+        { "label": "125 %", "set": { "volume": "125" } },
+        { "label": "150 %", "set": { "volume": "150" } },
+        { "label": "175 %", "set": { "volume": "175" } },
+        { "label": "200 %", "set": { "volume": "200" } }
+      ],
+      "defaults": { "volume": "100" }
+    },
+    {
       "id": "resolution_scale", "label": "Internal resolution", "group": "Graphics",
       "help": "What the game renders at. 900p is the console's own; the first start at another size stops a while for its shaders.",
       "choices": [
