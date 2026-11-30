@@ -51,6 +51,12 @@ int main(int argc, char **argv) {
     freopen("witch-time-game.log", "w", stdout);   /* the runtime reports on stdout and stderr: logcat shows neither */
     setvbuf(stdout, NULL, _IOLBF, 0);
     dup2(fileno(stdout), 2);
+    {   /* the app's own game library takes its tables from the file the phone made of the dump (game_tbl.c) */
+        int wt_game_tables_load(const char *path);
+        static char tbl[1024];
+        snprintf(tbl, sizeof tbl, "%s/build/game.tbl", dir);
+        if (wt_game_tables_load(tbl)) printf("game tables: %s\n", tbl);
+    }
     char *args[] = { exe, elf, NULL };
     return wt_host_main(2, args);
 }

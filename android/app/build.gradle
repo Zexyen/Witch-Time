@@ -18,7 +18,7 @@ def prebuilt = need('witchtime.prebuilt')
 def jni = layout.buildDirectory.dir('witchtime-jni')
 def copyJni = tasks.register('copyWitchTimeLibs', Sync) {
     from(prebuilt) {
-        include 'libwitchtime.so', 'libwt_glslang.so', 'libSDL3.so', 'libav*.so', 'libsw*.so', 'libopus.so', 'libVkLayer_*.so'
+        include 'libwitchtime.so', 'libgame.so', 'libwtbuild.so', 'libwt_glslang.so', 'libSDL3.so', 'libav*.so', 'libsw*.so', 'libopus.so', 'libVkLayer_*.so'
     }
     from(new File(deps, 'turnip')) { include '*.so' }    // the Vulkan driver for Adreno and what loads it (build_deps.sh, nvn_vk.c)
     into jni.map { it.dir('arm64-v8a') }

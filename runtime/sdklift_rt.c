@@ -17,6 +17,7 @@
 #include <windows.h>
 #include "sdklift.h"
 #include "plat.h"
+#include "native.h"
 
 static int g_ready;
 static uint8_t *g_file;                   /* sdk.elf as read from disk */
@@ -25,6 +26,8 @@ static uint64_t g_symtab, g_strtab, g_nsym;
 static ImportFn *g_host_fn;               /* per sdk_host_names entry */
 
 int sdk_image_ready(void) { return g_ready; }
+static SdkLayout g_layout;
+const SdkLayout *sdk_layout(void) { return g_ready ? &g_layout : NULL; }
 
 static void die(const char *fmt, ...) {
     va_list ap;
@@ -67,6 +70,7 @@ static int load_image(void) {
         if (type == 1) {
             if (va + memsz > SDK_IMAGE_SIZE || off + filesz > g_file_size) die("segment %d of sdk.elf does not fit", i);
             memcpy(img + va, g_file + off, filesz);
+            if (!va) g_layout.text = filesz;
         } else if (type == 2) dynoff = va;
     }
     if (!dynoff) die("sdk.elf has no dynamic section");
@@ -85,6 +89,8 @@ static int load_image(void) {
     g_nsym = hash ? *(uint32_t *)(img + hash + 4) : 0;       /* DT_HASH nchain = number of symbols */
     if (!g_nsym) die("sdk.elf: no DT_HASH");
     uint64_t tables[2][2] = {{rela, relasz}, {jmprel, pltrelsz}};
+    g_layout.symtab = g_symtab; g_layout.strtab = g_strtab; g_layout.nsym = g_nsym;
+    g_layout.rela = rela; g_layout.relasz = relasz; g_layout.jmprel = jmprel; g_layout.pltrelsz = pltrelsz;
     long counts[4] = {0, 0, 0, 0};
     for (int t = 0; t < 2; t++)
         for (uint64_t i = 0; i < tables[t][1] / 24; i++) {
@@ -148,6 +154,7 @@ static const char *sdk_name_of(uint64_t addr, uint64_t *offset) {
 
 void sdk_dispatch(Ctx *c, uint64_t addr) {
     if (addr >= SDK_BASE && addr < SDK_BASE + SDK_IMAGE_SIZE) {
+        if (wt_native_enter(c, addr)) return;                /* [witchtime] the image's own code in place (native.c) */
         const SdkFn *f = find_fn(addr);
         if (!f) {
             uint64_t off;
@@ -170,6 +177,11 @@ static int g_override_count;
 void sdk_host_override(const char *name, ImportFn fn) {
     if (g_override_count < 32) { g_override[g_override_count].name = name; g_override[g_override_count].fn = fn; g_override_count++; }
     for (int i = 0; g_host_fn && i < sdk_host_name_count; i++) if (strcmp(sdk_host_names[i], name) == 0) g_host_fn[i] = fn;
+}
+
+ImportFn sdk_host_handler(const char *name) {
+    for (int i = 0; i < g_override_count; i++) if (strcmp(g_override[i].name, name) == 0) return g_override[i].fn;
+    return import_lookup_any(name);
 }
 
 /* Address of a function the game itself defines (the SDK module imports malloc, free, calloc, realloc and
@@ -249,6 +261,11 @@ void sdk_longjmp(Ctx *c) {
  * lifted code as its handler (looked up by symbol, so aliases such as C1/C2 work). Handlers that
  * already exist are only replaced where an nn*.c file asks for it with sdk_install(). */
 int sdk_install(const char *name) {
+    if (wt_native_on()) {                                    /* [witchtime] the image's own function, in place: main's import jumps to it */
+        uint64_t a = wt_native_sdk_root(name) && import_data(name) ? sdk_symbol(name) : 0;
+        if (a) wt_native_import_to(name, a);
+        return a != 0;
+    }
     ImportFn f = sdk_lifted(name);
     if (!f || !import_data(name)) return 0;
     ImportDef d = {name, f};

@@ -5,6 +5,7 @@
 #include "plat.h"
 #include "runtime.h"
 #include "hostrt.h"
+#include "native.h"
 
 #define FILE_OFF 0x1000ULL
 #include "sdklift.h"               /* [Recomps#1] SDK_BASE / SDK_IMAGE_SIZE for the dispatch range below */
@@ -234,6 +235,7 @@ static void bad_icall(Ctx *c, uint64_t addr) {
 void call_indirect(Ctx *c, uint64_t addr) {
     if (g_icall_mode) icall_record(c, addr);
     if (addr - GUEST_BASE < IMAGE_SIZE) {            /* P3: the common case first (a function of main); the ranges tested below do not overlap it */
+        if (wt_native_enter(c, addr)) return;        /* [witchtime] main's own code in place (native.c) */
         void (*fn)(Ctx *) = lookup_guest(addr);
         if (!fn) bad_icall(c, addr);                      /* [Recomps#1] reports the objects behind the call, then traps */
         fn(c);
@@ -700,8 +702,9 @@ void runtime_init(const char *elf, const char *trace_path) {
     {   /* sanity: host code addresses must be strictly increasing after the sort */
         int bad = 0;
         for (int i = 1; i < fn_table_count; i++) if ((uintptr_t)g_by_host[i].fn <= (uintptr_t)g_by_host[i - 1].fn) bad++;
-        printf("host address table: %d entries, %d out of order, span %p..%p\n", fn_table_count, bad,
-               (void *)g_by_host[0].fn, (void *)g_by_host[fn_table_count - 1].fn);
+        if (fn_table_count)                          /* [witchtime] none: main runs in place (native.c) */
+            printf("host address table: %d entries, %d out of order, span %p..%p\n", fn_table_count, bad,
+                   (void *)g_by_host[0].fn, (void *)g_by_host[fn_table_count - 1].fn);
     }
     g_trace = fopen(trace_path, "w");
 #ifdef _WIN32
@@ -753,6 +756,7 @@ void runtime_init(const char *elf, const char *trace_path) {
         if (!plat_protect((void *)GUEST_BASE, GUEST_RO_END, PLAT_RO)) { fprintf(stderr, "cannot protect the image's text and read-only data\n"); exit(1); }
         printf("image protection: 0x%llx..0x%llx read-only (text, read-only data), data and bss read-write\n", GUEST_BASE, GUEST_BASE + GUEST_RO_END);
     }
+    wt_native_init();
     {   const char *e = getenv("WT_CODE_PREFETCH");      /* after the image read: on a hard disk the two would take turns */
         HANDLE t = fn_table_count && !(e && !atoi(e)) ? CreateThread(NULL, 0, code_prefetch, NULL, 0, NULL) : NULL;
         if (t) CloseHandle(t); }

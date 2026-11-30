@@ -349,6 +349,17 @@ jobs:
           "$tc/bin/llvm-readelf" -d prebuilt-android/libwitchtime.so | grep -E 'NEEDED|SONAME'
           ls -la prebuilt-android
 
+      # wtbuild for the phone itself: the app runs it at its first start (SetupActivity.java, `wtbuild phone`) to make the
+      # game ready from the player's dump. An executable named as a library, so that Android unpacks it where it may run
+      - name: wtbuild for Android
+        run: |
+          tc="$RUNNER_TEMP/android-ndk-$NDK_VERSION/toolchains/llvm/prebuilt/linux-x86_64"
+          rustup target add aarch64-linux-android
+          CC_aarch64_linux_android="$tc/bin/aarch64-linux-android29-clang" AR_aarch64_linux_android="$tc/bin/llvm-ar" \
+          CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$tc/bin/aarch64-linux-android29-clang" \
+            cargo build --release --locked --manifest-path tools/wtbuild/Cargo.toml --target aarch64-linux-android
+          cp tools/wtbuild/target/aarch64-linux-android/release/wtbuild prebuilt-android/libwtbuild.so
+
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -369,6 +380,7 @@ jobs:
           mkdir -p dist "dist/$name-prebuilt/licenses"
           cp android/app/build/outputs/apk/release/app-release.apk "dist/$name.apk"
           cp -a prebuilt-android "dist/$name-prebuilt/prebuilt-android"
+          cp "dist/$name.apk" "dist/$name-prebuilt/prebuilt-android/"   # `wtbuild android` puts it beside the files it lays out
           cp "$d/sdl3/LICENSE.txt" "dist/$name-prebuilt/licenses/SDL3.txt"
           cp "$d/ffmpeg/COPYING.LGPLv2.1" "dist/$name-prebuilt/licenses/FFmpeg-LGPL-2.1.txt"
           cp "$d/glslang/LICENSE.txt" "dist/$name-prebuilt/licenses/glslang.txt"
