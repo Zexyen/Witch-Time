@@ -41,6 +41,7 @@ body {
 @keyframes stair-in-r0 { 0% { opacity: 0; transform: translateX(48dp); } 40% { opacity: 0; transform: translateX(48dp); } 100% { opacity: 1; transform: translateX(0); } }
 @keyframes stair-in-r1 { 0% { opacity: 0; transform: translateX(48dp); } 40% { opacity: 0; transform: translateX(48dp); } 100% { opacity: 1; transform: translateX(0); } }
 @keyframes stair-in-r2 { 0% { opacity: 0; transform: translateX(48dp); } 40% { opacity: 0; transform: translateX(48dp); } 100% { opacity: 1; transform: translateX(0); } }
+@keyframes stair-in-r4 { 0% { opacity: 0; transform: translateX(48dp); } 40% { opacity: 0; transform: translateX(48dp); } 100% { opacity: 1; transform: translateX(0); } }
 @keyframes stair-in-r3 { 0% { opacity: 0; transform: translateX(48dp); } 40% { opacity: 0; transform: translateX(48dp); } 100% { opacity: 1; transform: translateX(0); } }
 /* the chosen bar's glow sweeps in from its left end */
 @keyframes sweep-in { from { transform: skewX(22deg) scaleX(0.55); } to { transform: skewX(22deg) scaleX(1); } }
@@ -78,6 +79,13 @@ body {
 .wide .rule.r1 { left: 510dp; }
 .wide .rule.r2 { left: 515dp; }
 /* on the text-heavy screens the wheel sits at the bottom left, lilac on the indigo side, as in the game's panel */
+/* the settings: the dark panel 120 dp narrower again, for rows wide enough to hold a note beside its value */
+.settings .wedge { width: 640dp; }
+.settings .stripe { left: 340dp; }
+.settings .rule.r1 { left: 390dp; }
+.settings .rule.r2 { left: 395dp; }
+.settings .lead-block { width: 310dp; }
+.settings .tabs { left: 400dp; width: 860dp; }
 .wide .wheel.dark { left: -10dp; top: 390dp; width: 320dp; height: 320dp; }
 
 /* the wheel, in layers as the design page animates it: the outer rings turn once in two minutes, the inner one the other
@@ -232,25 +240,25 @@ scrollbarvertical sliderarrowdec, scrollbarvertical sliderarrowinc { width: 0; h
 .empty { font-size: 18dp; color: #5d5868; padding: 20dp 0; line-height: 26dp; width: 420dp; }
 
 /* ---- settings: the four sections as tabs over the rows, then a staircase of rows on the pearl side, the value in violet ---- */
-.tabs { left: 520dp; top: 44dp; width: 760dp; display: flex; flex-direction: row; justify-content: center; align-items: center; gap: 40dp; }
+.tabs { left: 520dp; top: 44dp; width: 760dp; display: flex; flex-direction: row; justify-content: center; align-items: center; gap: 30dp; }
 .tabs .gl { margin-bottom: 2dp; }
 .tab { position: relative; padding: 6dp 2dp 8dp 2dp; font-size: 15dp; font-weight: 600; letter-spacing: 3dp; color: #5d5868;
 	border-bottom: 2dp transparent; }   /* Q / E (the shoulders) and a click change the section; the arrows stay on the rows */
 .tab div { position: relative; }
 .tab:hover { color: #24202e; }
 .tab.on { color: #6a49d0; border-bottom-color: #a690ec; }
-.srow { height: 50dp; width: 500dp; display: flex; flex-direction: row; align-items: center; padding: 0 16dp 0 30dp; font-size: 19dp; letter-spacing: 0.5dp; color: #24202e;
+.srow { height: 50dp; width: 500dp; display: flex; flex-direction: row; align-items: center; padding: 0 16dp 0 30dp; font-size: 20dp; letter-spacing: 0.5dp; color: #24202e;
 	tab-index: auto; nav: vertical; border-bottom: 1dp #24202e40; }
-.srow .fill { position: absolute; left: 0; top: 0; width: 100%; height: 100%; transform: skewX(22deg) scaleX(0.001); transform-origin: left bottom;
+.srow .fill { position: absolute; left: 0; top: 0; width: 100%; height: 100%; transform: skewX(22deg) scaleX(0.002); transform-origin: left bottom;
 	decorator: image(gen:grad?c0=5a3cc4&c1=8f75e6&p1=0.55&c2=a690ec&a2=140 fill); transition: transform 0.25s cubic-out; }
 .srow .chev { position: absolute; left: 4dp; top: 0; height: 50dp; line-height: 48dp; font-size: 30dp; color: #ffffff; transform: scale(0.001); transition: transform 0.15s cubic-out; }
 .srow .k { position: relative; flex: 1; display: flex; flex-direction: column; }
 .srow .k div { position: relative; }
-.srow .k .note { font-size: 12dp; color: #5d5868; line-height: 14dp; white-space: nowrap; }
-.srow .v { position: relative; width: 180dp; display: flex; flex-direction: row; justify-content: space-between; align-items: center; color: #6a49d0; font-weight: 600; }
-.srow .v .arrow { width: 28dp; text-align: center; color: #6a49d08c; font-weight: 400; font-size: 24dp; }
+.srow .k .note { font-size: 14dp; color: #5d5868; line-height: 16dp; white-space: nowrap; }
+.srow .v { position: relative; min-width: 260dp; flex: 0 0 auto; white-space: nowrap; display: flex; flex-direction: row; justify-content: space-between; align-items: center; color: #6a49d0; font-weight: 600; }
+.srow .v .arrow { flex: none; width: 28dp; text-align: center; color: #6a49d08c; font-weight: 400; font-size: 24dp; }
 .srow .v .arrow:hover { color: #6a49d0; }
-.srow .v .value { flex: 1; text-align: center; }
+.srow .v .value { flex: 1 0 auto; text-align: center; }   /* a value longer than the column widens it to the left */
 .srow:focus { color: #ffffff; border-bottom-color: transparent; }
 .srow:focus .fill { transform: skewX(22deg) scaleX(1); }
 .srow:focus .chev { transform: scale(1); }
@@ -261,7 +269,8 @@ scrollbarvertical sliderarrowdec, scrollbarvertical sliderarrowinc { width: 0; h
 .srow .btn .fill { transform: skewX(22deg); transition: none; }
 /* the converted textures: the row is not a stop of its own, its buttons are (up and down as the rows; left and right between them: App::key) */
 .srow.tex { tab-index: none; }
-.srow.tex .v { width: 220dp; }   /* its two buttons side by side; its own words are short */
+.srow.tex .v { width: auto; justify-content: flex-end; gap: 10dp; }
+.srow.off { opacity: 0.45; }   /* a row that does nothing now: the window's size when it is not windowed */
 .srow.tex .btn { nav: vertical; }
 .saved { display: flex; flex-direction: row; align-items: center; gap: 8dp; font-size: 15dp; color: #24202e; letter-spacing: 0.5dp; }
 .reddot { width: 10dp; height: 10dp; border-radius: 5dp; background-color: #e5334b; }
