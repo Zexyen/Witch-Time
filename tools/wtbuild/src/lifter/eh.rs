@@ -568,6 +568,39 @@ struct Ctx<'a> {
     eh: &'a EhInfo,
 }
 
+/// [witchtime] the port's edits of one function's statements: the guards, the UI and frame-rate sites, the frame counters
+fn port_edits(im: &Image, entry: i64, end: i64, lines: &mut Vec<(i64, String)>) {
+    guard_attachment_blend(im, entry, lines);
+    guard_material_param_groups(im, entry, lines);
+    guard_model_manager_publish(im, entry, lines);
+    for (pc, stmt) in lines.iter_mut().filter(|_| im.b3) {
+        if let Some(&(_, r)) = UI_SIZE_SITES.iter().find(|s| s.0 == *pc) {
+            for (bits, f) in [("0x44a00000", "wt_ui_w_bits"), ("0x44340000", "wt_ui_h_bits")] {
+                if *stmt == format!("c->x[{}] = (uint32_t)({}ULL);", r, bits) {
+                    *stmt = format!("{{ extern uint32_t {}(void); c->x[{}] = (uint64_t){}(); }}", f, r, f);
+                }
+            }
+        }
+        if let Some(&(_, f, r, want)) = FPS_EASE_SITES.iter().find(|s| s.0 == *pc) {
+            if stmt.contains(want) {
+                *stmt = format!("{{ extern void {}(Ctx *, int); {}(c, {}); }} {}", f, f, r, stmt);
+            }
+        }
+        if let Some(&(_, x, y, want)) = UI_MARK_SITES.iter().find(|s| s.0 == *pc) {
+            if stmt.contains(want) {
+                *stmt = format!("{{ extern void wt_ui_mark(Ctx *, int, int); wt_ui_mark(c, {}, {}); }} {}", x, y, stmt);
+            }
+        }
+    }
+    let listed = &im.fps_counters;
+    if lines.iter().any(|(pc, _)| listed.contains(pc)) {
+        for s in fps::sites(im, entry, end).into_iter().filter(|s| listed.contains(&s.store)) {
+            let i = ((s.op - entry) / 4) as usize;
+            lines[i].1 = fps::patch_op(&s, &lines[i].1).unwrap_or_else(|e| panic!("{}", e));
+        }
+    }
+}
+
 /// One function: (text, instruction count, words not translated, [(pad, entry)])
 fn lift_function(cx: &Ctx, plt: &mut Plt, env: &mut FullEnv, entry: i64) -> (String, usize, usize, Vec<(i64, i64)>) {
     let im = cx.im;
@@ -610,35 +643,7 @@ fn lift_function(cx: &Ctx, plt: &mut Plt, env: &mut FullEnv, entry: i64) -> (Str
     let falls = end < im.text_end() && !TAILS.iter().any(|t| last.starts_with(t));
     let census = if fps::census_on() { fps::sites(im, entry, end) } else { Vec::new() };
     let mut lines = lines;
-    guard_attachment_blend(im, entry, &mut lines);
-    guard_material_param_groups(im, entry, &mut lines);
-    guard_model_manager_publish(im, entry, &mut lines);
-    for (pc, stmt) in lines.iter_mut().filter(|_| im.b3) {
-        if let Some(&(_, r)) = UI_SIZE_SITES.iter().find(|s| s.0 == *pc) {
-            for (bits, f) in [("0x44a00000", "wt_ui_w_bits"), ("0x44340000", "wt_ui_h_bits")] {
-                if *stmt == format!("c->x[{}] = (uint32_t)({}ULL);", r, bits) {
-                    *stmt = format!("{{ extern uint32_t {}(void); c->x[{}] = (uint64_t){}(); }}", f, r, f);
-                }
-            }
-        }
-        if let Some(&(_, f, r, want)) = FPS_EASE_SITES.iter().find(|s| s.0 == *pc) {
-            if stmt.contains(want) {
-                *stmt = format!("{{ extern void {}(Ctx *, int); {}(c, {}); }} {}", f, f, r, stmt);
-            }
-        }
-        if let Some(&(_, x, y, want)) = UI_MARK_SITES.iter().find(|s| s.0 == *pc) {
-            if stmt.contains(want) {
-                *stmt = format!("{{ extern void wt_ui_mark(Ctx *, int, int); wt_ui_mark(c, {}, {}); }} {}", x, y, stmt);
-            }
-        }
-    }
-    let listed = &im.fps_counters;
-    if lines.iter().any(|(pc, _)| listed.contains(pc)) {
-        for s in fps::sites(im, entry, end).into_iter().filter(|s| listed.contains(&s.store)) {
-            let i = ((s.op - entry) / 4) as usize;
-            lines[i].1 = fps::patch_op(&s, &lines[i].1).unwrap_or_else(|e| panic!("{}", e));
-        }
-    }
+    port_edits(im, entry, end, &mut lines);
     for (pc, stmt) in &lines {
         match census.iter().find(|s| s.store == *pc) {
             Some(s) => {
@@ -679,8 +684,8 @@ fn lift_function(cx: &Ctx, plt: &mut Plt, env: &mut FullEnv, entry: i64) -> (Str
     (out, n, bad.len(), pads.iter().map(|&lp| (lp, entry)).collect())
 }
 
-/// lift every function of main into outdir.
-pub fn lift_main(im: &Image, outdir: &Path, log: &mut dyn FnMut(String)) -> Result<(), String> {
+/// every function of main: the exception tables, the sorted entries the extents are cut by, and the functions to lift
+fn discover(im: &Image, log: &mut dyn FnMut(String)) -> Result<(EhInfo, Vec<i64>, Vec<i64>, usize, usize), String> {
     let t0 = std::time::Instant::now();
     let el = || t0.elapsed().as_secs_f64();
     let info = parse_main_eh(im, log)?;
@@ -690,12 +695,6 @@ pub fn lift_main(im: &Image, outdir: &Path, log: &mut dyn FnMut(String)) -> Resu
     let mut starts: Vec<i64> = set.into_iter().collect();
     starts.sort_unstable();
     log(format!("function entries: {}  ({:.0}s)", starts.len(), el()));
-    fs::create_dir_all(outdir).map_err(|e| format!("{}: {}", outdir.display(), e))?;
-    let cx = Ctx {
-        im,
-        starts: &starts,
-        eh: &info,
-    };
     let mut known: HashSet<i64> = starts.iter().cloned().collect();
     let mut pending: Vec<i64> = starts.clone();
     let mut all_funcs: Vec<i64> = Vec::new();
@@ -703,6 +702,7 @@ pub fn lift_main(im: &Image, outdir: &Path, log: &mut dyn FnMut(String)) -> Resu
     let in_text = |a: i64| im.base <= a && a < im.text_end();
     while !pending.is_empty() {
         pending.sort_unstable();
+        let cx = Ctx { im, starts: &starts, eh: &info };
         let results: Vec<(usize, usize, Vec<i64>)> = pending
             .par_chunks(400)
             .map(|part| {
@@ -747,6 +747,20 @@ pub fn lift_main(im: &Image, outdir: &Path, log: &mut dyn FnMut(String)) -> Resu
         }
         log(format!("fps counters: {} sites move by the game time due above 60 fps (tools/wtbuild/fps_counters.txt)", listed.len()));
     }
+    Ok((info, starts, all_funcs, total, bad))
+}
+
+/// lift every function of main into outdir.
+pub fn lift_main(im: &Image, outdir: &Path, log: &mut dyn FnMut(String)) -> Result<(), String> {
+    let t0 = std::time::Instant::now();
+    let el = || t0.elapsed().as_secs_f64();
+    let (info, starts, all_funcs, total, bad) = discover(im, log)?;
+    fs::create_dir_all(outdir).map_err(|e| format!("{}: {}", outdir.display(), e))?;
+    let cx = Ctx {
+        im,
+        starts: &starts,
+        eh: &info,
+    };
     const BUCKET: i64 = 0xC000; // one output file per 48 KB of guest code: file contents stay stable across runs
     let mut buckets: BTreeMap<i64, Vec<i64>> = BTreeMap::new();
     for &a in &all_funcs {
@@ -879,6 +893,141 @@ pub fn lift_main(im: &Image, outdir: &Path, log: &mut dyn FnMut(String)) -> Resu
     Ok(())
 }
 
+/// [witchtime] main's own code run in place (runtime/native.c; Android, whose processor is the console's): nothing is
+/// lifted but the port's edits, written as the `p` lines of the game's table file (runtime/game_tbl.c reads it; no C, so
+/// a phone makes it without a compiler). Every function is lifted twice, as the binary has it and with the edits; each
+/// statement that differs must be one of the forms below, which the runtime runs in place of that instruction or before
+/// it. Also: the instruction patches (Image::patches) as words, every `mrs xN, tpidr_el0` (bionic owns that register),
+/// and main's dynamic symbols.
+///   p <pc> <kind> <old word> <other exit> <a> <b> <c> <d> <name>     (hex; name "-" for none)
+pub fn native_table(im: &Image, log: &mut dyn FnMut(String)) -> Result<String, String> {
+    let (info, starts, all_funcs, _, _) = discover(im, &mut |_| {})?;
+    let cx = Ctx { im, starts: &starts, eh: &info };
+    let recs: Vec<Result<Vec<(i64, String)>, String>> = all_funcs
+        .par_chunks(400)
+        .map(|part| {
+            let (mut plt, mut plain, mut port) = (Plt::new(), FullEnv::new(false), FullEnv::new(im.b3));
+            let mut out = Vec::new();
+            for &entry in part {
+                if plt.entry(im, entry).is_some() {
+                    continue;
+                }
+                let end = extent(cx.starts, entry, im.text_end());
+                let (a, _) = lift_lines(im, &mut plain, &mut Fn::new(entry, end), |_, _| None);
+                let (mut b, _) = lift_lines(im, &mut port, &mut Fn::new(entry, end), |_, _| None);
+                port_edits(im, entry, end, &mut b);
+                let counters = fps::sites(im, entry, end);
+                for (a, b) in a.iter().zip(&b).filter(|(a, b)| a.1 != b.1) {
+                    out.push((a.0, native_record(im, entry, a.0, &a.1, &b.1, &counters)?));
+                }
+            }
+            Ok(out)
+        })
+        .collect();
+    // a statement lifted in two functions (an extra branch target): the same edit, or the function it belongs to
+    let mut sites: BTreeMap<i64, String> = BTreeMap::new();
+    for r in recs {
+        for (pc, rec) in r? {
+            sites.entry(pc).or_insert(rec);
+        }
+    }
+    let mut t = format!("text {:x}\n", im.text_size);
+    let nsym = (im.strtab - im.symtab) / 24;
+    for i in 0..nsym {
+        let (name_off, _, shndx, value) = im.sym(i);
+        t += &format!("sym {:x} {} {}\n", value, if shndx != 0 { 1 } else { 0 }, im.sym_name(name_off));
+    }
+    let mut words: Vec<(&i64, &u32)> = im.patches.iter().filter(|(a, _)| !sites.contains_key(a)).collect();
+    words.sort();
+    let mut n = [words.len(), 0, sites.len()];
+    for (&pc, &new) in words {
+        t += &format!("p {} word {:x} 0 {:x} 0 0 0 -\n", hx(pc), im.raw_word(pc), new);
+    }
+    for (_, rec) in &sites {
+        t += rec;
+    }
+    let mut pc = im.base;
+    while pc < im.text_end() {
+        let w = im.word(pc);
+        if w & 0xffffffe0 == 0xd53bd040 {
+            if sites.contains_key(&pc) || im.patches.contains_key(&pc) {
+                return Err(format!("native: {} reads the thread pointer and is edited", hx(pc)));
+            }
+            t += &format!("p {} tpidr {:x} 0 {:x} 0 0 0 -\n", hx(pc), w, w & 31);
+            n[1] += 1;
+        }
+        pc += 4;
+    }
+    log(format!("native: {} words, {} thread pointer reads, {} edits of the port run in place", n[0], n[1], n[2]));
+    Ok(t)
+}
+
+/// one edited statement as a `p` line: Err when it is not a form the runtime runs (a new edit needs its form here and
+/// its handler in runtime/game_tbl.c)
+fn native_record(im: &Image, entry: i64, pc: i64, plain: &str, port: &str, counters: &[fps::Site]) -> Result<String, String> {
+    let w = im.raw_word(pc);
+    let line = |kind: &str, alt: i64, a: i64, b: i64, c: i64, d: i64, name: &str| {
+        Ok(format!("p {} {} {:x} {:x} {:x} {:x} {:x} {:x} {}\n", hx(pc), kind, w, alt, a, b, c, d, name))
+    };
+    let bad = || Err(format!("native: the edit at {} is not a form that runs in place: {}", hx(pc), port));
+    // the instruction runs after its handler: it must mean the same at another address
+    let movable = w & 0x7c000000 != 0x14000000 && w & 0x1f000000 != 0x10000000 && w & 0x7e000000 != 0x34000000 && w & 0x7e000000 != 0x36000000 && w & 0xff000010 != 0x54000000 && w & 0x3b000000 != 0x18000000;
+    let after = |prefix: &str| port.strip_prefix(prefix).map_or(false, |rest| rest.trim_start() == plain);
+    if w & 0x7c000000 == 0x14000000 {
+        // a call of a function with a host override; the model manager's init, which also stores the manager after it (#343)
+        let h = port.find("h_").map(|i| port[i + 2..].split('(').next().unwrap_or(""));
+        if let Some(name) = h.filter(|n| plain.replace(&format!("f_{}(c)", hx(pc + sext((w & 0x3ffffff) as i64, 26) * 4)), &format!("h_{}(c)", n)) == port) {
+            return line("call", 0, 0, 0, 0, 0, &format!("h_{}", name));
+        }
+        if let Some(rest) = port.strip_prefix(plain) {
+            if rest == " wr64(0x7104efd000ULL + 3120ULL, c->x[21]);" {
+                return line("callstore", 0, pc + sext((w & 0x3ffffff) as i64, 26) * 4, 0x7104efd000 + 3120, 21, 0, "-");
+            }
+        }
+        return bad();
+    }
+    if port == ";" {
+        return Ok(format!("p {} word {:x} 0 d503201f 0 0 0 -\n", hx(pc), w)); // the statement is gone: a nop
+    }
+    if let Some(&(_, r)) = UI_SIZE_SITES.iter().find(|s| s.0 == pc) {
+        for (bits, f) in [("0x44a00000", "wt_ui_w_bits"), ("0x44340000", "wt_ui_h_bits")] {
+            if plain == format!("c->x[{}] = (uint32_t)({}ULL);", r, bits) {
+                return line("set32", 0, r as i64, 0, 0, 0, f);
+            }
+        }
+    }
+    if let Some(&(_, f, r, _)) = FPS_EASE_SITES.iter().find(|s| s.0 == pc) {
+        if movable && after(&format!("{{ extern void {}(Ctx *, int); {}(c, {}); }}", f, f, r)) {
+            return line("pre", 0, r as i64, 0, 0, 0, f);
+        }
+    }
+    if let Some(&(_, x, y, _)) = UI_MARK_SITES.iter().find(|s| s.0 == pc) {
+        if movable && after(&format!("{{ extern void wt_ui_mark(Ctx *, int, int); wt_ui_mark(c, {}, {}); }}", x, y)) {
+            return line("pre", 0, x as i64, y as i64, 0, 0, "wt_ui_mark");
+        }
+    }
+    // the guards: the instruction runs unless its operands are missing, then the function goes on at the other exit
+    let goto = |cond: &str, target: i64| movable && after(&format!("if ({}) goto L_{};", cond, hx(target)));
+    if goto("!c->x[23] || !c->x[0]", entry + 0x8c) {
+        return line("guard2", entry + 0x8c, 23, 0, 0, 0, "-");
+    }
+    if goto("!c->x[27] || c->x[24] >= ((uint64_t)rd32(c->x[19] + 104ULL) << 4)", 0x7100bcd518) {
+        return line("guardmat", 0x7100bcd518, 0, 0, 0, 0, "-");
+    }
+    // a frame counter: its add or subtract takes the frames due (runtime: the instruction's own fields, the +/- 1 scaled)
+    if let Some(s) = counters.iter().find(|s| s.op == pc && im.fps_counters.contains(&s.store)) {
+        if fps::patch_op(s, plain).as_deref() == Ok(port) {
+            return match s.kind {
+                fps::Kind::Int { delta, .. } => line("fpsci", 0, s.base as i64, s.val as i64, s.off, s.store, &format!("{}", delta)),
+                fps::Kind::F1 { delta } => line("fpscf", 0, s.base as i64, s.val as i64 | (s.one as i64) << 8, s.off, s.store, &format!("{}", delta)),
+                fps::Kind::FReg => line("fpsfs", 0, s.base as i64, s.one as i64, s.off, s.store, "-"),
+                fps::Kind::IntReg { .. } => bad(),
+            };
+        }
+    }
+    bad()
+}
+
 /// every dynamic symbol by index: name, and whether this module defines it
 fn imports_c(im: &Image) -> String {
     let nsym = (im.strtab - im.symtab) / 24;
@@ -929,6 +1078,18 @@ mod tests {
             eprintln!("{}the lift is kept in {}: diff -r it with an older build's `wtbuild lift <ELF> <dir> --no-patches`", m, dir.display());
         }
         crate::golden::check("lift_main.txt", &m);
+    }
+
+    /// the table of the stand-in main: every thread pointer read once with its word, and its dynamic symbols
+    #[test]
+    fn native_table_lists_reads_and_symbols() {
+        let nso = fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata/fake_main/main.nso")).unwrap();
+        let im = Image::main(crate::nso::nso2elf(&nso).unwrap().elf);
+        let t = native_table(&im, &mut |_| {}).unwrap();
+        let reads = (0..im.text_size / 4).filter(|i| im.word(im.base + i * 4) & 0xffffffe0 == 0xd53bd040).count();
+        assert_eq!(t.matches(" tpidr ").count(), reads);
+        assert_eq!(t.lines().filter(|l| l.starts_with("sym ")).count() as i64, (im.strtab - im.symtab) / 24);
+        assert!(t.starts_with(&format!("text {:x}\n", im.text_size)));
     }
 
     #[test]
