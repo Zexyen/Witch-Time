@@ -121,6 +121,7 @@ fn load(d: Vec<u8>, gen: &Path) -> Result<Sdk, String> {
         base: SDK_BASE,
         file_off: FILE_OFF,
         text_size,
+        orig_text_size: text_size,
         rela: g(7)? as i64,
         relasz: g(8)? as i64,
         jmprel: g(23)? as i64,

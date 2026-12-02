@@ -28,6 +28,7 @@ use std::path::{Path, PathBuf};
 
 const NSO_HEADER: i64 = 0x100;
 
+#[derive(Debug)]
 pub struct ModError(pub String);
 
 type R<T> = Result<T, ModError>;
@@ -630,18 +631,97 @@ fn short(b: &[u8]) -> String {
     }
 }
 
-/// Patch elf in place; every byte must fall inside a PT_LOAD segment's file image. -> bytes written
+struct LoadSeg {
+    phdr_off: usize,
+    flags: u32,
+    vaddr: i64,
+    foff: i64,
+    orig_filesz: i64,
+    filesz: i64,
+    memsz: i64,
+    /// end of the segment's trailing 4 KiB page padding in the file (never overlaps another segment or ELF metadata)
+    pad_end: i64,
+}
+
+fn load_segments(elf: &[u8]) -> Vec<LoadSeg> {
+    let phoff = u64_at(elf, 0x20) as usize;
+    let (phentsize, phnum) = (u16_at(elf, 0x36) as usize, u16_at(elf, 0x38) as usize);
+    let mut segs: Vec<LoadSeg> = (0..phnum)
+        .filter_map(|i| phoff.checked_add(i.checked_mul(phentsize)?))
+        .filter(|&p| p + 56 <= elf.len() && u32_at(elf, p) == 1)
+        .map(|p| {
+            let flags = u32_at(elf, p + 4);
+            let foff = u64_at(elf, p + 8) as i64;
+            let vaddr = u64_at(elf, p + 16) as i64;
+            let filesz = u64_at(elf, p + 32) as i64;
+            let memsz = u64_at(elf, p + 40) as i64;
+            let end = vaddr.saturating_add(filesz);
+            let page_end = if filesz > 0 { (end.saturating_add(0xfff)) & !0xfff } else { end };
+            LoadSeg {
+                phdr_off: p,
+                flags,
+                vaddr,
+                foff,
+                orig_filesz: filesz,
+                filesz,
+                memsz,
+                pad_end: page_end,
+            }
+        })
+        .collect();
+    // file offsets of non-ALLOC ELF structures (section header table, .shstrtab, ...) that trailing padding must not touch
+    let mut file_ceilings = vec![elf.len() as i64];
+    let shoff = u64_at(elf, 0x28) as i64;
+    let (shentsize, shnum) = (u16_at(elf, 0x3a) as usize, u16_at(elf, 0x3c) as usize);
+    if shoff > 0 {
+        file_ceilings.push(shoff);
+        if shentsize >= 64 && shnum > 0 {
+            for i in 0..shnum {
+                let Some(p) = (shoff as usize).checked_add(i.saturating_mul(shentsize)) else { break };
+                if p + 64 > elf.len() {
+                    break;
+                }
+                let sh_type = u32_at(elf, p + 4);
+                let sh_flags = u64_at(elf, p + 8);
+                let sh_off = u64_at(elf, p + 24) as i64;
+                // non-NULL, non-NOBITS, non-ALLOC (e.g. .shstrtab)
+                if sh_type != 0 && sh_type != 8 && (sh_flags & 2) == 0 && sh_off > 0 {
+                    file_ceilings.push(sh_off);
+                }
+            }
+        }
+    }
+    let others: Vec<(i64, i64)> = segs.iter().map(|s| (s.vaddr, s.foff)).collect();
+    for s in &mut segs {
+        let cur_end = s.vaddr.saturating_add(s.filesz);
+        let cur_fend = s.foff.saturating_add(s.filesz);
+        let mut cap = s.pad_end;
+        for &(ov, of) in &others {
+            if ov > s.vaddr {
+                cap = cap.min(ov);
+            }
+            if of > s.foff {
+                cap = cap.min(s.vaddr.saturating_add(of - s.foff));
+            }
+        }
+        for &fc in &file_ceilings {
+            if fc >= cur_fend {
+                cap = cap.min(s.vaddr.saturating_add(fc - s.foff));
+            }
+        }
+        s.pad_end = cap.max(cur_end);
+    }
+    segs
+}
+
+/// Patch elf in place; every byte must fall inside a PT_LOAD segment's file image or its trailing 4 KiB page padding
+/// (code caves). When a patch writes into page padding, the segment's p_filesz/p_memsz are extended to cover it while
+/// leaving the section headers (.text sh_size) untouched. -> bytes written
 pub fn apply(elf: &mut [u8], mods: &[Mod], log: &mut dyn FnMut(String)) -> R<usize> {
     if elf.len() < 0x40 || &elf[..4] != b"\x7fELF" {
         return err("not an ELF file");
     }
-    let phoff = u64_at(elf, 0x20) as usize;
-    let (phentsize, phnum) = (u16_at(elf, 0x36) as usize, u16_at(elf, 0x38) as usize);
-    let segs: Vec<(i64, i64, i64)> = (0..phnum)
-        .map(|i| phoff + i * phentsize)
-        .filter(|&p| u32_at(elf, p) == 1)
-        .map(|p| (u64_at(elf, p + 16) as i64, u64_at(elf, p + 8) as i64, u64_at(elf, p + 32) as i64))
-        .collect();
+    let mut segs = load_segments(elf);
     let mut written: HashMap<i64, String> = HashMap::new();
     for (r, title, recs) in mods {
         log(format!("  {}{}", r, if title.is_empty() { String::new() } else { format!(": {}", title) }));
@@ -650,7 +730,8 @@ pub fn apply(elf: &mut [u8], mods: &[Mod], log: &mut dyn FnMut(String)) -> R<usi
                 continue;
             }
             let n = data.len() as i64;
-            let seg = segs.iter().find(|s| s.0 <= *off && off + n <= s.0 + s.2);
+            let end = off.checked_add(n);
+            let seg = end.and_then(|end| segs.iter_mut().find(|s| s.vaddr <= *off && end <= s.pad_end));
             let (true, Some(seg)) = (*off >= 0, seg) else {
                 return err(format!(
                     "{}: image offset 0x{} (+{} bytes) is outside the program's code and data in the file (offset_shift wrong, or the patch is for another program)",
@@ -659,12 +740,22 @@ pub fn apply(elf: &mut [u8], mods: &[Mod], log: &mut dyn FnMut(String)) -> R<usi
                     data.len()
                 ));
             };
-            let fo = (seg.1 + off - seg.0) as usize;
+            let fo = (seg.foff + off - seg.vaddr) as usize;
             let old = elf[fo..fo + data.len()].to_vec();
             let mut over: Vec<String> = (*off..off + n).filter_map(|o| written.get(&o)).filter(|w| *w != r).cloned().collect();
             over.sort();
             over.dedup();
             elf[fo..fo + data.len()].copy_from_slice(data);
+            let needed = (off + n) - seg.vaddr;
+            if needed > seg.filesz {
+                let aligned = if seg.flags & 1 != 0 {
+                    ((needed + 3) & !3).min(seg.pad_end - seg.vaddr)
+                } else {
+                    needed
+                };
+                seg.filesz = seg.filesz.max(aligned);
+                seg.memsz = seg.memsz.max(seg.filesz);
+            }
             for o in *off..off + n {
                 written.insert(o, r.clone());
             }
@@ -679,6 +770,20 @@ pub fn apply(elf: &mut [u8], mods: &[Mod], log: &mut dyn FnMut(String)) -> R<usi
                 } else {
                     format!("  (overrides {})", over.join(", "))
                 }
+            ));
+        }
+    }
+    for seg in &segs {
+        if seg.filesz > seg.orig_filesz {
+            let p = seg.phdr_off;
+            elf[p + 32..p + 40].copy_from_slice(&(seg.filesz as u64).to_le_bytes());
+            elf[p + 40..p + 48].copy_from_slice(&(seg.memsz as u64).to_le_bytes());
+            log(format!(
+                "  segment 0x{:x} extended 0x{:x} -> 0x{:x} (+{} bytes in page padding)",
+                seg.vaddr,
+                seg.orig_filesz,
+                seg.filesz,
+                seg.filesz - seg.orig_filesz
             ));
         }
     }
@@ -1019,5 +1124,86 @@ mod tests {
         );
         assert!(same_build("ABC000", "abc") && same_build("abc", "abc0") && same_build("0", "00"));
         assert!(!same_build("abc0001", "abc"));
+    }
+
+    #[test]
+    fn code_cave_in_segment_page_padding() {
+        let nso = fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata/fake_main/main.nso")).unwrap();
+        let base_elf = crate::nso::nso2elf(&nso).unwrap().elf;
+        let segs0 = load_segments(&base_elf);
+        assert_eq!(segs0.len(), 3);
+        let (text_sz, ro_va, ro_sz, data_va, data_sz) = (
+            segs0[0].filesz,
+            segs0[1].vaddr,
+            segs0[1].filesz,
+            segs0[2].vaddr,
+            segs0[2].filesz,
+        );
+        // fake_main has trailing page padding after .text and .rodata, and .shstrtab right after .data
+        assert!(segs0[0].pad_end > text_sz && segs0[0].pad_end == ro_va);
+        assert!(segs0[1].pad_end > ro_va + ro_sz && segs0[1].pad_end == data_va);
+        assert_eq!(segs0[2].pad_end, data_va + data_sz);
+
+        // Patch 1064 bytes into .text page padding + 2 unaligned bytes further into the cave + 32 bytes into .rodata padding
+        let cave_blob: Vec<u8> = (0..1064).map(|i| (i & 0xff) as u8).collect();
+        let ro_blob = vec![0x55u8; 32];
+        let mods: Vec<Mod> = vec![(
+            "live_cloth.pchtxt".into(),
+            "Live Cloth".into(),
+            vec![
+                (text_sz, cave_blob.clone(), "live_cloth.pchtxt:4".into()),
+                (text_sz + 0x430, vec![0xaa, 0xbb], "live_cloth.pchtxt:5".into()),
+                (ro_va + ro_sz, ro_blob.clone(), "live_cloth.pchtxt:6".into()),
+            ],
+        )];
+        let mut patched = base_elf.clone();
+        let mut logs = Vec::new();
+        let n = apply(&mut patched, &mods, &mut |l| logs.push(l)).unwrap();
+        assert_eq!(n, 1064 + 2 + 32);
+
+        // PT_LOAD[0] grew and rounded up to 4 bytes (PF_X); PT_LOAD[1] grew to cover rodata padding
+        let segs1 = load_segments(&patched);
+        assert_eq!(segs1[0].filesz, text_sz + 0x434);
+        assert_eq!(segs1[0].memsz, text_sz + 0x434);
+        assert_eq!(segs1[1].filesz, ro_sz + 32);
+        assert_eq!(segs1[1].memsz, ro_sz + 32);
+        // Bytes landed at file offset 0x1000 + vaddr
+        assert_eq!(&patched[0x1000 + text_sz as usize..0x1000 + text_sz as usize + 1064], &cave_blob[..]);
+        assert_eq!(&patched[0x1000 + (ro_va + ro_sz) as usize..0x1000 + (ro_va + ro_sz) as usize + 32], &ro_blob[..]);
+        // .text section header sh_size is preserved so the lifter knows orig_text_size vs extended text_size
+        let im = crate::lifter::Image::main(patched.clone());
+        assert_eq!(im.orig_text_size, text_sz);
+        assert_eq!(im.text_size, text_sz + 0x434);
+        assert!(logs.iter().any(|l| l.contains("segment 0x0 extended")));
+        assert!(logs.iter().any(|l| l.contains(&format!("segment 0x{:x} extended", ro_va))));
+
+        // IPS32 patching into the same .text code cave also works
+        let mut ips = b"IPS32".to_vec();
+        ips.extend_from_slice(&((text_sz + NSO_HEADER) as u32).to_be_bytes());
+        ips.extend_from_slice(&(cave_blob.len() as u16).to_be_bytes());
+        ips.extend_from_slice(&cave_blob);
+        ips.extend_from_slice(b"EEOF");
+        let recs = parse_ips(&ips, "mod.ips").unwrap();
+        let ips_mod: Vec<Mod> = vec![(
+            "mod.ips".into(),
+            String::new(),
+            recs.into_iter().map(|(o, b, w)| (o, b, format!("mod.ips:{}", w))).collect(),
+        )];
+        let mut patched_ips = base_elf.clone();
+        apply(&mut patched_ips, &ips_mod, &mut |_| {}).unwrap();
+        let im_ips = crate::lifter::Image::main(patched_ips);
+        assert_eq!(im_ips.orig_text_size, text_sz);
+        assert_eq!(im_ips.text_size, text_sz + 1064);
+
+        // Refusals: crossing out of .text page padding into .rodata, past .rodata into .data, or past .data into .shstrtab
+        for (off, len, label) in [
+            (ro_va - 4, 8, "text cave crossing into rodata"),
+            (data_va - 4, 8, "rodata padding crossing into data"),
+            (data_va + data_sz, 4, "past data into shstrtab"),
+        ] {
+            let mut e = base_elf.clone();
+            let bad: Vec<Mod> = vec![("bad.pchtxt".into(), String::new(), vec![(off, vec![1; len], "bad.pchtxt:1".into())])];
+            assert!(apply(&mut e, &bad, &mut |_| {}).is_err(), "expected failure for {}", label);
+        }
     }
 }
