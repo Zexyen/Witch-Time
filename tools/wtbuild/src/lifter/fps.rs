@@ -399,6 +399,7 @@ mod tests {
             base: b,
             file_off: 0x1000,
             text_size: 4 * words.len() as i64,
+            orig_text_size: 4 * words.len() as i64,
             rela: 0,
             relasz: 0,
             jmprel: 0,
