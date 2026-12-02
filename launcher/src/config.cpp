@@ -329,10 +329,34 @@ std::string run_capture(const std::vector<std::string>& argv, const std::string&
 #endif
 }
 
+static bool mod_bool_on(std::string v)
+{
+	for (size_t i = 1; i < v.size(); i++)
+		if ((v[i] == ';' || v[i] == '#') && (v[i - 1] == ' ' || v[i - 1] == '\t'))
+		{
+			v.resize(i);
+			break;
+		}
+	v = lower(trim(v));
+	return v == "on" || v == "1" || v == "yes" || v == "true" || v == "enabled";
+}
+
 std::vector<ModEntry> list_mods(const Paths& paths, const std::string& mods_dir, std::string& error)
 {
 	std::vector<ModEntry> mods;
 	error.clear();
+	// Built-in runtime mods: read from config/mods.ini at game start (off by default, no rebuild).
+	{
+		ModEntry m;
+		m.key = "training-infinite-hp";
+		m.label = "Training room: infinite enemy HP";
+		m.note = "Enemies in the training room cannot die and refill their health; next start";
+		m.on = mod_bool_on(ini_get(paths.config + "/mods.ini", "mods", m.key, "off"));
+		m.code = false;
+		m.data = false;
+		m.builtin = true;
+		mods.push_back(m);
+	}
 	if (!file_exists(mods_dir))
 		return mods;
 	int code = 0;

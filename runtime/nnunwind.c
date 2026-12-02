@@ -35,6 +35,7 @@ ecomp_nro.py) gives
 #include "runtime.h"
 #include "hostrt.h"
 #include "eh_runtime.h"
+#include "native.h"
 
 int cxxrt_readable(uint64_t p, size_t n);               /* nncxxrt.c */
 
@@ -265,7 +266,7 @@ static void eh_raise(Ctx *c, int reason) {
             if (!frame(c, exc, &cur, &pad, &cfa, &stop)) break;
             if (pad.kind == EH_HANDLER) { found = 1; break; }
         }
-        if (found && !resume_entry(pad.landing_pad, &owner)) {
+        if (found && !wt_native_on() && !resume_entry(pad.landing_pad, &owner)) {
             printf("\nunwind: %s thrown at 0x%llx has its handler at %llx in %s, which has no resume entry (main is lifted without them; a module needs `python build.py nro <module> --relift`)\n",
                    eh_type_name(exc), (unsigned long long)c->x[30] - 4, (unsigned long long)pad.landing_pad, owner);
             eh_terminate(c, "the handler cannot be entered");
@@ -284,6 +285,16 @@ static void eh_raise(Ctx *c, int reason) {
         Regs at = cur;                                    /* registers of this frame at its call */
         if (!frame(c, exc, &cur, &pad, &cfa, &stop)) break;
         if (pad.kind == EH_NONE) continue;
+        if (wt_native_on()) {                             /* [witchtime] main's own code (native.c): the pad is an address to continue at */
+            for (int i = 19; i <= 29; i++) c->x[i] = at.x[i];
+            c->x[31] = at.x[31];
+            for (int i = 0; i < 8; i++) { c->v[8 + i].d[0] = at.d[i]; c->v[8 + i].d[1] = 0; }
+            eh_enter_pad(c, &pad);
+            c->in_import = NULL;
+            if (pad.kind == EH_CLEANUP) InterlockedIncrement(&g_cleanups);
+            wt_native_resume(pad.landing_pad);            /* __cxa_throw / _Unwind_Resume returns there */
+            return;
+        }
         void (*fn)(Ctx *, uint64_t) = resume_entry(pad.landing_pad, &owner);
         if (!fn) {
             if (pad.kind == EH_HANDLER) eh_terminate(c, "the handler is in code without resume entries");

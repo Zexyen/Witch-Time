@@ -15,7 +15,10 @@ pub struct Image {
     pub img: Vec<u8>,
     pub base: i64,
     pub file_off: usize,
+    /// .text segment size (PT_LOAD[0] p_filesz), including any code-cave extension in trailing page padding
     pub text_size: i64,
+    /// original .text size (.text sh_size) before any code-cave extension; equals text_size when unextended
+    pub orig_text_size: i64,
     pub rela: i64,
     pub relasz: i64,
     pub jmprel: i64,
@@ -29,6 +32,34 @@ pub struct Image {
     /// [witchtime] this main is Bayonetta 3 (PRJ_040): only then do its address tables (host overrides, UI sites, the
     /// Options rows, the frame counters) apply; program 1 of the same game (the picture book, PRJ_041) has other code
     pub b3: bool,
+}
+
+/// Original .text size from section headers (SHT_PROGBITS + SHF_EXECINSTR at vaddr 0), before any code-cave extension
+/// of PT_LOAD[0]. Falls back to `text_size` when the ELF has no section headers or no matching section.
+fn orig_text_size(img: &[u8], text_size: i64) -> i64 {
+    if img.len() < 0x40 {
+        return text_size;
+    }
+    let shoff = u64_at(img, 0x28) as usize;
+    let shentsize = u16_at(img, 0x3a) as usize;
+    let shnum = u16_at(img, 0x3c) as usize;
+    if shoff == 0 || shentsize < 64 || shnum == 0 {
+        return text_size;
+    }
+    for i in 0..shnum {
+        let Some(p) = shoff.checked_add(i.saturating_mul(shentsize)) else { break };
+        if p + 64 > img.len() {
+            break;
+        }
+        let sh_type = u32_at(img, p + 4);
+        let sh_flags = u64_at(img, p + 8);
+        let sh_addr = u64_at(img, p + 16);
+        let sh_size = u64_at(img, p + 32) as i64;
+        if sh_type == 1 && (sh_flags & 4) != 0 && sh_addr == 0 && sh_size > 0 && sh_size <= text_size {
+            return sh_size;
+        }
+    }
+    text_size
 }
 
 /// .text size (the first PT_LOAD) and the DYNAMIC tags (first value of each tag).
@@ -75,11 +106,13 @@ impl Image {
     /// main.elf: BASE 0x7100000000, layout from the ELF.
     pub fn main(img: Vec<u8>) -> Image {
         let (text_size, dt) = layout(&img);
+        let orig_text_size = orig_text_size(&img, text_size);
         let g = |t: i64| *dt.get(&t).unwrap_or(&0) as i64;
         Image {
             base: 0x7100000000,
             file_off: 0x1000,
             text_size,
+            orig_text_size,
             rela: g(7),
             relasz: g(8),
             jmprel: g(23),
@@ -112,6 +145,10 @@ impl Image {
         self.base + self.text_size
     }
 
+    pub fn orig_text_end(&self) -> i64 {
+        self.base + self.orig_text_size
+    }
+
     /// dynamic symbol i: (name offset, info, shndx, value)
     pub fn sym(&self, i: i64) -> (u32, u8, u16, u64) {
         let o = self.file_off + (self.symtab + i * 24) as usize;
@@ -127,7 +164,8 @@ impl Image {
     pub fn compute_starts(&self) -> Vec<i64> {
         let mut starts = std::collections::HashSet::new();
         let fo = self.file_off;
-        let n = (self.text_size / 4) as usize;
+        // Scan only original .text (never inline literal pools inside a code cave); target checks still allow the cave.
+        let n = (self.orig_text_size / 4) as usize;
         let text = |i: usize| u32_at(&self.img, fo + 4 * i);
         for i in 0..n {
             let w = text(i);
@@ -197,10 +235,10 @@ impl Image {
     }
 }
 
-/// The next function start after entry (Env.extent).
+/// The next function start after entry, capped at text_end (Env.extent).
 pub fn extent(starts: &[i64], entry: i64, text_end: i64) -> i64 {
     let i = starts.partition_point(|&s| s <= entry);
-    if i < starts.len() {
+    if i < starts.len() && starts[i] < text_end {
         starts[i]
     } else {
         text_end
@@ -1764,6 +1802,32 @@ impl Fn {
         }
         un("simd-shift")
     }
+}
+
+/// The statements of a specific sorted list of PCs (used for CFG-reachable code-cave functions).
+pub fn lift_pcs(
+    im: &Image,
+    env: &mut dyn CallEnv,
+    f: &mut Fn,
+    pcs: &[i64],
+    mut on_unimpl: impl FnMut(u32, &str) -> Option<String>,
+) -> (Vec<(i64, String)>, Vec<(i64, u32, String)>) {
+    let (mut lines, mut bad) = (Vec::with_capacity(pcs.len()), Vec::new());
+    for &pc in pcs {
+        let w = im.word(pc);
+        let stmt = match f.lift(env, w, pc) {
+            Ok(s) => s,
+            Err(Unimpl(e)) => match on_unimpl(w, &e) {
+                Some(s) => s,
+                None => {
+                    bad.push((pc, w, e.clone()));
+                    format!("guest_unimpl(0x{}ULL, 0x{:08x}U, \"{}\");", hx(pc), w, e)
+                }
+            },
+        };
+        lines.push((pc, stmt));
+    }
+    (lines, bad)
 }
 
 /// The statements of [entry, end): (pc, statement) and the words that did not translate.

@@ -33,7 +33,7 @@ struct SlowSystem : SystemInterface_SDL
 struct CheckRow { Rml::String text, right, state; };
 struct StepRow { Rml::String num, name, note, right, state; };
 struct ModRow { Rml::String name, note, kind; bool on = true; };
-struct SettingRow { Rml::String name, note, value; int index = 0; Rml::String bump = "none"; };   // index: the row in setting_defs(); bump: the value's nudge animation after a change
+struct SettingRow { Rml::String name, note, value; int index = 0; Rml::String bump = "none"; bool off = false; };   // index: the row in setting_defs(); bump: the value's nudge animation after a change
 struct MenuRow { Rml::String label, tag; std::string action; bool dim = false; };   // a bar of the title's staircase
 
 class App {
@@ -95,7 +95,7 @@ private:
 	float row_pitch = 56;             // dp from one settings row's top to the next one's
 	bool leaving = false;                  // a screen is on its way out (its leaving animations play); next_screen then opens
 	Rml::String next_screen; double leave_at = 0;
-	int bump_count[64] = {};               // per setting row: how many changes, signed by the last one                       // settings: 0 Display, 1 Graphics, 2 Controls
+	int bump_count[64] = {};               // per setting row: how many changes, signed by the last one                       
 	Rml::String tex_note, tex_action, tex_switch;  // settings: the converted textures (#54); tex_switch: "Turn off"/"Turn on" (#136)
 	bool tex_remove = false;
 	Rml::String shortcut_note = "Starts the game without the launcher";   // settings: the desktop shortcut (#143), then where it is

@@ -63,11 +63,12 @@ const char* phase_of(const std::string& step)
 struct SettingDef {
 	const char *key, *name, *note;
 	std::vector<std::pair<const char*, const char*>> options;   // value in the file, what the screen shows
-	int tab = 0;                                                // the section of the settings screen: 0 Display, 1 Graphics, 2 Upscaling, 3 Controls
+	int tab = 0;                                                // the section of the settings screen: 0 Display, 1 Graphics, 2 Upscaling, 3 Controls, 4 General
 	const char *dflt = nullptr;                                 // the reader's value when the key is not in the file; else the first option
 	const char *file = "/graphics.ini", *section = "";
 };
-// The rows, names and values of the game's own PC settings panel (runtime/pcmenu.c), in its order, so the two read alike.
+// The names and values of the game's own PC settings panel (runtime/pcmenu.c), so the two read alike. A note has to fit
+// its row beside the value: about 45 letters.
 const std::vector<SettingDef>& setting_defs()
 {
 	static const std::vector<SettingDef> d = {
@@ -76,44 +77,47 @@ const std::vector<SettingDef>& setting_defs()
 			{{"1280x720", "1280 × 720"}, {"1600x900", "1600 × 900"}, {"1920x1080", "1920 × 1080"}, {"2560x1440", "2560 × 1440"}, {"3840x2160", "3840 × 2160"}}, 0},
 		{"vsync", "Vertical sync", "Auto locks to a 60 / 120 / 240 Hz display",
 			{{"auto", "Auto"}, {"display", "Display"}, {"clock", "Clock"}, {"off", "Off"}, {"on", "On"}, {"mailbox", "Mailbox"}}, 0},
-		// the launcher's own (config/launcher.ini; the game never reads it): App::sound
-		{"sounds", "Launcher sounds", "Soft ticks as you move through these screens", {{"on", "On"}, {"off", "Off"}}, 0, nullptr, "/launcher.ini"},
-		{"frame_rate", "Frame rate (experimental)", "Below 60 caps cleanly; above 60 some effects may run fast; next start",
+		{"frame_rate", "Frame rate", "Above 60 is experimental; next start",
 			{{"30", "30 fps"}, {"40", "40 fps"}, {"60", "60 fps"}, {"90", "90 fps"}, {"120", "120 fps"}, {"144", "144 fps"}, {"165", "165 fps"}, {"240", "240 fps"}}, 0, "60"},
-		{"frame_time_overlay", "Performance overlay", "Frame rate and frame time at the top right of the picture", {{"off", "Off"}, {"on", "On"}}, 0},
-		{"language", "Language", "Game language; Auto follows your system language; next start",
-			{{"auto", "Auto"}, {"en-US", "English"}, {"fr", "French"}, {"de", "German"}, {"it", "Italian"},
-			 {"es", "Spanish"}, {"ja", "Japanese"}, {"ko", "Korean"}, {"zh-Hans", "Chinese (Simp.)"},
-			 {"zh-Hant", "Chinese (Trad.)"}, {"ru", "Russian"}}, 0},
+		{"frame_time_overlay", "Performance overlay", "Frame rate and frame time, top right", {{"off", "Off"}, {"on", "On"}}, 0},
 		{"resolution_scale", "Internal resolution", "What the game renders at; 900p is its own",
 			{{"0.4", "360p"}, {"0.5", "450p"}, {"0.6", "540p"}, {"0.75", "675p"}, {"0.8", "720p"}, {"1.0", "900p"}, {"1.2", "1080p"}, {"1.6", "1440p"}, {"2.0", "1800p"}, {"2.4", "2160p"}, {"3.0", "2700p"}},
 			1, "1.0"},
 		{"model_lod", "Model detail", "Highest keeps the finest detail at any distance", {{"game", "Game"}, {"highest", "Highest"}}, 1},
 		{"film_grain", "Film grain", "The game's moving noise; the vignette stays", {{"on", "On"}, {"off", "Off"}}, 1},
+		{"hdr", "HDR", "Auto follows the desktop's HDR", {{"auto", "Auto"}, {"off", "Off"}, {"on", "On"}}, 1},
+		{"hdr_paper_white", "HDR white", "White with HDR on; Auto is the desktop's",
+			{{"auto", "Auto"}, {"100", "100 nits"}, {"150", "150 nits"}, {"200", "200 nits"}, {"250", "250 nits"}, {"300", "300 nits"}, {"400", "400 nits"}}, 1},
+		{"hdr_peak", "HDR peak", "Your monitor's peak brightness",
+			{{"auto", "Auto"}, {"400", "400 nits"}, {"600", "600 nits"}, {"800", "800 nits"}, {"1000", "1000 nits"}, {"1500", "1500 nits"}, {"2000", "2000 nits"}, {"4000", "4000 nits"}}, 1},
+		{"aspect", "Picture fit", "Keep the picture's shape, or fill the window", {{"keep", "Keep shape"}, {"stretch", "Stretch"}}, 1},
+		{"aspect_ratio", "Aspect ratio", "Unlocked takes the window's shape; next start", {{"16:9", "Fixed"}, {"auto", "Unlocked"}}, 1},
+		{"hud_area", "HUD layout", "Wider than 16:9: at the edges, or centred", {{"screen", "Full Screen"}, {"16:9", "Centered"}}, 1},
 		{"upscaler", "Upscaling", "DLSS and FSR 4 need your own DLLs",
 			{{"off", "Off"}, {"fsr3", "FSR 3 Native AA"}, {"fsr3_quality", "FSR 3 Quality"}, {"fsr3_balanced", "FSR 3 Balanced"}, {"fsr3_performance", "FSR 3 Performance"}, {"fsr3_ultra_performance", "FSR 3 Ultra Performance"},
 			 {"dlaa", "DLAA"}, {"dlss_quality", "DLSS Quality"}, {"dlss_balanced", "DLSS Balanced"}, {"dlss_performance", "DLSS Performance"}, {"dlss_ultra_performance", "DLSS Ultra Performance"},
 			 {"fsr4", "FSR 4 Native AA"}, {"fsr4_quality", "FSR 4 Quality"}, {"fsr4_balanced", "FSR 4 Balanced"}, {"fsr4_performance", "FSR 4 Performance"}, {"fsr4_ultra_performance", "FSR 4 Ultra Performance"}}, 2},
-		{"sharpness", "Sharpness", "Sharpens the picture after the upscaler; needs Upscaling on",
+		{"sharpness", "Sharpness", "After the upscaler; needs Upscaling on",
 			{{"0", "Off"}, {"20", "20 %"}, {"40", "40 %"}, {"60", "60 %"}, {"80", "80 %"}, {"100", "100 %"}}, 2},
-		{"frame_generation", "Frame generation", "A generated picture between frames; needs Upscaling on and your own DLLs", {{"off", "Off"}, {"on", "On"}}, 2},
-		{"frame_generator", "Frame generation: type", "FSR (AMD's DLLs) or DLSS (NVIDIA's, RTX 40 or newer)", {{"fsr", "FSR"}, {"dlss", "DLSS"}}, 2},
+		{"frame_generation", "Frame generation", "Needs Upscaling on and your own DLLs", {{"off", "Off"}, {"on", "On"}}, 2},
+		{"frame_generator", "Frame generation: type", "AMD's FSR, or NVIDIA's DLSS (RTX 40 or newer)", {{"fsr", "FSR"}, {"dlss", "DLSS"}}, 2},
 		{"frame_generation_hud", "Frame generation: HUD", "On keeps the HUD sharp on generated pictures", {{"on", "On"}, {"off", "Off"}}, 2},
-		{"hdr", "HDR", "Auto follows the desktop's HDR; lights go above white", {{"auto", "Auto"}, {"off", "Off"}, {"on", "On"}}, 1},
-		{"hdr_paper_white", "HDR white", "The game's white with HDR on; Auto is the desktop's",
-			{{"auto", "Auto"}, {"100", "100 nits"}, {"150", "150 nits"}, {"200", "200 nits"}, {"250", "250 nits"}, {"300", "300 nits"}, {"400", "400 nits"}}, 1},
-		{"hdr_peak", "HDR peak", "Your monitor's peak brightness, for the scene's lights",
-			{{"auto", "Auto"}, {"400", "400 nits"}, {"600", "600 nits"}, {"800", "800 nits"}, {"1000", "1000 nits"}, {"1500", "1500 nits"}, {"2000", "2000 nits"}, {"4000", "4000 nits"}}, 1},
-		{"aspect", "Picture fit", "Keep the picture's shape, or fill the window", {{"keep", "Keep shape"}, {"stretch", "Stretch"}}, 1},
-		{"aspect_ratio", "Aspect ratio", "Unlocked takes the window's shape; next start", {{"16:9", "Fixed"}, {"auto", "Unlocked"}}, 1},
-		{"hud_area", "HUD layout", "Wider than 16:9: HUD at the edges, or centred", {{"screen", "Full Screen"}, {"16:9", "Centered"}}, 1},
 		{"button_prompts", "Button prompts", "Auto follows what you use",
 			{{"auto", "Auto"}, {"playstation", "PlayStation"}, {"xbox", "Xbox"}, {"switch", "Switch"}, {"keyboard", "Keyboard"}}, 3, nullptr, "/controllers.ini", "general"},
 		{"swap_confirm", "Swap Confirm", "Menus only: B confirms, A goes back", {{"off", "Off"}, {"on", "On"}}, 3, nullptr, "/controllers.ini", "general"},
-		{"layout", "Face buttons", "Position (Switch) or Printed letter (Xbox / PlayStation)",
+		{"layout", "Face buttons", "By position (Switch) or by printed letter",
 			{{"auto", "Auto"}, {"positional", "Position"}, {"labels", "Printed letter"}}, 3, nullptr, "/controllers.ini", "general"},
-		{"mouse_spin", "Mouse spin", "Circle the mouse to trigger 360-degree attacks and Bullet Climax",
+		{"mouse_spin", "Mouse spin", "Circle the mouse for spins and Bullet Climax",
 			{{"on", "On"}, {"off", "Off"}}, 3, nullptr, "/controllers.ini", "keyboard"},
+		{"language", "Language", "Auto follows your system language; next start",
+			{{"auto", "Auto"}, {"en-US", "English"}, {"fr", "French"}, {"de", "German"}, {"it", "Italian"},
+			 {"es", "Spanish"}, {"ja", "Japanese"}, {"ko", "Korean"}, {"zh-Hans", "Chinese (Simp.)"},
+			 {"zh-Hant", "Chinese (Trad.)"}, {"ru", "Russian"}}, 4},
+		{"audio_output", "Audio output", "Surround is the game's 5.1 mix; next start", {{"stereo", "Stereo"}, {"surround", "Surround (5.1)"}}, 4, "stereo"},
+		{"volume", "Volume", "Above 100 % loud passages can distort",
+			{{"0", "Muted"}, {"25", "25 %"}, {"50", "50 %"}, {"75", "75 %"}, {"100", "100 %"}, {"125", "125 %"}, {"150", "150 %"}, {"175", "175 %"}, {"200", "200 %"}}, 4, "100"},
+		// the launcher's own (config/launcher.ini; the game never reads it): App::sound
+		{"sounds", "Launcher sounds", "Soft ticks as you move through these screens", {{"on", "On"}, {"off", "Off"}}, 4, nullptr, "/launcher.ini"},
 	};
 	return d;
 }
@@ -164,6 +168,11 @@ std::string read_setting(const std::string& config, const SettingDef& d)
 	if (!std::strcmp(d.key, "size"))
 		return ini_get(ini, "", "width", "1280") + "x" + ini_get(ini, "", "height", "720");   // gfx_options.c's defaults
 	return ini_get(ini, d.section, d.key, default_value(d));
+}
+// borderless and fullscreen take the monitor's size, so the window size row is greyed out (pcmenu.c's lock 3)
+bool setting_off(const std::string& config, const SettingDef& d)
+{
+	return !std::strcmp(d.key, "size") && ini_get(config + d.file, "", "window", "windowed") != "windowed";
 }
 void write_setting(const std::string& config, const SettingDef& d, const std::string& value)
 {
@@ -250,7 +259,7 @@ bool App::init(int argc, char** argv)
 	refresh_build();
 	update::check(paths);
 	if (const char* t = std::getenv("WITCHTIME_TAB"))       // test aid: the settings' section
-		tab = std::atoi(t) % 4, model.DirtyVariable("tab");   // (the model was made with section 0)
+		tab = std::atoi(t) % 5, model.DirtyVariable("tab");   // (the model was made with section 0)
 	if (const char* s = std::getenv("WITCHTIME_SCREEN"))    // test aid: start on another screen (setup, build, mods, settings)
 		go(s);
 	return true;
@@ -382,6 +391,7 @@ void App::bind_model()
 		h.RegisterMember("value", &SettingRow::value);
 		h.RegisterMember("index", &SettingRow::index);
 		h.RegisterMember("bump", &SettingRow::bump);
+		h.RegisterMember("off", &SettingRow::off);
 	}
 	c.RegisterArray<std::vector<CheckRow>>();
 	c.RegisterArray<std::vector<StepRow>>();
@@ -1168,7 +1178,7 @@ void App::refresh_mods()
 	for (const ModEntry& m : mod_entries)
 	{
 		mods.push_back({m.label, m.note.empty() ? (m.code ? (m.data ? "Code patches and data files" : "Code patches") : "Data files, read at start") : m.note,
-			m.code ? (m.data ? "CODE + DATA" : "CODE") : "DATA", m.on});
+			m.builtin ? "BUILT-IN" : m.code ? (m.data ? "CODE + DATA" : "CODE") : "DATA", m.on});
 		on += m.on;
 		code_on += m.on && m.code;
 	}
@@ -1211,14 +1221,12 @@ void App::refresh_settings(int bumped)
 		int i = option_index(d, v);
 		const int b = n < 64 ? bump_count[n] : 0;   // the value nudges the way it went; two names a direction, so a second change the same way starts it again
 		settings.push_back({d.name, d.note, i >= 0 ? d.options[size_t(i)].second : v, int(n),
-			b == 0 ? Rml::String("none") : Rml::String("0.25s cubic-out bump-") + (b < 0 ? "l" : "r") + (std::abs(b) % 2 ? "-a" : "-b")});
+			b == 0 ? Rml::String("none") : Rml::String("0.25s cubic-out bump-") + (b < 0 ? "l" : "r") + (std::abs(b) % 2 ? "-a" : "-b"), setting_off(paths.config, d)});
 	}
-	// the staircase (rows 500 dp wide from 620 dp) ends 20 dp inside the 1280 dp stage, however many rows a section has.
-	// Rows that step less than the diagonal (22.6 dp a 56 dp row) close in on its rule, 40 dp from the first row's corner:
-	// they come closer together too, so the last stays 12 dp clear (Graphics' nine, the converted textures' row too)
-	const float rows = float(settings.size() + (tab <= 1 ? 1 : 0)), tan22 = 0.4040f;   // Display: the desktop shortcut's row
-	row_step = rows > 1 ? std::min(26.f, 140.f / (rows - 1)) : 26.f;
-	row_pitch = rows > 1 ? std::clamp((row_step + 28.f / (rows - 1)) / tan22, 50.f, 56.f) : 56.f;
+	// the staircase: every row steps right by the diagonal's own slope (22 degrees over a 50 dp row), so the slivers at the
+	// rows' left ends join into one line beside the rule. Ten rows (Graphics, with the converted textures) end 46 dp above the band.
+	row_step = 50.f * 0.4040f;
+	row_pitch = 50.f;
 	model.DirtyVariable("settings");
 	if (row_count != int(settings.size()))
 	{
@@ -1258,7 +1266,7 @@ void App::refresh_settings(int bumped)
 
 void App::set_tab(int t)
 {
-	tab = (t + 4) % 4;
+	tab = (t + 5) % 5;
 	model.DirtyVariable("tab");
 	refresh_settings();
 	want_focus = true;
@@ -1271,6 +1279,8 @@ void App::step_setting(int index, int dir)
 	if (index < 0 || index >= int(defs.size()))
 		return;
 	const SettingDef& d = defs[size_t(index)];
+	if (setting_off(paths.config, d))
+		return;
 	write_setting(paths.config, d, d.options[size_t(next_option(d, read_setting(paths.config, d), dir))].first);
 	if (index < 64)                        // the value nudges the way it went (the row's animation name changes with each count)
 		bump_count[index] = (std::abs(bump_count[index]) + 1) * (dir < 0 ? -1 : 1);

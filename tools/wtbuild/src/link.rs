@@ -77,6 +77,8 @@ const HOST_SOURCES: &[&str] = &[
     "watch.c",
     "pkz_dump.c",
     "gamedll.c",
+    "native.c", // Android: main's own code in place
+    "game_tbl.c", // Android: the game's table file
     "pcmenu.c",
     "options_row.c",
     "prompts.c",
@@ -184,6 +186,7 @@ const GAME_EXPORTS: (&[&str], &[&str]) = (
         "game_presence",
         "game_hud_centre",
         "game_opt_five",
+        "game_training_inf_hp",
         "game_fsr_w",
         "game_fsr_h",
         "game_fsr_phases",
@@ -240,13 +243,13 @@ fn runtime_files(t: Target) -> &'static [&'static str] {
         Target::Linux => &["libwitchtime.so", "witch-time-game", "libwt_glslang.so", "game_shim_eh.o"],
         Target::Windows => &["witch-time-game.exe", "wt_glslang.dll", "game_shim_eh.o", UCRT_IMPLIB],
         Target::MacOS => &["libwitchtime.dylib", "witch-time-game", "libwt_glslang.dylib", "game_shim_eh.o"],
-        Target::Android => &["libwitchtime.so", "libwt_glslang.so", "game_shim_eh.o", ANDROID_BUILTINS, "libc.so", "libm.so", "libdl.so"],
+        Target::Android => &["libwitchtime.so", "libwt_glslang.so", "libgame.so", "game_shim_eh.o", ANDROID_BUILTINS, "libc.so", "libm.so", "libdl.so"],
     }
 }
 pub const PREBUILT: &str = "prebuilt";
 /// where a release ships the prebuilt runtime: prebuilt/ for this system, prebuilt-android/ for the Android build the
 /// player's PC links game.so for
-fn prebuilt_dir(repo: &Path, t: Target) -> PathBuf {
+pub fn prebuilt_dir(repo: &Path, t: Target) -> PathBuf {
     repo.join(if t == Target::host() { PREBUILT.to_string() } else { format!("{}-{}", PREBUILT, t.name()) })
 }
 
@@ -527,6 +530,35 @@ pub fn build_runtime(
         for l in ANDROID_LIBC_STUBS {
             let (_, p, _) = cl.run(&[format!("-print-file-name={}", l)]);
             fs::copy(p.trim(), out.join(l)).map_err(|e| format!("{} ({}): {}", l, p.trim(), e))?;
+        }
+        // [witchtime] the app's own game library (game_tables.c): the overrides, storage for the tables the phone makes
+        // of the dump, and the game's functions the overrides call, which run in place (native.c)
+        let shim_c = fs::read_to_string(rt.join("game_shim_eh.c")).map_err(|e| e.to_string())?;
+        let mut c = String::from("#include \"game_tables.c\"\n");
+        let mut seen = std::collections::BTreeSet::new();
+        for (i, _) in shim_c.match_indices("f_71") {
+            let name: String = shim_c[i..].chars().take_while(|ch| ch.is_ascii_alphanumeric() || *ch == '_').collect();
+            if seen.insert(name.clone()) {
+                c += &format!("void {}(Ctx *c) {{ call_indirect(c, 0x{}ULL); }}\n", name, &name[2..]);
+            }
+        }
+        let generic = objdir.join("game_generic.c");
+        fs::write(&generic, c).map_err(|e| e.to_string())?;
+        let mut a = strs(&["-c", "-O1", "-w", "-fPIC", "-D__declspec(x)="]);
+        a.extend(t.cpu());
+        a.extend(["-I".into(), s(&rt), s(&generic), "-o".into(), s(&objdir.join("game_generic.o"))]);
+        let (code, o, _) = cl.run(&a);
+        if code != Some(0) {
+            log(tail(&o, 3000).to_string());
+            return Err("game_tables.c did not compile".into());
+        }
+        let mut a = strs(&["-shared", "-nostdlib", "-fuse-ld=lld", "-Xlinker", "-soname=game.so"]);
+        a.extend([s(&out.join("game_shim_eh.o")), s(&objdir.join("game_generic.o")), format!("-L{}", s(out)), "-lc".into(), "-lm".into(), "-ldl".into(), b.clone(), "-o".into(), s(&out.join("libgame.so"))]);
+        let (code, o, _) = cl.run(&a);
+        log(format!("libgame.so: exit {}", code.unwrap_or(-1)));
+        if code != Some(0) {
+            log(tail(&o, 3000).to_string());
+            return Err("libgame.so did not link".into());
         }
     } else {
         // 4. witch-time-game: the same runtime as a program of its own (the launcher starts it when it cannot load the

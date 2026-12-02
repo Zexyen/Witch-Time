@@ -55,7 +55,8 @@ static struct {
     int has_gpl, ext_gpl, ext_so, has_budget;
     int use_rp;                                    /* [issue 55] VkRenderPass / VkFramebuffer instead of dynamic rendering (Intel Windows < 101.5000; WT_VK_RENDERPASS=0/1) */
     int intel_old;                                 /* [issue 55] Intel Windows igvk64.dll below 101.5000 (Vulkan 1.3.215, e.g. UHD 620 101.2127, Iris Xe 101.3111) */
-    int sg_known; uint32_t sg_stages;              /* [witchtime] the stages with subgroup operations (nvn_vk_m4.c vk_lone_lane) */
+    int intel_igpu;                                /* [issues 330, 332] Intel's Windows driver on an integrated GPU, any version */
+    int sg_known; uint32_t sg_stages, sg_ops;      /* [witchtime] the stages and ops with subgroup operations (nvn_vk_m4.c vk_lone_lane / cs_no_wave) */
     int dyn_a2c;                                   /* [issue 50] alpha to coverage is dynamic state (else part of the pipeline key) */
     VkPhysicalDeviceDriverProperties drv;
     int no_switch;                                 /* [witchtime] MxIn.no_switch: Qualcomm (WT_VK_NOSWITCH=0/1 forces it) */
@@ -98,7 +99,7 @@ static void vkd_device_info(VkDeviceCreateInfo *di, const VkExtensionProperties 
         D.drv.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES; p2.pNext = &D.drv; D.drv.pNext = &p11;
         vkGetPhysicalDeviceProperties2(V.gpu, &p2);
         D.drv.pNext = NULL;
-        D.sg_stages = p11.subgroupSupportedStages; D.sg_known = 1;
+        D.sg_stages = p11.subgroupSupportedStages; D.sg_ops = p11.subgroupSupportedOperations; D.sg_known = 1;
         if (!(D.sg_stages & VK_SHADER_STAGE_VERTEX_BIT) || !(D.sg_stages & VK_SHADER_STAGE_TESSELLATION_EVALUATION_BIT))
             printf("nvn_vk: subgroup operations in stages 0x%x only: a vertex or tessellation stage without them is translated as a warp of one lane\n", (unsigned)D.sg_stages);
     }
@@ -136,6 +137,7 @@ static void vkd_device_info(VkDeviceCreateInfo *di, const VkExtensionProperties 
      * 3D frame trails/ghosting with VK_EXT_extended_dynamic_state3 enabled; WT_VK_EDS3=0 alone fixes it. Keep blend /
      * write-mask / polygon / multisample state in the pipeline key there (WT_VK_EDS3=1 forces the extension back on). */
     int intel_igpu = intel_win && V.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU;
+    D.intel_igpu = intel_igpu;
     const char *eds3e = getenv("WT_VK_EDS3");
     int eds3_want = eds3e && eds3e[0] ? atoi(eds3e) != 0 : !intel_igpu;
     if (eds3_want) { EXT(has_eds3, "VK_EXT_extended_dynamic_state3", eds3, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_3_FEATURES_EXT) }
@@ -398,6 +400,7 @@ static struct {
     struct { uint64_t addr, size, off; uint32_t gen; } acache[8192];
     uint16_t acache_used[8192]; int acache_n; uint64_t acache_lo, acache_hi;
     VkBuffer zero; VMem zero_mem;
+    VkBuffer wmbuf; VkDeviceMemory wm_devmem; void *wm_map; uint64_t wm_pos, wm_size;      /* [issue 251] dedicated BAR VRAM write-mask ring when R.ring is in host memory */
     /* pass */
     int in_pass, pass_w, pass_h, pass_has_depth;
     int pass_rs; float pass_sx, pass_sy;           /* track O: the pass draws into scaled images (pass_w, pass_h are the images'; sx, sy = image / game) */
@@ -621,14 +624,16 @@ int nvn_vk_cutc_live(void) {
  * "nvn_vk_timeline:" line (every 300 frames, frames with fighters): when, after the start of the batch replay, the first
  *   and the last submission of the frame were made, when the present job began, and the game's waits for a fence. */
 #define PT_MAX 240
-#define PT_KINDS 64
+#define PT_KINDS 128
+#define PT_HEAVY_MS 8.0                      /* [issue 251] a command buffer longer than this is counted a second time, apart: a heavy effect of a second is lost in the run's average */
 typedef struct { int w, h, ncol, cf, depth, win, what; } PtKind;      /* what: 0 pass, 1 compute dispatches, 2 present blit */
 static int g_pt_on = -1, g_pt_nkind, g_split = -1;
 static int g_split_dense, g_hostcount, g_count_kick;
 static LONG64 g_count_empty, g_count_direct, g_count_frame_empty;
 static VkQueryPool g_pt_pool;
 static PtKind g_pt_kind[PT_KINDS];
-static double g_pt_ns[PT_KINDS];
+static double g_pt_ns[PT_KINDS], g_pt_hns[PT_KINDS], g_pt_maxns[PT_KINDS];      /* [issue 251] hns: the part in heavy command buffers; maxns: the longest segment */
+static LONG64 g_pt_hbuf;
 static LONG64 g_pt_cnt[PT_KINDS], g_pt_draws[PT_KINDS], g_pt_frames, g_cmd_draws, g_splits;
 static struct { int n, fight, last_what; uint8_t kind[PT_MAX]; LONG64 d0; } g_pt_slot[NSLOT];
 /* Round 16, the owner's "something in our shaders": every frame with fighters in which a pipeline (a program pair in a
@@ -664,7 +669,9 @@ static void slot_wait(Slot *s) {
             static uint64_t pt[PT_MAX];
             int n = g_pt_slot[si].n;
             static int pd_any = -1; if (pd_any < 0) pd_any = getenv("WT_VK_PASSDUMP") != NULL;      /* the dump is of any frame (no compute dispatch is counted on some paths: no "fight") */
-            if (ts[1] && vkGetQueryPoolResults(V.device, g_pt_pool, (uint32_t)si * PT_MAX, (uint32_t)n, sizeof pt[0] * (size_t)n, pt, 8, VK_QUERY_RESULT_64_BIT) == VK_SUCCESS && (g_pt_slot[si].fight || pd_any))
+            int heavy = ts[1] >= ts[0] && (double)(ts[1] - ts[0]) * (double)V.props.limits.timestampPeriod > PT_HEAVY_MS * 1e6;
+            if (ts[1] && vkGetQueryPoolResults(V.device, g_pt_pool, (uint32_t)si * PT_MAX, (uint32_t)n, sizeof pt[0] * (size_t)n, pt, 8, VK_QUERY_RESULT_64_BIT) == VK_SUCCESS && (g_pt_slot[si].fight || pd_any)) {
+                g_pt_hbuf += heavy;
                 for (int i = 0; i < n; i++) {
                     uint64_t end = i + 1 < n ? pt[i + 1] : ts[1];
                     {   static long long df = -2;      /* [witchtime] TEST ONLY: WT_VK_PASSDUMP=<frame>: every segment of that frame's command buffers, in order */
@@ -673,8 +680,14 @@ static void slot_wait(Slot *s) {
                         if (df >= 0 && s->ts_frame >= df && s->ts_frame < df + 4 && end >= pt[i]) printf("passdump: f%lld %3d %7.3f ms  %s %dx%d %d colour (0x%x)%s%s\n", (long long)s->ts_frame, i, (double)(end - pt[i]) * (double)V.props.limits.timestampPeriod / 1e6,
                                                                                   q->what == 1 ? "compute" : q->what == 2 ? "present blit" : "pass", q->w, q->h, q->ncol, q->cf, q->depth ? " + depth" : "", q->win ? " WINDOW" : "");
                     }
-                    if (end >= pt[i]) { g_pt_ns[g_pt_slot[si].kind[i]] += (double)(end - pt[i]) * (double)V.props.limits.timestampPeriod; g_pt_cnt[g_pt_slot[si].kind[i]]++; }
+                    if (end >= pt[i]) {
+                        double ns = (double)(end - pt[i]) * (double)V.props.limits.timestampPeriod; int kk = g_pt_slot[si].kind[i];
+                        g_pt_ns[kk] += ns; g_pt_cnt[kk]++;
+                        if (heavy) g_pt_hns[kk] += ns;
+                        if (ns > g_pt_maxns[kk]) g_pt_maxns[kk] = ns;
+                    }
                 }
+            }
             g_pt_slot[si].n = 0;
         }
     }
@@ -3072,9 +3085,10 @@ static void cb_keep_back(CB *c, const uint8_t *src) {      /* src: the bytes in 
     R.cb_bytes += (LONG64)c->size; g_ck_land_bytes += (LONG64)c->size;
 }
 static void cb_masks(void) {                       /* every recorded dispatch has run: which buffers did each one write? */
+    const uint8_t *wmb = R.wmbuf ? (const uint8_t *)R.wm_map : (const uint8_t *)R.ring_mem.map;
     for (int i = 0; i < g_ncdisp; i++) {
         uint32_t wm;
-        memcpy(&wm, (uint8_t *)R.ring_mem.map + g_cdisp[i].wm_off, 4);
+        memcpy(&wm, wmb + g_cdisp[i].wm_off, 4);
         wm &= g_cdisp[i].written;
         for (int k = 0; k < 16; k++) if ((wm >> k & 1) && g_cdisp[i].cb[k] >= 0) g_cb[g_cdisp[i].cb[k]].dirty = 1;
     }
@@ -3887,11 +3901,13 @@ static int gpucount_on(void) {
     if (g_gpucount < 0) {
         const char *e = getenv("WT_VK_GPUCOUNT");
         /* [issue 55] Intel Windows igvk64.dll below 101.5000 (e.g. UHD 620 101.2127) hangs the GPU in
-         * vkCmdDrawIndexedIndirectCount when battle frames batch many GPU-counted indirect draws. */
-        int want = e && e[0] ? atoi(e) : (D.intel_old ? 0 : GPUCOUNT_DEFAULT);
+         * vkCmdDrawIndexedIndirectCount when battle frames batch many GPU-counted indirect draws.
+         * [issue 332] Current drivers on integrated GPUs (UHD 11th gen 8086:9a78, 101.7092) lose the device about 2 s into
+         * the scene after the first fight; of the old-driver switches only WT_VK_GPUCOUNT=0 stops it. */
+        int want = e && e[0] ? atoi(e) : (D.intel_old || D.intel_igpu ? 0 : GPUCOUNT_DEFAULT);
         g_gpucount = want == 1 && vkCmdDrawIndexedIndirectCount_ && vkCmdDrawIndirectCount_ && D.f2.features.drawIndirectFirstInstance;
         if (want && !g_gpucount && D.f2.features.drawIndirectFirstInstance && gce_init()) g_gpucount = 2;      /* no drawIndirectCount (MoltenVK), or WT_VK_GPUCOUNT=2 */
-        printf("nvn_vk: indirect draws whose count or records compute wrote: %s\n", g_gpucount == 2 ? "records read by the GPU (vkCmdDraw(Indexed)Indirect), a count applied by a compute pass before the command buffer (no drawIndirectCount, or WT_VK_GPUCOUNT=2)" : g_gpucount ? "read by the GPU (vkCmdDraw(Indexed)Indirect(Count))" : !want ? (e && e[0] ? "read on the CPU (WT_VK_GPUCOUNT=0)" : "read on the CPU (Intel Windows driver below 101.5000, issue 55; WT_VK_GPUCOUNT=1 enables it)") : "read on the CPU (the device lacks drawIndirectCount and what its stand-in needs: drawIndirectFirstInstance, VK_KHR_push_descriptor)");
+        printf("nvn_vk: indirect draws whose count or records compute wrote: %s\n", g_gpucount == 2 ? "records read by the GPU (vkCmdDraw(Indexed)Indirect), a count applied by a compute pass before the command buffer (no drawIndirectCount, or WT_VK_GPUCOUNT=2)" : g_gpucount ? "read by the GPU (vkCmdDraw(Indexed)Indirect(Count))" : !want ? (e && e[0] ? "read on the CPU (WT_VK_GPUCOUNT=0)" : D.intel_old ? "read on the CPU (Intel Windows driver below 101.5000, issue 55; WT_VK_GPUCOUNT=1 enables it)" : "read on the CPU (Intel integrated Windows driver, issue 332; WT_VK_GPUCOUNT=1 enables it)") : "read on the CPU (the device lacks drawIndirectCount and what its stand-in needs: drawIndirectFirstInstance, VK_KHR_push_descriptor)");
     }
     return g_gpucount;
 }
@@ -4014,14 +4030,17 @@ static CB *cb_new(uint64_t addr, uint64_t size) {
         int found = 0;
         for (uint32_t i = 0; i < D.mp.memoryTypeCount; i++) if ((rq.memoryTypeBits >> i & 1) && (D.mp.memoryTypes[i].propertyFlags & want) == want) found = 1;
         if (!found) want &= ~(VkFlags)VK_MEMORY_PROPERTY_HOST_CACHED_BIT;
-        /* [witchtime] issue 286 / issue 257: default 1 on a discrete NVIDIA GPU: shader stores into host-cached memory cross
+        /* [issue 251] also the default on a discrete AMD GPU: the particle update (compute program #7835, a 192-byte record per
+         * particle in an 18 MB buffer) took 16.5 ms in one dispatch on an RX 9070 XT (RADV) with the buffer in host memory, 0.16 ms
+         * in device memory.
+         * [witchtime] issue 286 / issue 257: default 1 on a discrete NVIDIA GPU: shader stores into host-cached memory cross
          * PCIe and stall NVIDIA's GPU and interrupt handler (~15 ms GPU/frame). With resizable BAR (>= 2 GB device-local
          * host-visible heap), buffers use that memory (g_cb_dl = 1); without resizable BAR (e.g. a 256 MB BAR), buffers use
          * pure DEVICE_LOCAL VRAM (g_cb_dl = 2) with GPU staging copies for fills and landings. Other GPUs keep host memory by
          * default; WT_VK_CBMEM=0 keeps host memory, =1 tries ReBAR then pure DEVICE_LOCAL, =2 forces pure DEVICE_LOCAL. */
         if (g_cb_dl < 0) {
             const char *e = getenv("WT_VK_CBMEM");
-            int want_dl = e ? atoi(e) : (V.props.vendorID == 0x10de && V.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU);
+            int want_dl = e ? atoi(e) : ((V.props.vendorID == 0x10de || V.props.vendorID == 0x1002) && V.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU);
             g_cb_dl = 0;
             if (want_dl == 1) {
                 VkFlags dl = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT | VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
@@ -4030,7 +4049,7 @@ static CB *cb_new(uint64_t addr, uint64_t size) {
                         g_cb_dl = 1;
                         printf("nvn_vk: compute buffers in device-local host-visible memory (type %u, heap %llu MB; %s)\n", i,
                                (unsigned long long)(D.mp.memoryHeaps[D.mp.memoryTypes[i].heapIndex].size >> 20),
-                               e ? "WT_VK_CBMEM=1" : "default on discrete NVIDIA; WT_VK_CBMEM=0: host memory");
+                               e ? "WT_VK_CBMEM=1" : "default on a discrete NVIDIA or AMD GPU; WT_VK_CBMEM=0: host memory");
                         break;
                     }
             }
@@ -4041,11 +4060,11 @@ static CB *cb_new(uint64_t addr, uint64_t size) {
                         g_cb_dl = 2;
                         printf("nvn_vk: compute buffers in device-local memory via staging copies (type %u, heap %llu MB; %s)\n", i,
                                (unsigned long long)(D.mp.memoryHeaps[D.mp.memoryTypes[i].heapIndex].size >> 20),
-                               e ? (want_dl == 2 ? "WT_VK_CBMEM=2" : "WT_VK_CBMEM=1, no >= 2 GB BAR") : "default on discrete NVIDIA without resizable BAR; WT_VK_CBMEM=0: host memory");
+                               e ? (want_dl == 2 ? "WT_VK_CBMEM=2" : "WT_VK_CBMEM=1, no >= 2 GB BAR") : "default on a discrete NVIDIA or AMD GPU without resizable BAR; WT_VK_CBMEM=0: host memory");
                         break;
                     }
                 if (!g_cb_dl) printf("nvn_vk: compute buffers stay in host memory (no suitable device-local memory type; %s)\n",
-                                     e ? "WT_VK_CBMEM" : "discrete NVIDIA default");
+                                     e ? "WT_VK_CBMEM" : "discrete NVIDIA or AMD default");
             } else if (e && !g_cb_dl) {
                 printf("nvn_vk: compute buffers in host memory (WT_VK_CBMEM=%d)\n", want_dl);
             }
@@ -4545,6 +4564,17 @@ static int test_skip(int serial, int compute) {
     snprintf(me, sizeof me, ",%d,", serial);
     return strstr(list, me) || strstr(list, compute ? ",cs," : ",draw,");
 }
+static uint64_t wm_alloc(void) {                   /* [issue 251] 16-byte zeroed write-mask slot: in R.wmbuf (BAR VRAM) when R.ring is in host memory, else R.ring */
+    if (!R.wmbuf) { static const uint32_t zero[4]; return ring_raw(zero, 16); }
+    uint64_t al = V.props.limits.minStorageBufferOffsetAlignment;
+    if (al < 16) al = 16;
+    R.wm_pos = (R.wm_pos + al - 1) & ~(al - 1);
+    if (R.wm_pos + 16 > R.wm_size) { cmd_wait_all(); cb_ring_wrap(); R.wm_pos = 0; }
+    uint64_t off = R.wm_pos;
+    memset((uint8_t *)R.wm_map + off, 0, 16);
+    R.wm_pos += 16;
+    return off;
+}
 static void compute_dispatch_run(Prog *p, Stage *st, VStage *v, uint32_t gx, uint32_t gy, uint32_t gz) {
     static BufRef bufs[40];
     int nbuf = 0;
@@ -4583,7 +4613,7 @@ static void compute_dispatch_run(Prog *p, Stage *st, VStage *v, uint32_t gx, uin
             if (!c) { if (g_cb_live && cb_overlap(r.addr, r.size)) cb_sync(); c = cb_new(r.addr, r.size); }
             b->buf = c->buf; b->off = r.addr - c->addr; b->size = r.size; wcb[k] = (int16_t)(c - g_cb);
         }
-        if (v->ssbo_w) { static const uint32_t zero[4]; wm_off = ring_raw(zero, 16); }
+        if (v->ssbo_w) wm_off = wm_alloc();
         if (epoch == g_cb_epoch) break;
         if (attempt == 3) vkd_fail("compute program #%d: its buffers cannot be bound without a copy-back in between", p->serial);
     }
@@ -4593,7 +4623,7 @@ static void compute_dispatch_run(Prog *p, Stage *st, VStage *v, uint32_t gx, uin
         for (unsigned k = 0; k < 16; k++) if (v->ssbos >> k & 1) drawlog_ssbo("cs", (int)k, R.ssbo[5][k], (int)(v->ssbo_w >> k & 1));
     }
     cmd_begin();
-    if (g_pt_on > 0 && g_pt_slot[R.cur].last_what != 1) pt_mark(0, 0, 0, 0, 0, 0, 1);
+    if (g_pt_on > 0) pt_mark(p->serial, 0, 0, 0, 0, 0, 1);      /* [issue 251] every dispatch a segment, a kind per program: one program was the whole cost of a burst */
     static VkWriteDescriptorSet w[80];
     static VkDescriptorBufferInfo bi[40];
     static VkDescriptorImageInfo ii[64];
@@ -4610,7 +4640,7 @@ static void compute_dispatch_run(Prog *p, Stage *st, VStage *v, uint32_t gx, uin
         w[nw].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER; w[nw].pBufferInfo = &bi[ib]; nw++; ib++;
     }
     if (v->ssbo_w) {
-        bi[ib].buffer = R.ring; bi[ib].offset = wm_off; bi[ib].range = 16;
+        bi[ib].buffer = R.wmbuf ? R.wmbuf : R.ring; bi[ib].offset = wm_off; bi[ib].range = 16;
         w[nw].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET; w[nw].dstSet = sets[0]; w[nw].dstBinding = 38; w[nw].descriptorCount = 1;
         w[nw].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER; w[nw].pBufferInfo = &bi[ib]; nw++; ib++;
     }
@@ -6624,7 +6654,7 @@ static void hdr_pass(uint32_t index, VkImage pic) {
     image_barrier(V.images[index], VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
 }
 static void vk_present2(void *arg, int progress);
-static PresentJob g_pcm_last; static void pcm_vk_draw(VkImage tgt); static void pcm_vk_free(void); static void pcm_upload(int wait);      /* [witchtime] the PC menu (nvn_vk_pcmenu.c) */
+static PresentJob g_pcm_last; static void pcm_vk_draw(VkImage tgt); static void pcm_vk_free(void); static void pcm_upload(int wait); int pcmenu_kind(void);      /* [witchtime] the PC menu (nvn_vk_pcmenu.c) */
 void pcmenu_prep_show(int pct, long long done, long long total, int eta, int reading, const char *info);      /* pcmenu.c: the first-start screen */
 void pcmenu_prep_hide(void);
 /* Session 14: THE KEPT PRESENT. vk_present2 has blitted and submitted the frame; when display.c says the frame is to be shown
@@ -6917,6 +6947,7 @@ swap: ;
                 rend = g_sem_img[index];
             }
         }
+        if (!progress && pcmenu_kind() == 2) pcm_upload(1);      /* [witchtime] issue #339: upload 1 Hz perf overlay / hint updates before recording the present */
         cmd_begin();
         int fl_layout = vt ? (int)vt->layout : -1, fl_s4[4] = {0, 0, vt ? vt->w : 0, vt ? vt->h : 0};
         if (vt) vt_layout(vt, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
@@ -7337,6 +7368,32 @@ static void vkd_init(void) {
     }
     R.ring_size = 256ull << 20;
     R.ring = vbuf_new(R.ring_size, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT, &R.ring_mem);      /* [witchtime] indirect: records (gpucount_on); transfer dst: GPU copies (gcp_patch) */
+    if (!(D.mp.memoryTypes[g_blk[R.ring_mem.block]->type].propertyFlags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)) {
+        /* [issue 251] on non-ReBAR GPUs R.ring is in host system memory over PCIe; keep the tiny 2 MB compute write-mask ring in
+         * DEVICE_LOCAL | HOST_VISIBLE BAR memory (direct allocation so it takes 2 MB, not a 64 MB vmem block) so compute
+         * shaders never atomicOr across PCIe. */
+        VkBufferCreateInfo wbi = {VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
+        VkMemoryRequirements wrq;
+        wbi.size = 2ull << 20; wbi.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT; wbi.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+        if (vkCreateBuffer(V.device, &wbi, NULL, &R.wmbuf) == VK_SUCCESS) {
+            vkGetBufferMemoryRequirements(V.device, R.wmbuf, &wrq);
+            VkFlags dl = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT | VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+            uint32_t mt = 32;
+            for (uint32_t i = 0; i < D.mp.memoryTypeCount; i++)
+                if ((wrq.memoryTypeBits >> i & 1) && (D.mp.memoryTypes[i].propertyFlags & dl) == dl && D.mp.memoryHeaps[D.mp.memoryTypes[i].heapIndex].size >= (16ull << 20)) { mt = i; break; }
+            VkMemoryAllocateInfo wai = {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, NULL, wrq.size, mt};
+            if (mt < 32 && vkAllocateMemory(V.device, &wai, NULL, &R.wm_devmem) == VK_SUCCESS &&
+                vkBindBufferMemory(V.device, R.wmbuf, R.wm_devmem, 0) == VK_SUCCESS &&
+                vkMapMemory(V.device, R.wm_devmem, 0, VK_WHOLE_SIZE, 0, &R.wm_map) == VK_SUCCESS) {
+                R.wm_size = wbi.size; R.wm_pos = 0;
+                printf("nvn_vk: compute write-mask ring (%llu MB) in device-local host-visible memory (type %u, heap %llu MB)\n",
+                       (unsigned long long)(R.wm_size >> 20), mt, (unsigned long long)(D.mp.memoryHeaps[D.mp.memoryTypes[mt].heapIndex].size >> 20));
+            } else {
+                if (R.wm_devmem) { vkFreeMemory(V.device, R.wm_devmem, NULL); R.wm_devmem = VK_NULL_HANDLE; }
+                vkDestroyBuffer(V.device, R.wmbuf, NULL); R.wmbuf = VK_NULL_HANDLE; R.wm_map = NULL;
+            }
+        }
+    }
     R.zero = vbuf_new(65536 + 64, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, &R.zero_mem);
     memset(R.zero_mem.map, 0, 65536 + 64);
     { float f1 = 1.0f; uint32_t i1 = 1; memcpy((uint8_t *)R.zero_mem.map + 65536 + 12, &f1, 4); memcpy((uint8_t *)R.zero_mem.map + 65536 + 28, &i1, 4); }
@@ -7404,17 +7461,21 @@ static void frstat_report(void) {
                (long long)g_fu_fight_frames, (long long)g_fu_fight_slow, (long long)g_fu_frames, (long long)g_fu_total, (long long)g_fu_linked, (long long)g_fu_made, (long long)g_fu_newsig, (double)g_fu_tk * 1000.0 / (double)fq.QuadPart, (long long)g_fu_slow, (long long)g_fu_slow_tex);
     }
     if (g_pt_on > 0 && g_pt_frames) {             /* WT_VK_PASSTIME */
-        double tot = 0;
-        for (int k = 0; k < g_pt_nkind; k++) tot += g_pt_ns[k];
+        double tot = 0, cmp = 0;
+        for (int k = 0; k < g_pt_nkind; k++) { tot += g_pt_ns[k]; if (g_pt_kind[k].what == 1) cmp += g_pt_ns[k]; }
         printf("nvn_vk_pass: %lld frames with fighters, %.2f ms of GPU time per frame in marked segments; per kind (in the order of first use):\n", (long long)g_pt_frames, tot / 1e6 / (double)g_pt_frames);
         for (int k = 0; k < g_pt_nkind; k++) {
             PtKind *q = &g_pt_kind[k];
             char name[160];
-            if (q->what == 1) snprintf(name, sizeof name, "compute dispatches");
+            if (q->what == 1) snprintf(name, sizeof name, "compute program #%d", q->w);
             else if (q->what == 2) snprintf(name, sizeof name, "present blit to the window %dx%d (and what follows it)", q->w, q->h);
             else snprintf(name, sizeof name, "pass %dx%d, %d colour (format 0x%x)%s%s", q->w, q->h, q->ncol, q->cf, q->depth ? " + depth" : "", q->win ? ", WINDOW TEXTURE" : "");
             printf("nvn_vk_pass:   %6.3f ms per frame (%4.1f %%), %5.1f segments and %6.1f draws per frame: %s\n", g_pt_ns[k] / 1e6 / (double)g_pt_frames, tot > 0 ? 100.0 * g_pt_ns[k] / tot : 0.0, (double)g_pt_cnt[k] / (double)g_pt_frames, (double)g_pt_draws[k] / (double)g_pt_frames, name);
+            printf("nvn_vk_pass:     longest segment %.3f ms", g_pt_maxns[k] / 1e6);
+            if (g_pt_hbuf) printf("; in the %lld command buffers over %.0f ms: %.3f ms per such buffer", (long long)g_pt_hbuf, PT_HEAVY_MS, g_pt_hns[k] / 1e6 / (double)g_pt_hbuf);
+            printf("\n");
         }
+        printf("nvn_vk_pass: compute dispatches in all: %.3f ms per frame\n", cmp / 1e6 / (double)g_pt_frames);
     }
 }
 static void vkd_shutdown(void) {
@@ -7491,6 +7552,7 @@ static void vkd_shutdown(void) {
         vkDestroyFence(V.device, s->fence, NULL);
     }
     vkDestroyBuffer(V.device, R.ring, NULL); vkDestroyBuffer(V.device, R.zero, NULL);
+    if (R.wmbuf) { vkDestroyBuffer(V.device, R.wmbuf, NULL); vkFreeMemory(V.device, R.wm_devmem, NULL); R.wmbuf = VK_NULL_HANDLE; R.wm_devmem = VK_NULL_HANDLE; R.wm_map = NULL; }
     if (GE.ok > 0) { for (int i = 0; i < NSLOT; i++) vkDestroyBuffer(V.device, GE.req[i], NULL); vkDestroyPipeline(V.device, GE.pipe, NULL); vkDestroyPipelineLayout(V.device, GE.pl, NULL); vkDestroyDescriptorSetLayout(V.device, GE.dl, NULL); printf("nvn_vk: the stand-in for drawIndirectCount: %lld compute passes for %lld records, %lld draws it could not take\n", (long long)g_gce_flushes, (long long)g_gce_reqs, (long long)g_gce_splits); memset(&GE, 0, sizeof GE); }
     if (g_gcp_sbuf) { vkDestroyBuffer(V.device, g_gcp_sbuf, NULL); g_gcp_sbuf = NULL; }
     for (int b = 0; b < g_nblk; b++) if (g_blk[b]) { vkFreeMemory(V.device, g_blk[b]->mem, NULL); free(g_blk[b]); g_blk[b] = NULL; }

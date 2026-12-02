@@ -21,6 +21,11 @@ extern const int sdk_fn_count;
 extern const char *const sdk_host_names[];
 extern const int sdk_host_name_count;
 
+/* [witchtime] for native.c, which runs the image's own code: its layout (offsets in the image; NULL when not mapped),
+ * and the host handler of an SDK function, if any (sdk_host_override, else a registered import handler) */
+typedef struct { uint64_t text, symtab, strtab, nsym, rela, relasz, jmprel, pltrelsz; } SdkLayout;
+const SdkLayout *sdk_layout(void);
+ImportFn sdk_host_handler(const char *name);
 int sdk_image_ready(void);                /* 1 once sdk.elf is mapped and relocated */
 ImportFn sdk_lifted(const char *name);    /* lifted function of that symbol, NULL if it was not lifted */
 uint64_t sdk_symbol(const char *name);    /* mapped address of an SDK symbol (function or data), 0 if unknown */

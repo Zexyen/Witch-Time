@@ -31,7 +31,9 @@ static struct {
     FImg out, hud; int w, h; VkFormat fmt;         /* the generated picture, and the frame without its HUD (fg_draw): the window texture's size and format */
     Tex *win; LONG64 win_frame, hud_frame; int win_draws;      /* the window texture drawn into in F.frame = win_frame, the draws into it so far; hud_frame: G.hud is of that frame */
     int said;                                      /* bit per reason: said once */
-    LONG64 scene_frame; int scene_w, scene_h, scene_reset;      /* fsr_run of F.frame = scene_frame left its depth and vectors (fg_scene) */
+    LONG64 scene_frame; int scene_w, scene_h, scene_reset;      /* fsr_run of F.frame = scene_frame left its depth, vectors and camera (fg_scene) */
+    float view_to_clip[16], clip_to_view[16], clip_to_prev[16], prev_to_clip[16];      /* [issue 342] NGX DLSS-G matrices (row-vector convention, unjittered) */
+    float cam_pos[3], cam_right[3], cam_up[3], cam_fwd[3], cam_near, cam_far, cam_fov, cam_aspect, jitter[2];
     uint64_t id; LONG64 last, runs, shown;         /* id: AMD's frame number; last: F.frame of the last generated picture */
     LONG64 t_prev, half;                           /* pacing: the last present job, half a game frame (QPC ticks) */
     CRITICAL_SECTION lock; CONDITION_VARIABLE cv; HANDLE thread; LONG64 due; int armed;
@@ -172,13 +174,33 @@ static void fga_shutdown(void) { if (GA.c) A4.destroy(&GA.c, NULL); memset(&GA, 
 static struct {
     int ok;                                        /* 0 not tried, 1 ready, -1 not available (logged once) */
     NgxParam *par; NgxHandle *h; int w, h_; VkFormat fmt;
-    float proj[16];                                /* "DLSSG.CameraViewToClip" points here */
 } GD;
 static void fgd_off(const char *why, NgxResult r) {
     if (GD.ok >= 0) { if (r) printf("nvn_vk_fg: DLSS frame generation is off: %s (NGX result 0x%08x)\n", why, r); else printf("nvn_vk_fg: DLSS frame generation is off: %s\n", why); }
     GD.ok = -1;
 }
 static int fgd_run(Tex *t, VTex *vt, VTex *out, int reset) {
+    static const float k_id[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+    static const char *const k_null[] = {"DLSSG.UI", "DLSSG.UIAlpha", "DLSSG.BidirectionalDistortionField", "DLSSG.OutputReal", "DLSSG.OutputDisableInterpolation"};
+    static const char *const k_zero_u[] = {
+        "DLSSG.ColorBuffersHDR", "DLSSG.DepthInverted", "DLSSG.AutomodeOverrideReset", "DLSSG.NotRenderingGameFrames",
+        "DLSSG.OrthoProjection", "DLSSG.MvecDilated", "DLSSG.MvecJittered", "DLSSG.MenuDetectionEnabled",
+        "DLSSG.MVecsSubrectBaseX", "DLSSG.MVecsSubrectBaseY", "DLSSG.DepthSubrectBaseX", "DLSSG.DepthSubrectBaseY",
+        "DLSSG.HUDLessSubrectBaseX", "DLSSG.HUDLessSubrectBaseY",
+        "DLSSG.UISubrectBaseX", "DLSSG.UISubrectBaseY", "DLSSG.UISubrectWidth", "DLSSG.UISubrectHeight",
+        "DLSSG.UIAlphaSubrectBaseX", "DLSSG.UIAlphaSubrectBaseY", "DLSSG.UIAlphaSubrectWidth", "DLSSG.UIAlphaSubrectHeight",
+        "DLSSG.BidirectionalDistortionFieldSubrectBaseX", "DLSSG.BidirectionalDistortionFieldSubrectBaseY",
+        "DLSSG.BidirectionalDistortionFieldSubrectWidth", "DLSSG.BidirectionalDistortionFieldSubrectHeight",
+        "DLSSG.BidirectionalDistortionFieldLowPrecision.IsLowPrecision",
+        "DLSSG.InputBackbufferSubrectBaseX", "DLSSG.InputBackbufferSubrectBaseY",
+        "DLSSG.OutputInterpolatedSubrectBaseX", "DLSSG.OutputInterpolatedSubrectBaseY",
+        "DLSSG.OutputRealSubrectBaseX", "DLSSG.OutputRealSubrectBaseY", "DLSSG.OutputRealSubrectWidth", "DLSSG.OutputRealSubrectHeight",
+    };
+    static const char *const k_zero_f[] = {
+        "DLSSG.CameraPinholeOffsetX", "DLSSG.CameraPinholeOffsetY",
+        "DLSSG.BidirectionalDistortionFieldLowPrecision.Bias", "DLSSG.BidirectionalDistortionFieldLowPrecision.Scale",
+        "DLSSG.MinRelativeLinearDepthObjectSeparation",
+    };
     if (GD.ok < 0) return 0;
     if (!GD.ok) {
         wchar_t p[MAX_PATH + 24];
@@ -192,12 +214,13 @@ static int fgd_run(Tex *t, VTex *vt, VTex *out, int reset) {
         if (r != 1 || !GD.par) { fgd_off("NGX gave no parameters", r); return 0; }
         GD.ok = 1;
     }
-    VTex *vd = F.depth ? F.depth->vk : NULL, *mv = F.img[FI_MV].vt;
-    if (!vd || !mv) return 0;
+    VTex *vd = F.depth && !F.depth->dead ? F.depth->vk : NULL, *mv = F.img[FI_MV].vt;
+    if (!vd || !mv || !F.depth_view) return 0;
     if (!GD.h || GD.w != vt->w || GD.h_ != vt->h || GD.fmt != vt->fmt) {
         if (GD.h) { vkDeviceWaitIdle(V.device); DL.release(GD.h); GD.h = NULL; }      /* (a new window size: rare) */
         ngx_set_u(GD.par, "CreationNodeMask", 1); ngx_set_u(GD.par, "VisibilityNodeMask", 1);
         ngx_set_u(GD.par, "Width", (unsigned)vt->w); ngx_set_u(GD.par, "Height", (unsigned)vt->h);
+        ngx_set_u(GD.par, "DLSSG.Width", (unsigned)vt->w); ngx_set_u(GD.par, "DLSSG.Height", (unsigned)vt->h);
         ngx_set_u(GD.par, "DLSSG.BackbufferFormat", (unsigned)vt->fmt);
         rc_flush();
         NgxResult r = DL.create1(V.device, R.cmd, 11, GD.par, &GD.h);      /* feature 11: frame generation */
@@ -220,22 +243,31 @@ static int fgd_run(Tex *t, VTex *vt, VTex *out, int reset) {
     rd.view = F.depth_view; rd.image = vd->img; rd.format = vd->fmt; rd.width = (unsigned)vd->w; rd.height = (unsigned)vd->h; rd.range.aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT;
     rm.view = F.img[FI_MV].lvl[0]; rm.image = mv->img; rm.format = mv->fmt; rm.width = (unsigned)mv->w; rm.height = (unsigned)mv->h;
     ro.view = G.out.lvl[0]; ro.image = out->img; ro.format = out->fmt; ro.width = (unsigned)out->w; ro.height = (unsigned)out->h; ro.rw = 1;
-    float zn, zf, fov;
-    fg_camera(&zn, &zf, &fov);
-    for (int r = 0; r < 4; r++) for (int c = 0; c < 4; c++) GD.proj[r * 4 + c] = F.c3[16 + c * 4 + r];      /* ours transposed: NVIDIA's rows are for row vectors */
-    GD.proj[8] = GD.proj[9] = 0.0f;                /* without our jitter (the projection's [0][2], [1][2]) */
+    int hud = fg_hud_on();
     ngx_set_p(GD.par, "DLSSG.Backbuffer", &rb); ngx_set_p(GD.par, "DLSSG.Depth", &rd); ngx_set_p(GD.par, "DLSSG.MVecs", &rm); ngx_set_p(GD.par, "DLSSG.OutputInterpolated", &ro);
-    ngx_set_p(GD.par, "DLSSG.HUDLess", fg_hud_on() ? &rh : NULL); ngx_set_p(GD.par, "DLSSG.OutputReal", NULL);
-    ngx_set_u(GD.par, "DLSSG.HUDLessSubrectWidth", (unsigned)G.hud.vt->w); ngx_set_u(GD.par, "DLSSG.HUDLessSubrectHeight", (unsigned)G.hud.vt->h);
-    ngx_set_p(GD.par, "DLSSG.CameraViewToClip", GD.proj);
+    ngx_set_p(GD.par, "DLSSG.HUDLess", hud ? &rh : NULL);
+    for (size_t i = 0; i < sizeof k_null / sizeof k_null[0]; i++) ngx_set_p(GD.par, k_null[i], NULL);
+    for (size_t i = 0; i < sizeof k_zero_u / sizeof k_zero_u[0]; i++) ngx_set_u(GD.par, k_zero_u[i], 0);
+    for (size_t i = 0; i < sizeof k_zero_f / sizeof k_zero_f[0]; i++) ngx_set_f(GD.par, k_zero_f[i], 0.0f);
+    ngx_set_p(GD.par, "DLSSG.CameraViewToClip", G.view_to_clip); ngx_set_p(GD.par, "DLSSG.ClipToCameraView", G.clip_to_view);
+    ngx_set_p(GD.par, "DLSSG.ClipToLensClip", (void *)k_id);
+    ngx_set_p(GD.par, "DLSSG.ClipToPrevClip", G.clip_to_prev); ngx_set_p(GD.par, "DLSSG.PrevClipToClip", G.prev_to_clip);
     ngx_set_u(GD.par, "DLSSG.EnableInterp", 1); ngx_set_u(GD.par, "DLSSG.IsRecording", 1); ngx_set_u(GD.par, "DLSSG.MultiFrameCount", 1); ngx_set_u(GD.par, "DLSSG.MultiFrameIndex", 1);
+    ngx_set_u(GD.par, "DLSSG.InputBackbufferSubrectWidth", (unsigned)vt->w); ngx_set_u(GD.par, "DLSSG.InputBackbufferSubrectHeight", (unsigned)vt->h);
+    ngx_set_u(GD.par, "DLSSG.OutputInterpolatedSubrectWidth", (unsigned)out->w); ngx_set_u(GD.par, "DLSSG.OutputInterpolatedSubrectHeight", (unsigned)out->h);
+    ngx_set_u(GD.par, "DLSSG.HUDLessSubrectWidth", hud ? (unsigned)G.hud.vt->w : 0u); ngx_set_u(GD.par, "DLSSG.HUDLessSubrectHeight", hud ? (unsigned)G.hud.vt->h : 0u);
     ngx_set_u(GD.par, "DLSSG.DepthSubrectWidth", (unsigned)G.scene_w); ngx_set_u(GD.par, "DLSSG.DepthSubrectHeight", (unsigned)G.scene_h);
     ngx_set_u(GD.par, "DLSSG.MVecsSubrectWidth", (unsigned)G.scene_w); ngx_set_u(GD.par, "DLSSG.MVecsSubrectHeight", (unsigned)G.scene_h);
-    ngx_set_u(GD.par, "DLSSG.MvecJittered", 0); ngx_set_u(GD.par, "DLSSG.MvecDilated", 0); ngx_set_u(GD.par, "DLSSG.ColorBuffersHDR", 0); ngx_set_u(GD.par, "DLSSG.DepthInverted", 0);
-    ngx_set_u(GD.par, "DLSSG.OrthoProjection", 0); ngx_set_u(GD.par, "DLSSG.Reset", reset != 0);
+    ngx_set_u(GD.par, "DLSSG.CameraMotionIncluded", 1); ngx_set_u(GD.par, "DLSSG.Reset", (unsigned)(reset != 0));
     ngx_set_f(GD.par, "DLSSG.MvecScaleX", (float)G.scene_w); ngx_set_f(GD.par, "DLSSG.MvecScaleY", (float)G.scene_h);      /* ours are in UV, to the previous position */
-    ngx_set_f(GD.par, "DLSSG.JitterOffsetX", F.k.jitterOffset[0]); ngx_set_f(GD.par, "DLSSG.JitterOffsetY", F.k.jitterOffset[1]);
-    ngx_set_f(GD.par, "DLSSG.CameraFOV", fov); ngx_set_f(GD.par, "DLSSG.CameraNear", zn); ngx_set_f(GD.par, "DLSSG.CameraFar", zf);
+    ngx_set_f(GD.par, "DLSSG.MvecInvalidValue", 3.0e38f);
+    ngx_set_f(GD.par, "DLSSG.JitterOffsetX", G.jitter[0]); ngx_set_f(GD.par, "DLSSG.JitterOffsetY", G.jitter[1]);
+    ngx_set_f(GD.par, "DLSSG.CameraPosX", G.cam_pos[0]); ngx_set_f(GD.par, "DLSSG.CameraPosY", G.cam_pos[1]); ngx_set_f(GD.par, "DLSSG.CameraPosZ", G.cam_pos[2]);
+    ngx_set_f(GD.par, "DLSSG.CameraUpX", G.cam_up[0]); ngx_set_f(GD.par, "DLSSG.CameraUpY", G.cam_up[1]); ngx_set_f(GD.par, "DLSSG.CameraUpZ", G.cam_up[2]);
+    ngx_set_f(GD.par, "DLSSG.CameraRightX", G.cam_right[0]); ngx_set_f(GD.par, "DLSSG.CameraRightY", G.cam_right[1]); ngx_set_f(GD.par, "DLSSG.CameraRightZ", G.cam_right[2]);
+    ngx_set_f(GD.par, "DLSSG.CameraFwdX", G.cam_fwd[0]); ngx_set_f(GD.par, "DLSSG.CameraFwdY", G.cam_fwd[1]); ngx_set_f(GD.par, "DLSSG.CameraFwdZ", G.cam_fwd[2]);
+    ngx_set_f(GD.par, "DLSSG.CameraFOV", G.cam_fov); ngx_set_f(GD.par, "DLSSG.CameraNear", G.cam_near); ngx_set_f(GD.par, "DLSSG.CameraFar", G.cam_far);
+    ngx_set_f(GD.par, "DLSSG.CameraAspectRatio", G.cam_aspect);
     rc_flush();
     NgxResult r = DL.evaluate(R.cmd, GD.h, GD.par, NULL);
     R.pipe_bound = NULL; dsh_forget(); R.dyn_dirty = R.vi_dirty = R.dyn3_dirty = 1;      /* NGX leaves bindings of its own in the command buffer */
@@ -253,10 +285,27 @@ static void fgd_shutdown(void) {}
 #endif
 
 /* ---- the host */
+static void fg_m4_ngx(float out[16], const double m[16]) {      /* column-vector row-major -> row-vector row-major (transposed) for NGX */
+    for (int r = 0; r < 4; r++) for (int c = 0; c < 4; c++) out[r * 4 + c] = (float)m[c * 4 + r];
+}
 /* fsr_run, once the frame's motion vectors are written and with the scene's depth read-only */
-static void fg_scene(VTex *vd, int w, int h, int reset) {
+static void fg_scene(VTex *vd, int w, int h, int reset, const double mm[16], double jx, double jy) {
     if (!fg_mode()) return;
     G.scene_frame = F.frame; G.scene_w = w; G.scene_h = h; G.scene_reset = reset;
+    const float *m = F.c3;
+    double p[16], pi[16], mmi[16];
+    for (int i = 0; i < 16; i++) p[i] = m[16 + i];
+    for (int c = 0; c < 4; c++) { p[c] -= jx * p[12 + c]; p[4 + c] -= jy * p[12 + c]; }      /* unjittered projection (matches fsr_run's vp) */
+    fsr_inv4(p, pi); fsr_inv4(mm, mmi);
+    fg_m4_ngx(G.view_to_clip, p); fg_m4_ngx(G.clip_to_view, pi);
+    fg_m4_ngx(G.clip_to_prev, mm); fg_m4_ngx(G.prev_to_clip, mmi);
+    G.cam_pos[0] = m[51]; G.cam_pos[1] = m[55]; G.cam_pos[2] = m[59];
+    G.cam_right[0] = m[0]; G.cam_right[1] = m[1]; G.cam_right[2] = m[2];
+    G.cam_up[0] = m[4]; G.cam_up[1] = m[5]; G.cam_up[2] = m[6];
+    G.cam_fwd[0] = -m[8]; G.cam_fwd[1] = -m[9]; G.cam_fwd[2] = -m[10];
+    fg_camera(&G.cam_near, &G.cam_far, &G.cam_fov);
+    G.cam_aspect = m[16] > 0.0f && m[21] > 0.0f ? m[21] / m[16] : (h > 0 ? (float)w / (float)h : 16.0f / 9.0f);
+    G.jitter[0] = F.k.jitterOffset[0]; G.jitter[1] = F.k.jitterOffset[1];
     if (fg_mode() == FG_FSR) fga_prepare(vd, w, h, reset);
 }
 /* the timer thread: at G.due it posts the present of the kept real frame to the render thread */

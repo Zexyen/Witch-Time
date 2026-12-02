@@ -33,8 +33,9 @@ struct SetupState {
 struct ModEntry {
 	std::string key, label, note;
 	bool on = true;
-	bool code = true;                   // patches code (a change rebuilds); false: data files only, read at start
+	bool code = true;                   // patches code (a change rebuilds); false: data or built-in mod, read at start
 	bool data = false;                  // also holds data files (romfs)
+	bool builtin = false;               // built-in runtime mod (config/mods.ini, off by default, no rebuild)
 };
 // wtbuild mods-tree: the mods the build would use. error: what went wrong, or empty.
 std::vector<ModEntry> list_mods(const Paths& paths, const std::string& mods_dir, std::string& error);

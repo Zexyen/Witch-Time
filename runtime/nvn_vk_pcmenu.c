@@ -374,7 +374,8 @@ void nvn_vk_pcmenu_job(void *arg) {
 static void pcm_upload(int wait) {
     int r[4];
     unsigned gen;
-    if (!g_gpu.tried) {                            /* the GPU path, unless it cannot be made */
+    int cur_kind = pcmenu_kind();
+    if (!g_gpu.tried && cur_kind && cur_kind != 2) {  /* the GPU path, unless it cannot be made (kind 2 is copied directly) */
         g_gpu.tried = 1;
         const char *e = getenv("WT_PCMENU_CPU");
         g_gpu.on = !(e && atoi(e)) && pcm_gpu_pipeline() != NULL;
@@ -385,9 +386,10 @@ static void pcm_upload(int wait) {
         if (wait) cmd_wait_all();
         vkDestroyBuffer(V.device, g_gpu.art_buf, NULL); vmem_free(g_gpu.art_mem); g_gpu.art_buf = VK_NULL_HANDLE;
     }
-    if (!V.extent.width || !V.extent.height) return;
-    if (pcmenu_panel_size((int)V.extent.width, (int)V.extent.height, r, &gen) && (gen != g_pcm.gen || !g_pcm.ready)) {
-        int kind = pcmenu_kind(), use_gpu = g_gpu.on && kind != 2;      /* kind 2 (hint / perf overlay) copies straight to tgt; never touch g_gpu.canvas */
+    if (!cur_kind || !V.extent.width || !V.extent.height) return;
+    int kind = pcmenu_panel_size((int)V.extent.width, (int)V.extent.height, r, &gen);
+    if (kind && (gen != g_pcm.gen || !g_pcm.ready || g_pcm.panel != kind)) {
+        int use_gpu = g_gpu.on && kind != 2;       /* kind 2 (hint / perf overlay) copies straight to tgt; never touch g_gpu.canvas */
         int next = kind == 2 ? (g_pcm.cur ^ 1) : 0;
         PcmStg *st = &g_pcm.stg[next];
         uint64_t one = (uint64_t)r[2] * (uint64_t)r[3] * 4, need = use_gpu ? 3 * one : one;
@@ -405,7 +407,7 @@ static void pcm_upload(int wait) {
         }
         g_pcm.cur = next;
         memcpy(g_pcm.r, r, sizeof r); g_pcm.gen = gen; g_pcm.ready = 1; g_pcm.panel = kind;
-        if (getenv("WT_PCMENU_SHOT")) g_pcm_shot.pending = -1;       /* the next present */
+        if (kind != 2 && getenv("WT_PCMENU_SHOT")) g_pcm_shot.pending = -1;       /* the next present */
     }
 }
 static void pcm_vk_draw(VkImage tgt) {

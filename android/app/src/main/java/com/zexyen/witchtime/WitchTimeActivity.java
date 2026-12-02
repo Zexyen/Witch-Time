@@ -44,15 +44,17 @@ public class WitchTimeActivity extends SDLActivity {
 
     @Override
     public void loadLibraries() {
-        File folder = getExternalFilesDir(null);
-        File from = new File(folder, "build/game.so");
+        // the app's own game library (libgame.so) takes its tables from build/game.tbl; a game library built on a PC
+        // (build/game.so: lifted code, wtbuild link --target android) is used instead when it is there
+        File from = new File(getExternalFilesDir(null), "build/game.so");
         File to = new File(getFilesDir(), "game.so");
-        if (!from.isFile())
-            throw new UnsatisfiedLinkError("There is no " + from + ". Build it on your PC (wtbuild compile --target android, "
-                + "then wtbuild link --target android) and copy build/android/game.so there, with the targets folder beside build.");
-        if (!to.isFile() || to.length() != from.length() || to.lastModified() < from.lastModified())
-            copy(from, to);
-        System.load(to.getPath());
+        if (from.isFile()) {
+            if (!to.isFile() || to.length() != from.length() || to.lastModified() < from.lastModified())
+                copy(from, to);
+            System.load(to.getPath());
+        } else {
+            System.loadLibrary("game");
+        }
         super.loadLibraries();
     }
 

@@ -317,6 +317,50 @@ static void mouse_spin_tick(Ctx *c) {
         if (t2[i] < 5) t2[i] = 5;
     }
 }
+/* [witchtime] Built-in mod: infinite enemy HP in the training room (issue #214, runtime/training_mod.h).
+ * Set by nnfs.c from config/mods.ini ([mods] training-infinite-hp = on) or WT_TRAINING_INF_HP=1. */
+#include "training_mod.h"
+__declspec(dllexport) volatile int game_training_inf_hp;
+static void training_inf_hp_tick(Ctx *c) {
+    if (!game_training_inf_hp) return;
+    if (!wt_is_training_room(rd32(WT_ADDR_PHASE), rd32(WT_ADDR_PHASE + 4))) return;
+    uint64_t em_type = rd64(WT_ADDR_EMBASE_RTTI_GOT);
+    if (!em_type) return;
+    uint64_t node = rd64(WT_ADDR_SCENE + 112), end = rd64(WT_ADDR_SCENE + 120);
+    for (int lim = 0; node && node != end && lim < 4096; node = rd64(node + 16), lim++) {
+        uint64_t ent = rd64(node);
+        if (!ent) continue;
+        uint8_t ent_flags = rd8(ent + WT_ENT_FLAGS_OFF);
+        if (ent_flags & 3u) continue;
+        uint64_t obj = rd64(ent + WT_ENT_OBJ_OFF);
+        if (!obj) continue;
+        uint64_t vt = rd64(obj);
+        if (!vt) continue;
+        uint64_t get_rtti = rd64(vt + WT_VT_GET_RTTI_OFF);
+        if (!get_rtti) continue;
+        Ctx t = *c;
+        t.x[0] = obj;
+        call_indirect(&t, get_rtti);
+        uint64_t rtti = t.x[0];
+        int is_em = 0;
+        for (int depth = 0; rtti && depth < 16; depth++) {
+            if (rtti == em_type) { is_em = 1; break; }
+            rtti = rd64(rtti);
+        }
+        if (!is_em) continue;
+        int32_t hp = (int32_t)rd32(obj + WT_EM_HP_OFF);
+        int32_t max_hp = (int32_t)rd32(obj + WT_EM_MAX_HP_OFF);
+        int32_t min_hp = (int32_t)rd32(obj + WT_EM_MIN_HP_OFF);
+        int32_t orig_hp = hp, orig_min = min_hp;
+        wt_training_enemy_step(&hp, max_hp, &min_hp,
+                               rd32(obj + WT_EM_DESPAWN_REQ1_OFF),
+                               rd32(obj + WT_EM_DESPAWN_REQ2_OFF),
+                               rd32(obj + WT_EM_DESPAWN_FLAGS_OFF),
+                               ent_flags);
+        if (min_hp != orig_min) wr32(obj + WT_EM_MIN_HP_OFF, (uint32_t)min_hp);
+        if (hp != orig_hp) wr32(obj + WT_EM_HP_OFF, (uint32_t)hp);
+    }
+}
 /* 0x7100983610 is empty and called once, just after the frame's pads were copied (0x710095f40c). What gameplay reads is rewritten
  * here: every pad of the first copy, the gameplay copy, the one record. The menus' copy comes from the raw pads later (0x710095f464). */
 void h_rebind_pads(Ctx *c) {
@@ -325,6 +369,7 @@ void h_rebind_pads(Ctx *c) {
     debug_tick(c);
     achieve_tick(c);
     mouse_spin_tick(c);
+    training_inf_hp_tick(c);
     if (!game_rebind_live || !(game_rebind_on[0] | game_rebind_on[1])) return;
     const uint8_t *r = rebind_cur(c);
     if (!r) return;

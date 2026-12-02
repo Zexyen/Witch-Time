@@ -977,42 +977,53 @@ const char *nnpad_prompts_setting(void) {
     lock(); if (!g_cfg.path[0]) cfg_load(1); const char *s = g_prompts_name[g_cfg.prompts]; unlock();
     return s;
 }
-static int cfg_key_set_sec(const char *sect, const char *key, const char *val) {      /* lock held */
+static int cfg_section_key_set(const char *section, const char *key, const char *val) {      /* lock held */
     if (!g_cfg.path[0]) cfg_load(1);
-    size_t len = 0, done = 0, kn = strlen(key), sn = strlen(sect);
-    int in_sec = 0;
-    const char *nl = "\r\n";
+    size_t len = 0, done = 0, kn = strlen(key), sn = strlen(section);
     char *b = read_file(g_cfg.path, &len), tmp[MAX_PATH + 8];
+    const char *eol = (b && strstr(b, "\r\n")) ? "\r\n" : "\n";
+    int in_sect = 0;
     snprintf(tmp, sizeof tmp, "%s.tmp", g_cfg.path);
     FILE *f = fopen(tmp, "wb");
     int ok = f != NULL;
     for (size_t s = 0; f && b && s < len; ) {
         size_t e = s, k = s;
         while (e < len && b[e] != '\n') e++;
-        if (e < len) { nl = e > s && b[e - 1] == '\r' ? "\r\n" : "\n"; e++; }
-        if (s == 0 && len >= 3 && (unsigned char)b[0] == 0xEF && (unsigned char)b[1] == 0xBB && (unsigned char)b[2] == 0xBF) k = 3;
+        if (e < len) e++;
+        if (s == 0 && len >= 3 && (unsigned char)b[0] == 0xEF && (unsigned char)b[1] == 0xBB && (unsigned char)b[2] == 0xBF) k = 3;      /* UTF-8 BOM, as cfg_parse skips it */
         while (k < e && (b[k] == ' ' || b[k] == '\t')) k++;
         if (k < e && b[k] == '[') {
-            if (in_sec && !done) { fprintf(f, "%s = %s%s", key, val, nl); done = 1; }
-            in_sec = e - k > sn + 1 && !_strnicmp(b + k + 1, sect, sn) && b[k + 1 + sn] == ']';
+            if (in_sect && !done) { fprintf(f, "%s = %s%s", key, val, eol); done = 1; }
+            size_t p = k + 1;
+            while (p < e && (b[p] == ' ' || b[p] == '\t')) p++;
+            size_t q = p;
+            while (q < e && b[q] != ']' && b[q] != '\r' && b[q] != '\n') q++;
+            while (q > p && (b[q - 1] == ' ' || b[q - 1] == '\t')) q--;
+            in_sect = (q - p == sn && !_strnicmp(b + p, section, sn));
             fwrite(b + s, 1, e - s, f);
-        } else if (in_sec && !done && e - k > kn && !_strnicmp(b + k, key, kn) && (b[k + kn] == ' ' || b[k + kn] == '\t' || b[k + kn] == '=')) {
+        } else if (in_sect && !done && k < e && b[k] != ';' && b[k] != '#' && e - k > kn &&
+                   !_strnicmp(b + k, key, kn) && (b[k + kn] == ' ' || b[k + kn] == '\t' || b[k + kn] == '=')) {
             fprintf(f, "%s = %s%s", key, val, b[e - 1] != '\n' ? "" : e - s > 1 && b[e - 2] == '\r' ? "\r\n" : "\n");
             done = 1;
         } else fwrite(b + s, 1, e - s, f);
         s = e;
     }
-    if (f && !done) {
-        if (in_sec) fprintf(f, "%s%s = %s%s", len && b && b[len - 1] != '\n' ? nl : "", key, val, nl);
-        else fprintf(f, "%s[%s]%s%s = %s%s", nl, sect, nl, key, val, nl);
-    }
+    int need_nl = len > 0 && b && b[len - 1] != '\n';
     free(b);
-    if (f) ok = !fclose(f);
+    if (f) {
+        if (!done) {
+            if (need_nl) fputs(eol, f);
+            if (in_sect) fprintf(f, "%s = %s%s", key, val, eol);
+            else fprintf(f, "%s[%s]%s%s = %s%s", eol, section, eol, key, val, eol);
+        }
+        ok = !fclose(f);
+    }
     if (ok) ok = MoveFileExA(tmp, g_cfg.path, MOVEFILE_REPLACE_EXISTING) != 0;
+    if (ok) g_cfg.mtime = file_mtime(g_cfg.path);
     if (!ok) DeleteFileA(tmp);
     return ok;
 }
-static int cfg_key_set(const char *key, const char *val) { return cfg_key_set_sec("general", key, val); }
+static int cfg_key_set(const char *key, const char *val) { return cfg_section_key_set("general", key, val); }
 int nnpad_prompts_set(const char *val) {
     lock();
     int ok = cfg_key_set("button_prompts", val);
@@ -1050,9 +1061,10 @@ const char *nnpad_mouse_spin_setting(void) {
     return s;
 }
 int nnpad_mouse_spin_set(const char *val) {
+    int on = parse_bool(val);
     lock();
-    int ok = cfg_key_set_sec("keyboard", "mouse_spin", val);
-    if (ok) g_cfg.mouse_spin = parse_bool(val);
+    int ok = cfg_section_key_set("keyboard", "mouse_spin", on ? "on" : "off");
+    if (ok) g_cfg.mouse_spin = on;
     unlock();
     return ok;
 }
@@ -1148,6 +1160,105 @@ int nnpad_prompts_by_letter(void) {
 int nnpad_kb_vk(int idx) {
     if (!g_inited) { lock(); if (!g_cfg.path[0]) { cfg_load(1); } unlock(); }
     return idx >= 0 && idx < KB_N ? g_cfg.kb_vk[idx] : 0;
+}
+int nnpad_kb_default_vk(int idx) { return idx >= 0 && idx < KB_N ? g_kb_default[idx] : 0; }
+static void vk_ini_name(int vk, char *out, size_t cap) {
+    vk &= 0xff;
+    if (!vk) { snprintf(out, cap, "none"); return; }
+    if ((vk >= 'A' && vk <= 'Z') || (vk >= '0' && vk <= '9')) { snprintf(out, cap, "%c", vk); return; }
+    switch (vk) {
+    case VK_LBUTTON:  snprintf(out, cap, "MOUSE1"); return;
+    case VK_RBUTTON:  snprintf(out, cap, "MOUSE2"); return;
+    case VK_MBUTTON:  snprintf(out, cap, "MOUSE3"); return;
+    case VK_XBUTTON1: snprintf(out, cap, "MOUSE4"); return;
+    case VK_XBUTTON2: snprintf(out, cap, "MOUSE5"); return;
+    case VK_LEFT:     snprintf(out, cap, "LEFT"); return;
+    case VK_UP:       snprintf(out, cap, "UP"); return;
+    case VK_RIGHT:    snprintf(out, cap, "RIGHT"); return;
+    case VK_DOWN:     snprintf(out, cap, "DOWN"); return;
+    case VK_RETURN:   snprintf(out, cap, "ENTER"); return;
+    case VK_BACK:     snprintf(out, cap, "BACKSPACE"); return;
+    case VK_SPACE:    snprintf(out, cap, "SPACE"); return;
+    case VK_TAB:      snprintf(out, cap, "TAB"); return;
+    case VK_ESCAPE:   snprintf(out, cap, "ESC"); return;
+    case VK_SHIFT:    snprintf(out, cap, "SHIFT"); return;
+    case VK_CONTROL:  snprintf(out, cap, "CTRL"); return;
+    case VK_MENU:     snprintf(out, cap, "ALT"); return;
+    case VK_LSHIFT:   snprintf(out, cap, "LSHIFT"); return;
+    case VK_RSHIFT:   snprintf(out, cap, "RSHIFT"); return;
+    case VK_LCONTROL: snprintf(out, cap, "LCTRL"); return;
+    case VK_RCONTROL: snprintf(out, cap, "RCTRL"); return;
+    case VK_LMENU:    snprintf(out, cap, "LALT"); return;
+    case VK_RMENU:    snprintf(out, cap, "RALT"); return;
+    default:
+        if (vk >= VK_NUMPAD0 && vk <= VK_NUMPAD0 + 9) { snprintf(out, cap, "NUM%d", vk - VK_NUMPAD0); return; }
+        if (vk >= VK_F1 && vk <= VK_F1 + 11) { snprintf(out, cap, "F%d", vk - VK_F1 + 1); return; }
+        snprintf(out, cap, "0x%02X", vk);
+        return;
+    }
+}
+static int kb_set_locked(int idx, int vk_packed) {      /* lock held */
+    int k1 = vk_packed & 0xff, k2 = (vk_packed >> 8) & 0xff;
+    if (!k1 && k2) { k1 = k2; k2 = 0; }
+    if (k1 && k1 == k2) k2 = 0;
+    char s1[16], s2[16], val[40];
+    if (!k1) snprintf(val, sizeof val, "none");
+    else if (!k2) { vk_ini_name(k1, s1, sizeof s1); snprintf(val, sizeof val, "%s", s1); }
+    else { vk_ini_name(k1, s1, sizeof s1); vk_ini_name(k2, s2, sizeof s2); snprintf(val, sizeof val, "%s, %s", s1, s2); }
+    int ok = cfg_section_key_set("keyboard", g_kbn[idx], val);
+    if (ok) g_cfg.kb_vk[idx] = k1 | (k2 << 8);
+    return ok;
+}
+int nnpad_kb_set(int idx, int vk_packed) {
+    if (idx < 0 || idx >= KB_N) return 0;
+    lock();
+    int ok = kb_set_locked(idx, vk_packed);
+    unlock();
+    return ok;
+}
+int nnpad_mouse_cam_set(const char *val) {
+    int on = parse_bool(val);
+    lock();
+    int ok = cfg_section_key_set("keyboard", "mouse_camera", on ? "on" : "off");
+    if (ok) g_cfg.mouse_cam = on;
+    unlock();
+    return ok;
+}
+int nnpad_mouse_sens_set(const char *val) {
+    float v = (float)atof(val);
+    if (!(v > 0.01f && v <= 20.0f)) return 0;
+    lock();
+    int ok = cfg_section_key_set("keyboard", "mouse_sensitivity", val);
+    if (ok) g_cfg.mouse_sens = v;
+    unlock();
+    return ok;
+}
+int nnpad_mouse_inv_set(const char *val) {
+    int on = parse_bool(val);
+    lock();
+    int ok = cfg_section_key_set("keyboard", "mouse_invert_y", on ? "on" : "off");
+    if (ok) g_cfg.mouse_inv = on;
+    unlock();
+    return ok;
+}
+int nnpad_kb_is_default(void) {
+    lock();
+    if (!g_cfg.path[0]) cfg_load(1);
+    int def = g_cfg.mouse_cam == 1 && !g_cfg.mouse_inv && fabsf(g_cfg.mouse_sens - 1.0f) < 0.01f && g_cfg.mouse_spin == 1;
+    for (int i = 0; def && i < KB_N; i++) if (g_cfg.kb_vk[i] != g_kb_default[i]) def = 0;
+    unlock();
+    return def;
+}
+int nnpad_kb_reset(void) {
+    lock();
+    int ok = 1;
+    for (int i = 0; i < KB_N && ok; i++) ok = kb_set_locked(i, g_kb_default[i]);
+    if (ok) { ok = cfg_section_key_set("keyboard", "mouse_camera", "on"); if (ok) g_cfg.mouse_cam = 1; }
+    if (ok) { ok = cfg_section_key_set("keyboard", "mouse_sensitivity", "1.0"); if (ok) g_cfg.mouse_sens = 1.0f; }
+    if (ok) { ok = cfg_section_key_set("keyboard", "mouse_invert_y", "off"); if (ok) g_cfg.mouse_inv = 0; }
+    if (ok) { ok = cfg_section_key_set("keyboard", "mouse_spin", "on"); if (ok) g_cfg.mouse_spin = 1; }
+    unlock();
+    return ok;
 }
 int nnpad_key_vk(const char *name) { return parse_vk1(name); }
 
@@ -1592,6 +1703,14 @@ int nnpad_selftest(const NnHidHooks *h) {
         { size_t n = 0; char *t = read_file(g_cfg.path, &n); ok = ok && t && strstr(t, "[keyboard]\r\nplayer = none\r\nmouse_spin = off\r\n[device "); free(t); }
         ok = ok && nnpad_mouse_spin_set("on") && nnpad_mouse_spin();
         check(ok, "mouse_spin defaults on, inserts into [keyboard] when absent, and toggles in place");
+        {
+            int kok = nnpad_kb_set(0, KB2('K', VK_RETURN)) && nnpad_kb_vk(0) == KB2('K', VK_RETURN);
+            kok = kok && nnpad_mouse_sens_set("1.5") && nnpad_mouse_inv_set("on") && nnpad_mouse_cam_set("off") && nnpad_mouse_spin_set("off");
+            float s = 0; int inv = 0; int cam = nnpad_mouse_cfg(&s, &inv);
+            kok = kok && !cam && fabsf(s - 1.5f) < 0.01f && inv == 1 && !nnpad_kb_is_default();
+            kok = kok && nnpad_kb_reset() && nnpad_kb_is_default() && nnpad_kb_vk(0) == g_kb_default[0] && nnpad_mouse_spin();
+            check(kok, "[keyboard] bindings and mouse settings saved to controllers.ini and reset to defaults");
+        }
         SDL_SetJoystickVirtualAxis(js[0], SDL_GAMEPAD_AXIS_LEFTY, 0);
         h->vibrate(0, 1.0f, 1.0f);
         check(g_vj[0].lo == 0 && g_vj[0].hi == 0, "rumble = off for this device: nothing reaches the pad");
