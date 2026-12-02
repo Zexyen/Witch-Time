@@ -14,6 +14,7 @@
 #include "runtime.h"
 #include "hostrt.h"
 #include "nnpad.h"
+#include "mouse_spin.h"
 
 #define A0 (c->x[0])
 #define A1 (c->x[1])
@@ -559,32 +560,43 @@ static void fight_shot_poll(int ticks) {
  * proportional to the mouse's speed: full deflection at 1200 counts per second x mouse_sensitivity (controllers.ini
  * [keyboard]). Polls closer together than 4 ms (the game reads the pads more than once a frame) get the same value. */
 int nnpad_mouse_cfg(float *sens, int *invert);          /* nnpad_sdl.c */
+int nnpad_mouse_spin(void);                             /* nnpad_sdl.c (#194) */
 void display_mouse_want(int on); void display_mouse_take(int *dx, int *dy);      /* display.c */
+__declspec(dllimport) extern volatile int game_mouse_spin;                       /* game_shim_eh.c (#194) */
+static MouseSpin g_mouse_spin;
+static int g_used = -1;                                     /* the device player 1 used last: 0 pad, 1 keyboard / mouse, -1 none yet */
 static int mouse_stick(int *ox, int *oy) {
     static LARGE_INTEGER fq, last;
     static int lx, ly, want = -1;
     float sens = 1.0f;
     int inv = 0, on = keyboard_ours() && nnpad_mouse_cfg(&sens, &inv);
     if (want != on) { want = on; display_mouse_want(on); }
-    if (!on) { last.QuadPart = 0; return 0; }
+    if (!on) { last.QuadPart = 0; mouse_spin_reset(&g_mouse_spin); game_mouse_spin = 0; return 0; }
     LARGE_INTEGER now;
     if (!fq.QuadPart) QueryPerformanceFrequency(&fq);
     QueryPerformanceCounter(&now);
-    double dt = last.QuadPart ? (double)(now.QuadPart - last.QuadPart) / (double)fq.QuadPart : 0.0;
-    if (last.QuadPart && dt < 0.004) { *ox = lx; *oy = ly; return 1; }
+    double raw_dt = last.QuadPart ? (double)(now.QuadPart - last.QuadPart) / (double)fq.QuadPart : 0.0;
+    if (last.QuadPart && raw_dt < 0.004) { *ox = lx; *oy = ly; return 1; }
     int dx, dy;
     if (g_kb_test_on) { dx = g_mouse_test_dx; dy = g_mouse_test_dy; g_mouse_test_dx = g_mouse_test_dy = 0; }
     else display_mouse_take(&dx, &dy);
     last = now;
+    double dt = raw_dt;
     if (dt <= 0.0 || dt > 0.1) dt = 1.0 / 60;
     double kx = dx / dt * sens / 1200.0, ky = -dy / dt * sens / 1200.0;      /* mouse down = stick down */
     if (inv) ky = -ky;
     if (kx > 1) kx = 1; if (kx < -1) kx = -1; if (ky > 1) ky = 1; if (ky < -1) ky = -1;
     lx = (int)(kx * STICK_MAX); ly = (int)(ky * STICK_MAX);
+    if (!nnpad_mouse_spin()) {
+        mouse_spin_reset(&g_mouse_spin);
+        game_mouse_spin = 0;
+    } else {
+        int creep = g_used == 0 && abs(lx) <= STICK_MAX / 4 && abs(ly) <= STICK_MAX / 4;
+        game_mouse_spin = mouse_spin_update(&g_mouse_spin, creep ? 0.0 : (double)dx, creep ? 0.0 : (double)dy, raw_dt > 0.0 ? raw_dt : dt, sens);
+    }
     *ox = lx; *oy = ly;
     return 1;
 }
-static int g_used = -1;                                     /* the device player 1 used last: 0 pad, 1 keyboard / mouse, -1 none yet */
 static void fill_pad(uint64_t out, uint32_t id, int style_is_fullkey) {
     memset((void *)(uintptr_t)out, 0, 0x28);
     wr64(out, (uint64_t)InterlockedIncrement64(&g_sampling));
@@ -707,7 +719,12 @@ static void hid_GetNpadStyleSet(Ctx *c) {   /* (const NpadIdType &) */
  * nnhid_menu_read is player 1 for the menu while the game is held (it polls nothing then): the test scripts, the keyboard
  * player's keys and the first controller, without the side effects of a game poll (input sequence, recording, statistics). */
 int pcmenu_gate(uint32_t id, uint64_t buttons);
-static void pad_gate(uint64_t out, uint32_t id) { if (pcmenu_gate(id, rd64(out + 8))) memset((void *)(uintptr_t)(out + 8), 0, 0x18); }
+static void pad_gate(uint64_t out, uint32_t id) {
+    if (pcmenu_gate(id, rd64(out + 8))) {
+        memset((void *)(uintptr_t)(out + 8), 0, 0x18);
+        if (id == 0) { mouse_spin_reset(&g_mouse_spin); game_mouse_spin = 0; }
+    }
+}
 uint32_t nnhid_menu_pad(void) {                                /* the pad's buttons alone, as they are: what a rebinding takes */
     NnPadState ps;
     return sdl_on() && devices_live() && nnpad_get(0, &ps) ? (uint32_t)ps.buttons & 0xffff : 0;

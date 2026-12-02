@@ -36,7 +36,7 @@ typedef struct {
     char ignore[16][40]; int nignore;   /* [general] ignore = <GUID>: devices that are never used */
     int kb_player;                      /* -2 auto, -1 none, 0..7 */
     int kb_vk[KB_N];                    /* [Recomps#1] up to two keys per binding: vk | vk2 << 8 */
-    int mouse_cam, mouse_inv;           /* [Recomps#1] [keyboard] mouse_camera (default on), mouse_invert_y */
+    int mouse_cam, mouse_inv, mouse_spin;/* [Recomps#1] [keyboard] mouse_camera (default on), mouse_invert_y; [witchtime] mouse_spin (default on, #194) */
     float mouse_sens;                   /* [Recomps#1] [keyboard] mouse_sensitivity (default 1.0) */
     int prompts;                        /* [Recomps#1] [general] button_prompts: 0 auto, 1 switch, 2 playstation, 3 xbox */
     int menu_swap;                      /* [witchtime] [general] swap_confirm */
@@ -234,7 +234,8 @@ static const char *const g_default_ini =
 "; The mouse moves the camera (the right stick) once you click into the game (borderless / fullscreen: at once): the cursor\r\n"
 "; is hidden and kept in the window (the capturing click is not passed to the game); Esc (pause) or Alt+Tab lets it go.\r\n"
 "; mouse_sensitivity: 1.0 = full stick at 1200 counts a second (a brisk move); mouse_invert_y = on: mouse up = camera down.\r\n"
-"mouse_camera = on\r\nmouse_sensitivity = 1.0\r\nmouse_invert_y = off\r\n"
+"; mouse_spin = on: circling the mouse triggers 360-degree spin moves (Bullet Climax, Demon Slave spin), as in Bayonetta 1 on PC (needs mouse_camera = on).\r\n"
+"mouse_camera = on\r\nmouse_sensitivity = 1.0\r\nmouse_invert_y = off\r\nmouse_spin = on\r\n"
 "\r\n"
 "; Per device (GUID from --pad-test). Every key is optional; what is missing falls back to [general] and the built-in default:\r\n"
 "; [device 03000000de280000ff11000000007801]\r\n"
@@ -263,7 +264,7 @@ static void cfg_defaults(Cfg *c) {
     c->def.layout = 2; c->def.dz = 0.10f; c->def.outer = 0.98f; c->def.trig = 0.33f; c->def.rstr = 1.0f; c->def.rumble = 1;
     c->kb_player = -2;
     memcpy(c->kb_vk, g_kb_default, sizeof c->kb_vk);
-    c->mouse_cam = 1; c->mouse_sens = 1.0f;
+    c->mouse_cam = 1; c->mouse_sens = 1.0f; c->mouse_spin = 1;
 }
 static int parse_vk1(const char *t) {
     char b[24];
@@ -427,6 +428,7 @@ static void cfg_parse(Cfg *c, char *text) {
             else if (!_stricmp(key, "mouse_camera")) c->mouse_cam = parse_bool(val);            /* [Recomps#1] */
             else if (!_stricmp(key, "mouse_sensitivity")) { float v = (float)atof(val); if (v > 0.01f && v <= 20.0f) c->mouse_sens = v; }
             else if (!_stricmp(key, "mouse_invert_y")) c->mouse_inv = parse_bool(val);
+            else if (!_stricmp(key, "mouse_spin")) c->mouse_spin = parse_bool(val);
             else for (int i = 0; i < KB_N; i++) if (!_stricmp(key, g_kbn[i])) c->kb_vk[i] = parse_vk(val, g_kbn[i]);
         }
     }
@@ -962,6 +964,10 @@ int nnpad_mouse_cfg(float *sens, int *invert) {      /* [Recomps#1] mouse_camera
     if (invert) *invert = g_cfg.mouse_inv;
     return g_cfg.mouse_cam;
 }
+int nnpad_mouse_spin(void) {                         /* [witchtime] #194: [keyboard] mouse_spin on? */
+    if (!g_inited) { lock(); if (!g_cfg.path[0]) { cfg_load(1); } unlock(); }
+    return g_cfg.mouse_spin;
+}
 /* [Recomps#1] button_prompts of [general] -> 1 switch, 2 playstation, 3 xbox, 4 keyboard. auto: the keyboard when it was used
  * last, else the SDL gamepad type of player 1's pad (else of the first pad) at the moment of the call, the keyboard without
  * one. prompts.c asks all the time; nnfs.c once, when it sets up the RomFS mods at the first file access. Scripted runs (WT_SEQ) and the XInput backend never read pads, so auto means switch there. */
@@ -984,6 +990,7 @@ static int cfg_section_key_set(const char *section, const char *key, const char 
         size_t e = s, k = s;
         while (e < len && b[e] != '\n') e++;
         if (e < len) e++;
+        if (s == 0 && len >= 3 && (unsigned char)b[0] == 0xEF && (unsigned char)b[1] == 0xBB && (unsigned char)b[2] == 0xBF) k = 3;      /* UTF-8 BOM, as cfg_parse skips it */
         while (k < e && (b[k] == ' ' || b[k] == '\t')) k++;
         if (k < e && b[k] == '[') {
             if (in_sect && !done) { fprintf(f, "%s = %s%s", key, val, eol); done = 1; }
@@ -1045,6 +1052,19 @@ int nnpad_layout_set(const char *val) {
     lock();
     int ok = cfg_key_set("layout", val);
     if (ok) g_cfg.def.layout = !_stricmp(val, "labels") ? 1 : !_stricmp(val, "auto") ? 2 : 0;
+    unlock();
+    return ok;
+}
+/* [witchtime] #194: [keyboard] mouse_spin, the same way */
+const char *nnpad_mouse_spin_setting(void) {
+    lock(); if (!g_cfg.path[0]) cfg_load(1); const char *s = g_cfg.mouse_spin ? "on" : "off"; unlock();
+    return s;
+}
+int nnpad_mouse_spin_set(const char *val) {
+    int on = parse_bool(val);
+    lock();
+    int ok = cfg_section_key_set("keyboard", "mouse_spin", on ? "on" : "off");
+    if (ok) g_cfg.mouse_spin = on;
     unlock();
     return ok;
 }
@@ -1224,7 +1244,7 @@ int nnpad_mouse_inv_set(const char *val) {
 int nnpad_kb_is_default(void) {
     lock();
     if (!g_cfg.path[0]) cfg_load(1);
-    int def = g_cfg.mouse_cam == 1 && !g_cfg.mouse_inv && fabsf(g_cfg.mouse_sens - 1.0f) < 0.01f;
+    int def = g_cfg.mouse_cam == 1 && !g_cfg.mouse_inv && fabsf(g_cfg.mouse_sens - 1.0f) < 0.01f && g_cfg.mouse_spin == 1;
     for (int i = 0; def && i < KB_N; i++) if (g_cfg.kb_vk[i] != g_kb_default[i]) def = 0;
     unlock();
     return def;
@@ -1236,6 +1256,7 @@ int nnpad_kb_reset(void) {
     if (ok) { ok = cfg_section_key_set("keyboard", "mouse_camera", "on"); if (ok) g_cfg.mouse_cam = 1; }
     if (ok) { ok = cfg_section_key_set("keyboard", "mouse_sensitivity", "1.0"); if (ok) g_cfg.mouse_sens = 1.0f; }
     if (ok) { ok = cfg_section_key_set("keyboard", "mouse_invert_y", "off"); if (ok) g_cfg.mouse_inv = 0; }
+    if (ok) { ok = cfg_section_key_set("keyboard", "mouse_spin", "on"); if (ok) g_cfg.mouse_spin = 1; }
     unlock();
     return ok;
 }
@@ -1678,12 +1699,16 @@ int nnpad_selftest(const NnHidHooks *h) {
         int ok = !strcmp(nnpad_menu_swap_setting(), "on") && nnpad_menu_swap_set("off") && !strcmp(nnpad_menu_swap_setting(), "off");
         { size_t n = 0; char *t = read_file(g_cfg.path, &n); ok = ok && t && strstr(t, "swap_confirm = off\r\n[keyboard]") && strstr(t, "deadzone = 0.10\r\n"); free(t); }
         check(ok, "swap_confirm read from the ini; set keeps the file's other lines");
+        ok = !strcmp(nnpad_mouse_spin_setting(), "on") && nnpad_mouse_spin_set("off") && !strcmp(nnpad_mouse_spin_setting(), "off") && !nnpad_mouse_spin();
+        { size_t n = 0; char *t = read_file(g_cfg.path, &n); ok = ok && t && strstr(t, "[keyboard]\r\nplayer = none\r\nmouse_spin = off\r\n[device "); free(t); }
+        ok = ok && nnpad_mouse_spin_set("on") && nnpad_mouse_spin();
+        check(ok, "mouse_spin defaults on, inserts into [keyboard] when absent, and toggles in place");
         {
             int kok = nnpad_kb_set(0, KB2('K', VK_RETURN)) && nnpad_kb_vk(0) == KB2('K', VK_RETURN);
-            kok = kok && nnpad_mouse_sens_set("1.5") && nnpad_mouse_inv_set("on") && nnpad_mouse_cam_set("off");
+            kok = kok && nnpad_mouse_sens_set("1.5") && nnpad_mouse_inv_set("on") && nnpad_mouse_cam_set("off") && nnpad_mouse_spin_set("off");
             float s = 0; int inv = 0; int cam = nnpad_mouse_cfg(&s, &inv);
             kok = kok && !cam && fabsf(s - 1.5f) < 0.01f && inv == 1 && !nnpad_kb_is_default();
-            kok = kok && nnpad_kb_reset() && nnpad_kb_is_default() && nnpad_kb_vk(0) == g_kb_default[0];
+            kok = kok && nnpad_kb_reset() && nnpad_kb_is_default() && nnpad_kb_vk(0) == g_kb_default[0] && nnpad_mouse_spin();
             check(kok, "[keyboard] bindings and mouse settings saved to controllers.ini and reset to defaults");
         }
         SDL_SetJoystickVirtualAxis(js[0], SDL_GAMEPAD_AXIS_LEFTY, 0);

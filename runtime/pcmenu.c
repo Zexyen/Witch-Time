@@ -85,14 +85,16 @@ int nnpad_menu_swap_set(const char *val);
 int nnpad_menu_swapped(void);
 const char *nnpad_layout_setting(void);
 int nnpad_layout_set(const char *val);
+const char *nnpad_mouse_spin_setting(void);
+int nnpad_mouse_spin_set(const char *val);
 int nnpad_button_prompts(void);
 int nnpad_prompts_by_letter(void);
 int nnpad_bind_get(int ch, unsigned char *out);
 int nnpad_bind_set(int ch, const unsigned char *b);
 int options_control_type(int ch);                          /* options_row.c */
 
-/* A_QUIT: ends the game. From A_PROMPTS on the Controls page's rows: A_PROMPTS, A_MENU_SWAP, A_LAYOUT keys of controllers.ini, A_PAGE opens a page of its own (slot: 2 the pad's buttons, rows from A_CHAR on; 3 the keyboard and mouse, issue 338, rows from A_KB_RESET on) */
-enum { A_LIVE, A_MODEL, A_VSYNC, A_WINDOW, A_SIZE, A_SCALE, A_RESTART, A_HUD, A_QUIT, A_PROMPTS, A_MENU_SWAP, A_LAYOUT, A_PAGE, A_CHAR, A_PRESET, A_BIND, A_KB_RESET, A_MOUSE_CAM, A_MOUSE_SENS, A_MOUSE_INV, A_KB };
+/* A_QUIT: ends the game. From A_PROMPTS on the Controls page's rows: A_PROMPTS, A_MENU_SWAP, A_LAYOUT keys of controllers.ini (A_MOUSE_CAM .. A_MOUSE_SPIN too, on the keys' page), A_PAGE opens a page of its own (slot: 2 the pad's buttons, rows from A_CHAR on; 3 the keyboard and mouse, issue 338, rows from A_KB_RESET on) */
+enum { A_LIVE, A_MODEL, A_VSYNC, A_WINDOW, A_SIZE, A_SCALE, A_RESTART, A_HUD, A_QUIT, A_PROMPTS, A_MENU_SWAP, A_LAYOUT, A_PAGE, A_CHAR, A_PRESET, A_BIND, A_KB_RESET, A_MOUSE_CAM, A_MOUSE_SENS, A_MOUSE_INV, A_MOUSE_SPIN, A_KB };
 #define ROW_VALUES 16
 typedef struct {
     const char *key, *label, *help, *env, *dflt;           /* dflt: the reader's value when the key is not in the file */
@@ -173,7 +175,7 @@ static const Row k_rows[] = {
     {"kb_controls", "Rebind keys", "Rebind the keyboard and the mouse buttons, two keys an action, and set the mouse camera. The game's prompts show the first key.", NULL, "open", A_PAGE, 0,
      {"open"}, {"Open"}, 3},
     /* issue 338: the keyboard and mouse page, [keyboard] of controllers.ini */
-    {"kb_reset", "Reset to defaults", "Every key, mouse button and mouse camera setting as the game came. A asks once more first.", NULL, "reset", A_KB_RESET, 0,
+    {"kb_reset", "Reset to defaults", "Every key, mouse button and mouse setting as the game came. A asks once more first.", NULL, "reset", A_KB_RESET, 0,
      {"reset"}, {"Reset"}},
     {"mouse_camera", "Mouse camera", "The mouse moves the camera while the game window is in front. Esc or Alt+Tab lets the cursor go.", NULL, "on", A_MOUSE_CAM, 0,
      {"off", "on"}, {"Off", "On"}},
@@ -182,6 +184,8 @@ static const Row k_rows[] = {
      {"0.25\xC3\x97", "0.5\xC3\x97", "0.75\xC3\x97", "1.0\xC3\x97", "1.25\xC3\x97", "1.5\xC3\x97", "2.0\xC3\x97", "2.5\xC3\x97", "3.0\xC3\x97"}},
     {"mouse_invert_y", "Invert mouse Y", "On: the mouse up turns the camera down.", NULL, "off", A_MOUSE_INV, 0,
      {"off", "on"}, {"Off", "On"}},
+    {"mouse_spin", "Mouse spin", "Circle the mouse to trigger 360-degree attacks, Bullet Climax and Demon Slave spins (with Mouse camera on). WASD always works too.", NULL, "on", A_MOUSE_SPIN, 0,
+     {"off", "on"}, {"Off", "On"}},      /* issue 194 */
     KB("kb_punch", "Punch", 2), KB("kb_kick", "Kick / Confirm", 0), KB("kb_jump", "Jump / Back", 1), KB("kb_shoot", "Shoot", 3),
     KB("kb_dodge", "Dodge", RB_ZR), KB("kb_demon", "Demon Slave", RB_ZL), KB("kb_weapon", "Weapon Switch", RB_L),
     KB("kb_stance", "Stance Change", RB_R), KB("kb_lock", "Camera / Lock On", 5), KB("kb_way", "Waypoint", 4),
@@ -248,6 +252,7 @@ static void kb_show(void) {                                /* the keys' rows fro
         if (r->apply == A_KB) g_cur[i] = g_kb[r->slot];
         else if (r->apply == A_MOUSE_CAM) g_cur[i] = cam != 0;
         else if (r->apply == A_MOUSE_INV) g_cur[i] = inv != 0;
+        else if (r->apply == A_MOUSE_SPIN) g_cur[i] = find_val(i, nnpad_mouse_spin_setting());
         else if (r->apply == A_MOUSE_SENS) { if ((g_cur[i] = find_val(i, sv)) < 0) snprintf(g_raw[i], sizeof g_raw[i], "%s\xC3\x97", sv); }
     }
 }
@@ -281,6 +286,7 @@ static void menu_init(void) {                              /* the first opening:
         else if (r->apply == A_PROMPTS) snprintf(v, sizeof v, "%s", nnpad_prompts_setting());
         else if (r->apply == A_MENU_SWAP) snprintf(v, sizeof v, "%s", nnpad_menu_swap_setting());
         else if (r->apply == A_LAYOUT) snprintf(v, sizeof v, "%s", nnpad_layout_setting());
+        else if (r->apply == A_MOUSE_SPIN) snprintf(v, sizeof v, "%s", nnpad_mouse_spin_setting());
         else if (r->apply == A_BIND || r->apply == A_KB) { g_shown[i] = 1; continue; }
         else if (!have || r->apply >= A_QUIT) snprintf(v, sizeof v, "%s", r->dflt);
         g_shown[i] = !r->optional || have;
@@ -1301,6 +1307,7 @@ static void set_value(int i, int k) {                    /* value k of row i: wr
     else if (r->apply == A_MOUSE_CAM) ok = nnpad_mouse_cam_set(r->val[k]);
     else if (r->apply == A_MOUSE_SENS) ok = nnpad_mouse_sens_set(r->val[k]);
     else if (r->apply == A_MOUSE_INV) ok = nnpad_mouse_inv_set(r->val[k]);
+    else if (r->apply == A_MOUSE_SPIN) ok = nnpad_mouse_spin_set(r->val[k]);
     else ok = gfx_option_set(r->key, r->val[k]);
     if (!ok) return;
     g_cur[i] = k;

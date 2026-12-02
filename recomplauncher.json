@@ -304,6 +304,15 @@
         { "label": "Printed letter", "set": { "general/layout": "labels" } }
       ],
       "defaults": { "general/layout": "auto" }
+    },
+    {
+      "id": "mouse_spin", "label": "Mouse spin", "group": "Controls", "in": "controllers",
+      "help": "Circle the mouse to trigger 360-degree attacks, Bullet Climax and Demon Slave spins.",
+      "choices": [
+        { "label": "On", "set": { "keyboard/mouse_spin": "on" } },
+        { "label": "Off", "set": { "keyboard/mouse_spin": "off" } }
+      ],
+      "defaults": { "keyboard/mouse_spin": "on" }
     }
   ],
   "actions": [

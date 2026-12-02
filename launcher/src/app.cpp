@@ -107,6 +107,8 @@ const std::vector<SettingDef>& setting_defs()
 		{"swap_confirm", "Swap Confirm", "Menus only: B confirms, A goes back", {{"off", "Off"}, {"on", "On"}}, 3, nullptr, "/controllers.ini", "general"},
 		{"layout", "Face buttons", "By position (Switch) or by printed letter",
 			{{"auto", "Auto"}, {"positional", "Position"}, {"labels", "Printed letter"}}, 3, nullptr, "/controllers.ini", "general"},
+		{"mouse_spin", "Mouse spin", "Circle the mouse for spins and Bullet Climax",
+			{{"on", "On"}, {"off", "Off"}}, 3, nullptr, "/controllers.ini", "keyboard"},
 		{"language", "Language", "Auto follows your system language; next start",
 			{{"auto", "Auto"}, {"en-US", "English"}, {"fr", "French"}, {"de", "German"}, {"it", "Italian"},
 			 {"es", "Spanish"}, {"ja", "Japanese"}, {"ko", "Korean"}, {"zh-Hans", "Chinese (Simp.)"},

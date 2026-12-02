@@ -432,6 +432,8 @@ paused.
 The one reader of a logical mask on the menus' copy is 0x71009bfd70 (action 34), so `h_action_mask` turns that mask back into
 the pad's bits. The other readers of the menus' copy there test the confirm variable.
 
+**360-degree stick spin** (2026-11-28; mouse Bullet Climax, issue 194): `0x710055a7ec` (called every frame from `0x7100559c2c` -> `0x7100559ebc` on `player + 0x1780`) maintains two sets of eight `int32` octant timers: `+376..+404` (refreshed to `22` frames when left stick `lx^2 + ly^2 > 800^2`) and `+408..+436` (refreshed to `27` frames). Each frame it decrements active timers, counts how many of each set remain `> 0`, and sets `+444` (`player + 6460`, read by player combat at `0x710044fe00`, `0x7100450998`, `0x71004f2708`, `0x710053c450` for Bullet Climax and all weapon 360+P/K skills) when `>= 6` of the short timers are active, and `+448` (`player + 6464`, read by `0x710055b058` for Demon Slave 360 commands) when `>= 6` of the long timers are active, even when the left stick is centered. `game_shim_eh.c` `mouse_spin_tick` (from `h_rebind_pads`, no re-lift needed) keeps both octant timer arrays at `>= 5` while `nnhid.c` reports a circular mouse sweep (`runtime/mouse_spin.h`, `[keyboard] mouse_spin`).
+
 ## 10. What the player is doing (2026-11-01; Discord Rich Presence)
 
 `runtime/presence.c` shows these; `game_shim_eh.c` `presence_tick` reads them on the game's thread once every 64 frames, in the empty

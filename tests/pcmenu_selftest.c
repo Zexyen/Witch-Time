@@ -26,13 +26,14 @@ static const int g_tkb_def[25] = {TKB2(VK_RBUTTON, VK_RETURN), TKB2(VK_SPACE, VK
     'A', 'W', 'D', 'S', 'J', 'I', 'L', 'K', VK_LCONTROL};
 static int g_tkb[25], g_mcam = 1, g_minv, g_any_vk;
 static float g_msens = 1.0f;
+static const char *g_mouse_spin = "on";
 int nnpad_mouse_cfg(float *s, int *i) { *s = g_msens; *i = g_minv; return g_mcam; }
 int nnpad_mouse_cam_set(const char *v) { g_mcam = !strcmp(v, "on"); return 1; }
 int nnpad_mouse_sens_set(const char *v) { g_msens = (float)atof(v); return 1; }
 int nnpad_mouse_inv_set(const char *v) { g_minv = !strcmp(v, "on"); return 1; }
 int nnpad_kb_vk(int idx) { return g_tkb[idx]; }
 int nnpad_kb_set(int idx, int vk) { g_tkb[idx] = vk; return 1; }
-int nnpad_kb_reset(void) { memcpy(g_tkb, g_tkb_def, sizeof g_tkb); g_mcam = 1; g_msens = 1.0f; g_minv = 0; return 1; }
+int nnpad_kb_reset(void) { memcpy(g_tkb, g_tkb_def, sizeof g_tkb); g_mcam = 1; g_msens = 1.0f; g_minv = 0; g_mouse_spin = "on"; return 1; }
 int nnhid_menu_any_vk(void) { return g_any_vk; }
 int display_mouse_wheel_take(void) { return 0; }
 static const char *g_prompts = "playstation";
@@ -45,6 +46,8 @@ int nnpad_menu_swapped(void) { return !strcmp(g_menu_swap, "on"); }
 static const char *g_layout = "auto";
 const char *nnpad_layout_setting(void) { return g_layout; }
 int nnpad_layout_set(const char *val) { g_layout = val; return 1; }
+const char *nnpad_mouse_spin_setting(void) { return g_mouse_spin; }
+int nnpad_mouse_spin_set(const char *val) { g_mouse_spin = val; return 1; }
 int nnpad_button_prompts(void) { return 3; }
 int nnpad_prompts_by_letter(void) { return 1; }
 static uint8_t g_saved[2][16];
@@ -257,11 +260,12 @@ int main(int argc, char **argv) {
     assert(g_sel == row[RB_ZR] && g_page == 2);
     /* issue 338: the keys' page. A key taken from another action changes places with it, and that action keeps its second key */
     {
-        int kbr = row_of("kb_controls"), rst = row_of("kb_reset"), sens = row_of("mouse_sensitivity"), kick = row_of("kb_kick"), dodge = row_of("kb_dodge"), camr = row_of("kb_cam_r");
+        int kbr = row_of("kb_controls"), rst = row_of("kb_reset"), sens = row_of("mouse_sensitivity"), kick = row_of("kb_kick"), dodge = row_of("kb_dodge"), camr = row_of("kb_cam_r"), spin = row_of("mouse_spin");
         AcquireSRWLockExclusive(&g_lock); page_go(1); assert(row_on(kbr) && activate(kbr, 1) && g_page == 3 && g_sel == rst && !row_on(kbr)); g_ver++; ReleaseSRWLockExclusive(&g_lock);
-        { int n = 0; for (int i = 0; i < NROW; i++) n += row_on(i); assert(n == 29); }
+        { int n = 0; for (int i = 0; i < NROW; i++) n += row_on(i); assert(n == 30); }
         panel(dir, "keys_1280x720", 1280, 720);
         change(sens, 1, 0); assert(fabsf(g_msens - 1.25f) < 0.01f);
+        assert(row_on(spin) && g_cur[spin] == 1); change(spin, -1, 0); assert(!strcmp(g_mouse_spin, "off") && g_cur[spin] == 0);      /* issue 194 */
         change(kick, 1, 0); change(kick, -1, 1); assert(g_tkb[0] == g_tkb_def[0]);      /* left / right step through nothing on a key row */
         AcquireSRWLockExclusive(&g_lock); g_sel = dodge; g_kb_col = 0; activate(dodge, 1); ReleaseSRWLockExclusive(&g_lock);
         assert(g_cap == dodge && g_cap_col == 0);
@@ -275,9 +279,9 @@ int main(int argc, char **argv) {
         g_sel = camr; g_kb_col = 1; g_ver++;
         ReleaseSRWLockExclusive(&g_lock);
         panel(dir, "keys_end_1280x720", 1280, 720);
-        assert(g_scroll == 29 - PCM_VIS && g_row_y[camr] >= 0 && g_row_y[rst] < 0 && g_pill_x[camr][1] > g_pill_x[camr][0]);
+        assert(g_scroll == 30 - PCM_VIS && g_row_y[camr] >= 0 && g_row_y[rst] < 0 && g_pill_x[camr][1] > g_pill_x[camr][0]);
         assert(activate(rst, 1) && g_tkb[0] != g_tkb_def[0] && !strcmp(val_name(rst), "Press again to reset"));
-        assert(activate(rst, 1) && !memcmp(g_tkb, g_tkb_def, sizeof g_tkb) && g_mcam && fabsf(g_msens - 1.0f) < 0.01f && g_cur[kick] == g_tkb_def[0]);
+        assert(activate(rst, 1) && !memcmp(g_tkb, g_tkb_def, sizeof g_tkb) && g_mcam && fabsf(g_msens - 1.0f) < 0.01f && g_cur[kick] == g_tkb_def[0] && !strcmp(g_mouse_spin, "on") && g_cur[spin] == 1);
     }
     /* the first page again */
     AcquireSRWLockExclusive(&g_lock); page_go(0); g_ver++; ReleaseSRWLockExclusive(&g_lock);
@@ -343,6 +347,8 @@ int main(int argc, char **argv) {
     pcmenu_key_set("swap_confirm", "on"); assert(!strcmp(g_menu_swap, "on") && !strcmp(pcmenu_key_get("swap_confirm", NULL), "on"));      /* a key of controllers.ini */
     pcmenu_key_set("swap_confirm", "off"); assert(!strcmp(g_menu_swap, "off"));
     pcmenu_key_set("layout", "labels"); assert(!strcmp(g_layout, "labels") && !strcmp(pcmenu_key_get("layout", NULL), "labels"));
+    pcmenu_key_set("mouse_spin", "off"); assert(!strcmp(g_mouse_spin, "off") && !strcmp(pcmenu_key_get("mouse_spin", NULL), "off"));
+    pcmenu_key_set("mouse_spin", "on"); assert(!strcmp(g_mouse_spin, "on"));
     /* a new version over a player's file: its comments and keys, the player's values and keys, the old file kept */
     char old[320], bak[330];
     snprintf(old, sizeof old, "%s/graphics_old.ini", dir); snprintf(bak, sizeof bak, "%s.bak", old);

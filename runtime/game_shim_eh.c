@@ -292,6 +292,31 @@ static void debug_tick(Ctx *c) {
     for (int i = 0; i < count; i++) debug_command(c, lines[i]);
     fflush(stdout);
 }
+/* [witchtime] Mouse 360-degree spin activation (#194, docs/RE_NOTES.md section 9). nnhid.c sets game_mouse_spin while
+ * a circular mouse sweep is active; here, before f_7100559c2c -> f_710055a7ec runs for the frame, we keep the player's
+ * eight octant timers (player + 0x1780 + 376 / + 408) above zero so f_710055a7ec sets +444 (Bullet Climax, weapon
+ * 360+P/K) and +448 (Demon Slave 360) without touching the left stick or WASD movement. Clamping to 5 survives even
+ * 15 fps (fps_ci max step 4) and leaves any longer WASD timer untouched. */
+__declspec(dllexport) volatile int game_mouse_spin;
+static void mouse_spin_tick(Ctx *c) {
+    if (!game_mouse_spin || !f_710074d490) return;
+    uint64_t fp = 0; uint8_t b = 0; uint16_t h = 0;
+    memcpy(&fp, (void *)(uintptr_t)0x710249c388ull, 8);
+    if (!fp) return;
+    memcpy(&b, (void *)(uintptr_t)(fp + 0x12), 1); memcpy(&h, (void *)(uintptr_t)(fp + 0x16), 2);
+    if ((b & 0x20) || (h & 0x2008)) return;                  /* menu / gameplay pad suppressed */
+    Ctx t = *c;
+    t.x[0] = 0; t.x[1] = 0;
+    f_710074d490(&t);
+    uint64_t pl = t.x[0];
+    if (!pl) return;
+    int32_t *t1 = (int32_t *)(uintptr_t)(pl + 0x1780ull + 376ull);
+    int32_t *t2 = (int32_t *)(uintptr_t)(pl + 0x1780ull + 408ull);
+    for (int i = 0; i < 8; i++) {
+        if (t1[i] < 5) t1[i] = 5;
+        if (t2[i] < 5) t2[i] = 5;
+    }
+}
 /* [witchtime] Built-in mod: infinite enemy HP in the training room (issue #214, runtime/training_mod.h).
  * Set by nnfs.c from config/mods.ini ([mods] training-infinite-hp = on) or WT_TRAINING_INF_HP=1. */
 #include "training_mod.h"
@@ -343,6 +368,7 @@ void h_rebind_pads(Ctx *c) {
     presence_tick(c);
     debug_tick(c);
     achieve_tick(c);
+    mouse_spin_tick(c);
     training_inf_hp_tick(c);
     if (!game_rebind_live || !(game_rebind_on[0] | game_rebind_on[1])) return;
     const uint8_t *r = rebind_cur(c);
