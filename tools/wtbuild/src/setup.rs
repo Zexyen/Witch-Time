@@ -108,7 +108,7 @@ const WINDOWS_LIBS: [(&str, &str, &str); 4] = [
     ("FFmpeg", "libavformat/avformat.h", "-lavformat -lavcodec -lswscale -lswresample -lavutil"),
 ];
 
-const USAGE: &str = "usage: wtbuild setup [--dump <folder|.nsp|.xci>] [--update <.nsp|.xci>] [--keys <prod.keys>] [--jobs N] [--only <step> | --from <step>] [--status] [--accept-modified] [--move-dump]
+const USAGE: &str = "usage: wtbuild setup [--dump <folder|.nsp|.xci>] [--update <.nsp|.xci>] [--keys <prod.keys>] [--title-keys <title.keys>] [--jobs N] [--only <step> | --from <step>] [--status] [--accept-modified] [--move-dump]
                      [--mods <folder>] [--llvm <folder>] [--repo <folder>]
 steps: deps verify convert mods tables lift compile link book text check (tools/wtbuild/README.md, \"Steps\", describes them)";
 
@@ -123,6 +123,7 @@ struct Args {
     dump: Option<String>,
     update: Option<String>,
     keys: Option<String>,
+    title_keys: Option<String>,
     jobs: Option<usize>,
     only: Option<String>,
     from: Option<String>,
@@ -139,6 +140,7 @@ fn parse(args: &[String]) -> Result<Args, String> {
         dump: None,
         update: None,
         keys: None,
+        title_keys: None,
         jobs: None,
         only: None,
         from: None,
@@ -165,6 +167,7 @@ fn parse(args: &[String]) -> Result<Args, String> {
             "--dump" => a.dump = Some(val()?),
             "--update" => a.update = Some(val()?),
             "--keys" => a.keys = Some(val()?),
+            "--title-keys" => a.title_keys = Some(val()?),
             "--jobs" => a.jobs = Some(val()?.parse().map_err(|_| "argument --jobs: invalid int value".to_string())?),
             "--only" | "--from" => {
                 let v = val()?;
@@ -237,6 +240,7 @@ struct Ctx {
     dump: Option<String>,
     update: Option<String>,
     keys: Option<String>,
+    title_keys: Option<String>,
     jobs: usize,
     clang: String,
 }
@@ -600,7 +604,7 @@ fn romfs_manifest(root: &Path) -> ((usize, u64, String), HashMap<String, u64>) {
 }
 
 fn step_verify_packages(cx: &mut Ctx, dump: &str, pkg_files: &[PathBuf]) -> Result<(), Fail> {
-    let ts = TitleSet::open(pkg_files, cx.keys.as_deref().map(Path::new), Some(cx.root())).map_err(Fail)?;
+    let ts = TitleSet::open(pkg_files, cx.keys.as_deref().map(Path::new), cx.title_keys.as_deref().map(Path::new), Some(cx.root())).map_err(Fail)?;
     say(format!("  keys: {}", ts.keys_path.display()));
     let exefs = ts.open_prog0_exefs().map_err(Fail)?;
     let mut warnings = Vec::new();
@@ -746,6 +750,11 @@ fn step_verify_packages(cx: &mut Ctx, dump: &str, pkg_files: &[PathBuf]) -> Resu
         cx.state.remove("update");
     }
     cx.state.insert("keys".into(), json!(ts.keys_path.to_string_lossy()));
+    if let Some(tk) = &cx.title_keys {
+        cx.state.insert("title_keys".into(), json!(tk));
+    } else {
+        cx.state.remove("title_keys");
+    }
     say(format!(
         "  exefs{} and romfs match the supported version: {} ({} RomFS files)",
         if has_prog1_ok { ", program 1," } else { "" },
@@ -1009,7 +1018,7 @@ fn convert_nso(src: &Path, dst: &Path) -> Result<Vec<u8>, String> {
 }
 
 fn step_convert_packages(cx: &mut Ctx, pkg_files: &[PathBuf]) -> Result<(), Fail> {
-    let ts = TitleSet::open(pkg_files, cx.keys.as_deref().map(Path::new), Some(cx.root())).map_err(Fail)?;
+    let ts = TitleSet::open(pkg_files, cx.keys.as_deref().map(Path::new), cx.title_keys.as_deref().map(Path::new), Some(cx.root())).map_err(Fail)?;
     let out = cx.targets.join("exefs");
     let n_exe = ts.extract_prog0_exefs(&out).map_err(Fail)?;
     say(format!("  extracted {} ExeFS files -> targets/exefs", n_exe));
@@ -1442,7 +1451,7 @@ fn step_book(cx: &mut Ctx) -> Result<(), Fail> {
         if targets1.join("exefs").join("main").is_file() && targets1.join("romfs").join("root_000.pkz").is_file() {
             targets1.clone()
         } else if let Ok(Some(DumpSource::Packages(pkg_files))) = cx.dump_source() {
-            let ts = TitleSet::open(&pkg_files, cx.keys.as_deref().map(Path::new), Some(cx.root())).map_err(Fail)?;
+            let ts = TitleSet::open(&pkg_files, cx.keys.as_deref().map(Path::new), cx.title_keys.as_deref().map(Path::new), Some(cx.root())).map_err(Fail)?;
             if ts.has_prog1() {
                 let p1_romfs = targets1.join("romfs");
                 if fs::symlink_metadata(&p1_romfs).map(|m| m.file_type().is_symlink()).unwrap_or(false) {
@@ -1657,6 +1666,15 @@ pub fn main(args: &[String]) -> i32 {
             .filter(|s| !s.is_empty())
             .map(String::from),
     };
+    let title_keys = match a.title_keys.as_deref() {
+        Some("") => None,
+        Some(k) => Some(abspath(k)),
+        None => state
+            .get("title_keys")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+            .map(String::from),
+    };
     let jobs = a.jobs.filter(|j| *j > 0).unwrap_or_else(crate::util::default_jobs);
     let mut cx = Ctx {
         repo: repo.clone(),
@@ -1668,6 +1686,7 @@ pub fn main(args: &[String]) -> i32 {
         dump,
         update,
         keys,
+        title_keys,
         jobs,
         clang: String::new(),
         a,
@@ -1913,6 +1932,19 @@ mod tests {
         assert_eq!(a.update.as_deref(), Some("upd.nsp"));
         assert_eq!(a.keys.as_deref(), Some("prod.keys"));
         assert_eq!(a.only.as_deref(), Some("verify"));
+    }
+
+    #[test]
+    fn parse_title_keys_flag() {
+        let args: Vec<String> = vec!["--keys=prod.keys", "--title-keys=my title.keys"].into_iter().map(String::from).collect();
+        let a = parse(&args).unwrap();
+        assert_eq!(a.title_keys.as_deref(), Some("my title.keys"));
+        let args: Vec<String> = vec!["--title-keys", "title.keys"].into_iter().map(String::from).collect();
+        assert_eq!(parse(&args).unwrap().title_keys.as_deref(), Some("title.keys"));
+        // an empty value, which main() takes as not given (as --keys=)
+        let args: Vec<String> = vec!["--title-keys="].into_iter().map(String::from).collect();
+        assert_eq!(parse(&args).unwrap().title_keys.as_deref(), Some(""));
+        assert!(parse(&[]).unwrap().title_keys.is_none());
     }
 
     #[test]
