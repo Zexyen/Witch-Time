@@ -110,7 +110,7 @@ pub fn phone(dir: &Path, dump: Option<PathBuf>, log: &mut dyn FnMut(String)) -> 
                 }
             }
             DumpSource::Packages(files) => {
-                let ts = TitleSet::open(&files, None, Some(dir))?;
+                let ts = TitleSet::open(&files, None, None, Some(dir))?;
                 log("step reading the game's code".into());
                 ts.extract_prog0_exefs(&exefs)?;
                 let mut last = 0;

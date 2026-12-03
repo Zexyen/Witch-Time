@@ -24,11 +24,14 @@ and the link step splits the runtime from the player's tables (below).
 ```
 cargo build --release --manifest-path tools/wtbuild/Cargo.toml
 tools/wtbuild/target/release/wtbuild setup --dump <folder|.nsp|.xci> [--update <.nsp|.xci>] [--keys <prod.keys>]
-                                           [--jobs N] [--only <step> | --from <step>] [--status] [--accept-modified]
-                                           [--move-dump] [--mods <folder>] [--llvm <folder>]
+                                           [--title-keys <title.keys>] [--jobs N] [--only <step> | --from <step>] [--status]
+                                           [--accept-modified] [--move-dump] [--mods <folder>] [--llvm <folder>]
 ```
 
 `--jobs N` defaults to half the logical CPUs (at most 24), for `compile` and `textures` too.
+
+`--title-keys <title.keys>` is your console's `title.keys`, for packages with a console-personalized ticket. Without it, a
+`title.keys` beside `prod.keys` or beside the packages is read when there is one.
 
 The launcher runs `build/wtbuild` (a release) or `tools/wtbuild/target/release/wtbuild` (a checkout); in a checkout
 where it was never built, the launcher says to run the `cargo build` line above.
@@ -59,7 +62,7 @@ by git; never upload them). A finished step is skipped; `--from <step>` repeats 
 
 Mostly for developers; `--repo <folder>` names the checkout (default: the current folder).
 
-- `extract <base.nsp|.xci|folder> [<update.nsp>] [--keys <prod.keys>] --out <folder>`: standalone extraction of Program 0 (`exefs/`, `romfs/`) and Program 1 (`program1/exefs/`, `program1/romfs/`) from your own Switch packages.
+- `extract <base.nsp|.xci|folder> [<update.nsp>] [--keys <prod.keys>] [--title-keys <title.keys>] --out <folder>`: standalone extraction of Program 0 (`exefs/`, `romfs/`) and Program 1 (`program1/exefs/`, `program1/romfs/`) from your own Switch packages.
 - `find-keys [--dump <path>] [--update <path>]`: prints the path to an auto-discovered `prod.keys` file if one exists.
 - `nso2elf <in> <out>`, `lift <main.elf> <outdir> [--no-patches]`, `tables <repo>`, `compile [--jobs N]`, `link`: one step on its own.
 - `lift-words`: lines `<word> <pc> <entry> <end>` (hex) on stdin, one lifted statement a line out.

@@ -155,7 +155,9 @@ fn nso_build_id_bytes(data: &[u8]) -> Option<String> {
 impl TitleSet {
     /// Open one or more `.nsp` / `.xci` files, decrypt NCA headers using `prod.keys`, and resolve
     /// Bayonetta 3 Program 0 (base + update) and Program 1 (The Old Picture Book prologue).
-    pub fn open(files: &[PathBuf], explicit_keys: Option<&Path>, repo: Option<&Path>) -> Result<Self, String> {
+    /// `title_keys` (`--title-keys`): the player's `title.keys`; without it, a `title.keys` beside `prod.keys` or the
+    /// package files is read when there is one.
+    pub fn open(files: &[PathBuf], explicit_keys: Option<&Path>, title_keys: Option<&Path>, repo: Option<&Path>) -> Result<Self, String> {
         if files.is_empty() {
             return Err("no NSP or XCI files provided".into());
         }
@@ -183,9 +185,14 @@ impl TitleSet {
             })?,
         };
 
-        let mut keys = KeySet::load_prod_keys(&keys_path)?;
-        // Also check for title.keys beside the package files
-        for d in &hint_dirs {
+        if let Some(tk) = title_keys {
+            if !tk.is_file() {
+                return Err(format!("--title-keys {}: file not found", tk.display()));
+            }
+        }
+        let mut keys = KeySet::load_prod_keys(&keys_path, title_keys)?;
+        // Also check for title.keys beside the package files, when none was given
+        for d in hint_dirs.iter().filter(|_| title_keys.is_none()) {
             let tk = d.join("title.keys");
             if tk.is_file() {
                 if let Ok(t) = fs::read_to_string(&tk) {
@@ -420,10 +427,11 @@ impl TitleSet {
     }
 }
 
-/// CLI subcommand: `wtbuild extract <file_or_dir>... [--update <file>] [--keys <prod.keys>] --out <dir>`
+/// CLI subcommand: `wtbuild extract <file_or_dir>... [--update <file>] [--keys <prod.keys>] [--title-keys <title.keys>] --out <dir>`
 pub fn main_extract(args: &[String], repo: &Path) -> Result<(), String> {
     let mut inputs: Vec<PathBuf> = Vec::new();
     let mut keys: Option<PathBuf> = None;
+    let mut title_keys: Option<PathBuf> = None;
     let mut out: Option<PathBuf> = None;
 
     let mut it = args.iter();
@@ -440,6 +448,7 @@ pub fn main_extract(args: &[String], repo: &Path) -> Result<(), String> {
         };
         match k {
             "--keys" => keys = Some(PathBuf::from(val()?)),
+            "--title-keys" => title_keys = Some(PathBuf::from(val()?)).filter(|p| !p.as_os_str().is_empty()),
             "--out" => out = Some(PathBuf::from(val()?)),
             "--update" | "--dump" => inputs.push(PathBuf::from(val()?)),
             "--repo" => {
@@ -451,7 +460,7 @@ pub fn main_extract(args: &[String], repo: &Path) -> Result<(), String> {
     }
 
     if inputs.is_empty() {
-        return Err("usage: wtbuild extract <base.nsp|.xci|folder> [<update.nsp>] [--keys <prod.keys>] --out <folder>".into());
+        return Err("usage: wtbuild extract <base.nsp|.xci|folder> [<update.nsp>] [--keys <prod.keys>] [--title-keys <title.keys>] --out <folder>".into());
     }
     let out_dir = out.ok_or("extract: --out <folder> is required")?;
 
@@ -472,7 +481,7 @@ pub fn main_extract(args: &[String], repo: &Path) -> Result<(), String> {
         }
     }
 
-    let ts = TitleSet::open(&pkg_files, keys.as_deref(), Some(repo))?;
+    let ts = TitleSet::open(&pkg_files, keys.as_deref(), title_keys.as_deref(), Some(repo))?;
     println!("keys: {}", ts.keys_path.display());
     println!("extracting Bayonetta 3 (Program 0) -> {}", out_dir.display());
     let n_exe = ts.extract_prog0_exefs(&out_dir.join("exefs"))?;
@@ -907,7 +916,7 @@ mod tests {
         )
         .unwrap();
 
-        let ts = TitleSet::open(&[base_xci_path.clone(), upd_nsp_path.clone()], Some(&keys_path), None).unwrap();
+        let ts = TitleSet::open(&[base_xci_path.clone(), upd_nsp_path.clone()], Some(&keys_path), None, None).unwrap();
         assert!(ts.has_prog1());
 
         let out_a = dir.join("out_a");
@@ -940,16 +949,16 @@ mod tests {
             build_xci(&[("base.nca", &base_nca), ("upd0.nca", &upd_nca), ("prog1.nca", &p1_nca), ("upd.tik", &upd_tik)], false),
         )
         .unwrap();
-        let ts_super = TitleSet::open(&[super_xci], Some(&keys_path), None).unwrap();
+        let ts_super = TitleSet::open(&[super_xci], Some(&keys_path), None, None).unwrap();
         assert!(ts_super.has_prog1());
         let romfs = ts_super.open_prog0_romfs().unwrap();
         let ((cnt, _, _), _) = romfs.manifest();
         assert_eq!(cnt, 2);
 
         // ---- 6. Test Scenario C: Error paths (base-only, update-only)
-        let base_only = TitleSet::open(&[base_xci_path], Some(&keys_path), None);
+        let base_only = TitleSet::open(&[base_xci_path], Some(&keys_path), None, None);
         assert!(base_only.err().unwrap().contains("Update 1.2.0"));
-        let upd_only = TitleSet::open(&[upd_nsp_path], Some(&keys_path), None);
+        let upd_only = TitleSet::open(&[upd_nsp_path], Some(&keys_path), None, None);
         assert!(upd_only.err().unwrap().contains("base game"));
 
         fs::remove_dir_all(&dir).unwrap();

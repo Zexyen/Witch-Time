@@ -156,7 +156,7 @@ impl Nca {
                         Ok(from_file)
                     } else {
                         Err(format!(
-                            "{}: uses a console-personalized ticket (rights ID {}). Provide `title.keys` beside `prod.keys`, or dump with a standard/common ticket.",
+                            "{}: uses a console-personalized ticket (rights ID {}). Provide your `title.keys` (--title-keys, or beside `prod.keys`), or dump with a standard/common ticket.",
                             name,
                             crate::util::hex(&rights_id)
                         ))
