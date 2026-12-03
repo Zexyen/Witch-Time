@@ -8,7 +8,7 @@
       "id": "game",
       "label": "Your Bayonetta 3 dump: the base game's .nsp or .xci (Update 1.2.0 merged in, or picked below), or an extracted folder with exefs and romfs from Update 1.2.0.",
       "formats": [
-        { "type": "file", "extensions": ["nsp", "xci"], "requires": ["keys"] },
+        { "type": "file", "extensions": ["nsp", "xci"], "requires": ["keys", "title-keys"] },
         { "type": "folder" }
       ]
     },
@@ -17,14 +17,15 @@
       "label": "Update 1.2.0 (.nsp), unless your base game file already has it.",
       "role": "update",
       "optional": true,
-      "formats": [{ "type": "file", "extensions": ["nsp", "xci"], "requires": ["keys"] }]
+      "formats": [{ "type": "file", "extensions": ["nsp", "xci"], "requires": ["keys", "title-keys"] }]
     },
     { "id": "keys", "label": "Your Nintendo Switch prod.keys", "role": "key", "shared": "switch.prod-keys" },
+    { "id": "title-keys", "label": "Your Nintendo Switch title.keys", "role": "key", "formats": [{ "type": "file", "extensions": ["keys"] }] },
     { "id": "dlss", "label": "NVIDIA DLSS", "role": "runtime", "shared": "nvidia.dlss", "optional": true, "destination": "nvngx_dlss.dll" }
   ],
   "prepare": {
     "program": ["build/witch-time.exe", "WitchTime-x86_64.AppImage", "build/witch-time"],
-    "args": ["--prepare", "--dump={input:game}", "--update={input:update}", "--keys={input:keys}"],
+    "args": ["--prepare", "--dump={input:game}", "--update={input:update}", "--keys={input:keys}", "--title-keys={input:title-keys}"],
     "label": "Translating and compiling the game from your dump",
     "done": ["{install}/targets/exefs/main.elf", "{install}/build/built_version"],
     "options": [
