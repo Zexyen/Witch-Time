@@ -149,11 +149,14 @@ impl KeySet {
         Ok(ks)
     }
 
-    pub fn load_prod_keys(path: &Path) -> Result<Self, String> {
+    /// `prod.keys`, and the title keys from `title_keys` (`--title-keys`) when given, else from a `title.keys` beside it
+    pub fn load_prod_keys(path: &Path, title_keys: Option<&Path>) -> Result<Self, String> {
         let text = fs::read_to_string(path).map_err(|e| format!("{}: {}", path.display(), e))?;
         let mut ks = Self::from_prod_keys_str(&text).map_err(|e| format!("{}: {}", path.display(), e))?;
-        // Also load title.keys beside prod.keys if present
-        if let Some(dir) = path.parent() {
+        if let Some(tk) = title_keys {
+            let t = fs::read_to_string(tk).map_err(|e| format!("--title-keys {}: {}", tk.display(), e))?;
+            ks.load_title_keys_str(&t);
+        } else if let Some(dir) = path.parent() {
             let tk = dir.join("title.keys");
             if tk.is_file() {
                 if let Ok(t) = fs::read_to_string(&tk) {
