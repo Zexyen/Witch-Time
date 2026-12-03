@@ -19,7 +19,7 @@
       "optional": true,
       "formats": [{ "type": "file", "extensions": ["nsp", "xci"], "requires": ["keys"] }]
     },
-    { "id": "keys", "label": "Your Nintendo Switch prod.keys", "role": "key", "shared": "switch.prod-keys" },
+    { "id": "keys", "label": "Your Nintendo Switch prod.keys", "role": "key", "formats": [{ "type": "file", "extensions": ["keys"] }] },
     { "id": "dlss", "label": "NVIDIA DLSS", "role": "runtime", "shared": "nvidia.dlss", "optional": true, "destination": "nvngx_dlss.dll" }
   ],
   "prepare": {
