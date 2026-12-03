@@ -1935,6 +1935,19 @@ mod tests {
     }
 
     #[test]
+    fn parse_title_keys_flag() {
+        let args: Vec<String> = vec!["--keys=prod.keys", "--title-keys=my title.keys"].into_iter().map(String::from).collect();
+        let a = parse(&args).unwrap();
+        assert_eq!(a.title_keys.as_deref(), Some("my title.keys"));
+        let args: Vec<String> = vec!["--title-keys", "title.keys"].into_iter().map(String::from).collect();
+        assert_eq!(parse(&args).unwrap().title_keys.as_deref(), Some("title.keys"));
+        // an empty value, which main() takes as not given (as --keys=)
+        let args: Vec<String> = vec!["--title-keys="].into_iter().map(String::from).collect();
+        assert_eq!(parse(&args).unwrap().title_keys.as_deref(), Some(""));
+        assert!(parse(&[]).unwrap().title_keys.is_none());
+    }
+
+    #[test]
     fn place_folder_removes_stale_files_when_copying_but_keeps_on_move() {
         let t = std::env::temp_dir().join(format!("wtbuild_place_stale_{}", std::process::id()));
         let _ = fs::remove_dir_all(&t);

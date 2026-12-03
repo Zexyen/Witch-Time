@@ -365,4 +365,37 @@ mod tests {
         tik[0x281] = 1; // personalized
         assert!(parse_ticket(&tik).unwrap().is_personalized);
     }
+
+    #[test]
+    fn title_keys_option_wins_over_the_file_beside_prod_keys() {
+        let t = std::env::temp_dir().join(format!("wtbuild_title_keys_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&t);
+        fs::create_dir_all(t.join("picked")).unwrap();
+        let prod = t.join("prod.keys");
+        fs::write(&prod, format!("header_key = {}\n", hex(&[0x11; 32]))).unwrap();
+        let (rid_a, rid_b) = ([0xA1u8; 16], [0xB2u8; 16]);
+        fs::write(t.join("title.keys"), format!("{} = {}\n", hex(&rid_a), hex(&[0x01; 16]))).unwrap();
+        let picked = t.join("picked").join("my title.keys");
+        fs::write(
+            &picked,
+            format!("{} = {}\n{} = {}\n", hex(&rid_a), hex(&[0x02; 16]), hex(&rid_b), hex(&[0x03; 16])),
+        )
+        .unwrap();
+
+        // without --title-keys: the title.keys beside prod.keys
+        let beside = KeySet::load_prod_keys(&prod, None).unwrap();
+        assert_eq!(beside.encrypted_title_keys.get(&rid_a), Some(&[0x01; 16]));
+        assert_eq!(beside.encrypted_title_keys.len(), 1);
+
+        // with it: only the file given, the one beside prod.keys is not read
+        let given = KeySet::load_prod_keys(&prod, Some(&picked)).unwrap();
+        assert_eq!(given.encrypted_title_keys.get(&rid_a), Some(&[0x02; 16]));
+        assert_eq!(given.encrypted_title_keys.get(&rid_b), Some(&[0x03; 16]));
+        assert_eq!(given.encrypted_title_keys.len(), 2);
+
+        // a --title-keys file that is not there is an error that names the option
+        let err = KeySet::load_prod_keys(&prod, Some(&t.join("missing.keys"))).err().unwrap();
+        assert!(err.starts_with("--title-keys "), "{}", err);
+        fs::remove_dir_all(&t).unwrap();
+    }
 }
