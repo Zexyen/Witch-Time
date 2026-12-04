@@ -293,25 +293,31 @@ static void trim(char *s) {
     while (*b == ' ' || *b == '\t') b++;
     if (b != s) memmove(s, b, strlen(b) + 1);
 }
-static void opt_path(char *out) {
+/* [witchtime] <the config folder>\<name> (MAX_PATH): WT_GRAPHICS_CONFIG's or WT_CONFIG's folder, else WT_DATA\config, else
+ * <exe>\..\config. graphics.ini and the files that live beside it (nvn_vk_rt.c: rt_lights.txt, ..\rt_snap) */
+void gfx_config_file(char *out, const char *name) {
     const char *e = getenv("WT_GRAPHICS_CONFIG"), *c = getenv("WT_CONFIG");
     char tmp[MAX_PATH], exe[MAX_PATH];
-    if (e && e[0]) { snprintf(out, MAX_PATH, "%s", e); return; }
-    if (c && c[0]) {
-        snprintf(tmp, sizeof tmp, "%s", c);
+    if ((e && e[0]) || (c && c[0])) {
+        snprintf(tmp, sizeof tmp, "%s", e && e[0] ? e : c);
         char *s = strrchr(tmp, '\\'), *s2 = strrchr(tmp, '/');
         if (s2 > s) s = s2;
-        if (s) { *s = 0; snprintf(out, MAX_PATH, "%s\\graphics.ini", tmp); } else snprintf(out, MAX_PATH, "graphics.ini");
+        if (s) { *s = 0; snprintf(out, MAX_PATH, "%s\\%s", tmp, name); } else snprintf(out, MAX_PATH, "%s", name);
         return;
     }
     const char *d = getenv("WT_DATA");      /* [witchtime] the launcher's data folder (--data, RECOMPLAUNCHER_DATA): its config\ */
-    if (d && d[0]) { snprintf(out, MAX_PATH, "%s\\config\\graphics.ini", d); return; }
+    if (d && d[0]) { snprintf(out, MAX_PATH, "%s\\config\\%s", d, name); return; }
     GetModuleFileNameA(NULL, exe, MAX_PATH);
     char *s = strrchr(exe, '\\'), *s2 = strrchr(exe, '/');      /* [witchtime] '/' on Linux: build/witch-time-game/../config was not a folder, the file was never read */
     if (s2 > s) s = s2;
     if (s) *s = 0;
-    snprintf(tmp, sizeof tmp, "%s\\..\\config\\graphics.ini", exe);
+    snprintf(tmp, sizeof tmp, "%s\\..\\config\\%s", exe, name);
     if (!_fullpath(out, tmp, MAX_PATH)) snprintf(out, MAX_PATH, "%s", tmp);
+}
+static void opt_path(char *out) {
+    const char *e = getenv("WT_GRAPHICS_CONFIG");
+    if (e && e[0]) snprintf(out, MAX_PATH, "%s", e);
+    else gfx_config_file(out, "graphics.ini");
 }
 static int upscaler_of(const char *v) {      /* [witchtime] issue 118: GfxOptions.upscaler; an unknown value is off */
     static const char *const k[] = {"off", "fsr3", "fsr3_quality", "fsr3_balanced", "fsr3_performance", "fsr3_ultra_performance",

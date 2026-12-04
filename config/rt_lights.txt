@@ -1,11 +1,15 @@
-# Hand-placed world-space lights for rooms lit only by baked lighting (used when WT_RT_BAKE=0).
-# Loaded from WT_RT_LIGHTS or ./rt_lights.txt by runtime/nvn_vk_rt.c.
-# Press F7 in-game to open the live light editor (numpad moves/tunes lights, F7 again saves this file).
+# Hand-placed world-space lights for ray tracing. B3 has no baked light to remove: they add to the game's and count in path tracing.
+# Loaded from WT_RT_LIGHTS, else this file (config/, next to graphics.ini) by runtime/nvn_vk_rt.c; saving it while the game runs reloads it.
+# Press F7 in-game to open the live light editor (numpad moves/tunes lights, F7 again saves this file), F8 for a snapshot (rt_snap/).
 #
-# Format:
+# Format (runtime/rt_lights.h):
 #   room <name> <anchor_x> <anchor_y> <anchor_z> [more anchors up to 4]
 #   room <name> none
 #     A room is active while any of its anchor lamps (world coordinates from WT_RT_LAMPLOG=1)
 #     is present in the frame's light list, or always when "none". Up to 256 rooms, 16 lights each.
-#   point <x> <y> <z>  <r> <g> <b>  <reach>
-#   spot  <x> <y> <z>  <aim_x> <aim_y> <aim_z>  <half_angle_deg>  <r> <g> <b>  <reach>
+#     Options after the numbers, all of which must hold: area=<sub-phase name>|0x<its hash>|p<phase in hex>,
+#     box=x0,y0,z0,x1,y1,z1 (holds the camera).
+#   point   <x> <y> <z>  <r> <g> <b>  <reach>                                       [soft=] [start=] [name=]
+#   spot    <x> <y> <z>  <aim_x> <aim_y> <aim_z>  <half_angle_deg>  <r> <g> <b>  <reach> [soft=] [start=] [name=]
+#   probe   <x> <y> <z>  <r> <g> <b>  <reach>        unshadowed, N.L wrapped        [wrap=0.5] [start=] [name=]
+#   ambient <x0> <y0> <z0>  <x1> <y1> <z1>  <r> <g> <b>  constant inside the box    [fade=1] [name=]

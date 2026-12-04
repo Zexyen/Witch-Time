@@ -1601,7 +1601,7 @@ int pcmenu_gate(uint32_t id, uint64_t buttons) {
         {   static int p6 = 1; int f6 = nnhid_menu_key(VK_F1 + 5);      /* [witchtime] F6: nvn_vk_rt.c's mode switch */
             if (f6 && !p6) InterlockedIncrement(&pcmenu_rt_key);
             p6 = f6; }
-        {   static const int ek[] = {VK_F1 + 6, 0x68, 0x62, 0x64, 0x66, 0x69, 0x63, 0x6B, 0x6D, 0x6A, 0x6F, 0x60, 0x6E, 0x65, 0x67, 0x61, 0x21, 0x22};      /* [witchtime] F7, numpad 8 2 4 6 9 3 + - * / 0 . 5 7 1, PgUp, PgDn */
+        {   static const int ek[] = {VK_F1 + 6, 0x68, 0x62, 0x64, 0x66, 0x69, 0x63, 0x6B, 0x6D, 0x6A, 0x6F, 0x60, 0x6E, 0x65, 0x67, 0x61, 0x21, 0x22, VK_F1 + 7};      /* [witchtime] F7, numpad 8 2 4 6 9 3 + - * / 0 . 5 7 1, PgUp, PgDn, F8 (a light snapshot) */
             LONG held = 0;
             for (int i = 0; i < (int)(sizeof ek / sizeof ek[0]); i++) if (nnhid_menu_key(ek[i])) held |= 1L << i;
             pcmenu_rt_edit = held; }

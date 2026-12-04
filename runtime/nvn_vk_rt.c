@@ -182,6 +182,9 @@ static int game_rt_material_patch(char **glsl, unsigned tex_base, int *mode) { (
 #ifndef GAME_RT_SIG_C3
 #define GAME_RT_SIG_C3 1                           /* [witchtime] 0: c3 is only the camera, kept out of a static draw's signature */
 #endif
+#ifndef GAME_RT_AREA
+static int game_rt_area(uint32_t a[2]) { a[0] = a[1] = 0; return 0; }      /* [witchtime] the game's phase and area hash (rt_lights.txt area=); none: area= rooms never light */
+#endif
 
 static float rt_env(const char *name, float def) {
     static struct { const char *k; float v; } c[64]; static int n;
@@ -307,9 +310,16 @@ static const char k_rt_head[] =
     "  vec4 lp = lt[i * 10];\n"
     "  if (lp.w < 0.0) { float cd = dot(n, lp.xyz); if (cd <= 0.0) return vec3(0.0); ov = lp.xyz; od = -lp.w; otm = od; osh = 0.0; return lt[i * 10 + 2].rgb * cd; }\n"      /* [witchtime] a directional light (the sun): xyz towards it, -w how far its shadow rays go */
     "  if (lt[i * 10 + 5].x > 0.5) return b3_lamp(i, P, n, ov, od, otm, osh);\n"      /* [witchtime] B3's own lamps (game_rt_lamps) */
+    /* [witchtime] an ambient box (rt_rooms_add, kind 4): [6..8] view -> box-local rows, [4] its size and fade; constant light
+     * inside, fading to 0 at the faces, half from below ([1] world up); unshadowed (osh stays -1) */
+    "  if (lt[i * 10 + 3].y > 3.5) {\n"
+    "    vec4 q = vec4(P, 1.0), lf = lt[i * 10 + 4]; vec3 b = vec3(dot(lt[i * 10 + 6], q), dot(lt[i * 10 + 7], q), dot(lt[i * 10 + 8], q));\n"
+    "    float e = min(min(b.x, min(b.y, b.z)), min(lf.x - b.x, min(lf.y - b.y, lf.z - b.z)));\n"
+    "    if (!(e > 0.0)) return vec3(0.0);\n"
+    "    return lt[i * 10 + 2].rgb * (lf.w > 0.0 ? min(e / lf.w, 1.0) : 1.0) * (0.5 + 0.5 * dot(n, lt[i * 10 + 1].xyz));\n  }\n"
     "  vec3 v = lp.xyz - P;\n  float d2 = dot(v, v);\n  if (d2 >= lp.w * lp.w || d2 <= 0.0) return vec3(0.0);\n"
-    "  float ndv_d = dot(n, v);\n  if (ndv_d <= 0.0) return vec3(0.0);\n"
-    "  float d = sqrt(d2), invd = 1.0 / d;\n  v *= invd;\n  float ndv = ndv_d * invd;\n"
+    "  float d = sqrt(d2), invd = 1.0 / d, wr = lt[i * 10 + 3].y > 2.5 ? lt[i * 10 + 4].w : 0.0;\n  v *= invd;\n"      /* [witchtime] wr: a probe's wrapped N.L (kind 3) */
+    "  float ndv = (dot(n, v) + wr) / (1.0 + wr);\n  if (ndv <= 0.0) return vec3(0.0);\n"
     "  vec4 ld = lt[i * 10 + 1], lc = lt[i * 10 + 2], lm = lt[i * 10 + 3];\n"
     "  float c = 0.0;\n"
     "  if (lm.y > 0.5) { c = dot(v, ld.xyz); if (lm.y < 1.5 && c < lc.w) return vec3(0.0); }\n"
@@ -317,10 +327,10 @@ static const char k_rt_head[] =
     "  float x = max(d - ld.w, 0.0), t = min(x / max(lp.w - ld.w, 1e-4), 1.0), t4 = t * t * t * t;\n"
     "  float a = ndv * (1.0 - t4) * (1.0 - t4) / (x * x + 1.0);\n"
     "  if (lf.y > lf.x) { float f = clamp((d - lf.x) / (lf.y - lf.x), 0.0, 1.0); f *= f; a *= f * f; }\n"
-    "  if (lm.y > 1.5) {\n"
+    "  if (lm.y > 1.5 && lm.y < 2.5) {\n"      /* [witchtime] not a probe (3) */
     "    if (c < 0.0) c *= 1.0 - 2.0 * lf.w;\n"
     "    a *= textureLod(mats[nonuniformEXT(int(lf.z))], vec2(clamp(1.0 - c, 0.002, 0.998), 0.5), 0.0).r;\n"
-    "  } else if (lm.y > 0.5) {\n"
+    "  } else if (lm.y > 0.5 && lm.y < 1.5) {\n"
     "    float da = lm.x - lm.z, db = lc.w - lm.x;\n"
     "    float A = da == 0.0 ? (c < lm.x ? 1e30 : 0.0) : max((lm.x - c) / da, 0.0), B = db == 0.0 ? 1e30 : (lc.w - c) / db;\n"
     "    float k = clamp(0.5 * (A + B), 0.0, 1.0);\n    a *= k * k;\n  }\n"
@@ -1836,63 +1846,61 @@ static void rt_light_note(VStage *fs) {
     H.nl++;
 }
 
-/* Hand-placed world-space lights (WT_RT_LIGHTS or ./rt_lights.txt), active when WT_RT_BAKE=0.
+/* Hand-placed world-space lights (WT_RT_LIGHTS, else config/rt_lights.txt; format and parser in rt_lights.h), active when
+ * WT_RT_BAKE=0, [witchtime] or always on a forward renderer (B3 has no baked light to take away: they add to the game's).
  * F7 opens the live in-game editor over pcmenu_debug_list and saves back on close. */
-#define RT_ROOMS 256
-typedef struct { char name[32]; float anchor[4][3]; int any, na, n; LONG64 seen; float l[16][12]; char *pre; } RtRoom;
+#include "rt_lights.h"
 static RtRoom g_rt_room[RT_ROOMS]; static int g_rt_nroom = -1, g_rt_own;
-enum { RTE_F7, RTE_FWD, RTE_BACK, RTE_LEFT, RTE_RIGHT, RTE_UP, RTE_DOWN, RTE_BRIGHT, RTE_DIM, RTE_FAR, RTE_NEAR, RTE_NEW, RTE_DEL, RTE_NEXT, RTE_SPOT, RTE_COLOUR, RTE_WIDE, RTE_NARROW };
+enum { RTE_F7, RTE_FWD, RTE_BACK, RTE_LEFT, RTE_RIGHT, RTE_UP, RTE_DOWN, RTE_BRIGHT, RTE_DIM, RTE_FAR, RTE_NEAR, RTE_NEW, RTE_DEL, RTE_NEXT, RTE_SPOT, RTE_COLOUR, RTE_WIDE, RTE_NARROW, RTE_SNAP };
 extern volatile LONG pcmenu_rt_edit;
 void pcmenu_debug_list(const char *title, const char *const *rows, int n, int sel, const char *foot);
 static struct { int on, room, sel, col, dirty; LONG prev; ULONGLONG t, blink; char note[72]; } E = {0, -1};
 static char g_rt_path[512], *g_rt_tail;
-static void rt_str_add(char **s, const char *t) { size_t a = *s ? strlen(*s) : 0, b = strlen(t); char *n = realloc(*s, a + b + 1); if (n) { memcpy(n + a, t, b + 1); *s = n; } }
+static struct { WIN32_FILE_ATTRIBUTE_DATA seen, last; int primed; } g_rt_watch;      /* [witchtime] rt_lights_watch */
+static void rt_snap_ask(const char *dir);
 static void rt_rooms_load(void) {
     const char *path = getenv("WT_RT_LIGHTS");
-    snprintf(g_rt_path, sizeof g_rt_path, "%s", path && path[0] ? path : "rt_lights.txt");
+    if (path && path[0]) snprintf(g_rt_path, sizeof g_rt_path, "%s", path);
+    else gfx_config_file(g_rt_path, "rt_lights.txt");      /* [witchtime] next to graphics.ini: the working folder is the run folder, never config\ */
     FILE *f = fopen(g_rt_path, "r");
-    char line[256], *keep = NULL; int nl = 0, full = 0;
     g_rt_nroom = 0;
     if (!f) { if (path && path[0]) printf("nvn_vk_rt: WT_RT_LIGHTS: %s cannot be read\n", path); return; }
-    while (fgets(line, sizeof line, f)) {
-        RtRoom *r = g_rt_nroom ? &g_rt_room[g_rt_nroom - 1] : NULL;
-        float v[11]; char nm[32];
-        if (!full && (sscanf(line, " room %31s %f %f %f", nm, &v[0], &v[1], &v[2]) == 4 || (sscanf(line, " room %31s none", nm) == 1 && strstr(line, "none")))) {
-            if (g_rt_nroom == RT_ROOMS) { full = 1; rt_str_add(&keep, line); continue; }
-            r = &g_rt_room[g_rt_nroom++]; memset(r, 0, sizeof *r); snprintf(r->name, sizeof r->name, "%s", nm);
-            r->any = strstr(line, "none") != NULL; r->seen = -1000;
-            for (int at = 0, used; !r->any && r->na < 4 && sscanf(line + at, r->na ? " %f %f %f%n" : " room %*s %f %f %f%n", &v[0], &v[1], &v[2], &used) == 3; at += used) memcpy(r->anchor[r->na++], v, 12);
-            r->pre = keep; keep = NULL;
-        } else if (!full && r && r->n < 16 && sscanf(line, " point %f %f %f %f %f %f %f", &v[0], &v[1], &v[2], &v[3], &v[4], &v[5], &v[6]) == 7) {
-            float *l = r->l[r->n++]; memset(l, 0, 48); memcpy(l, v, 28); nl++;
-        } else if (!full && r && r->n < 16 && sscanf(line, " spot %f %f %f %f %f %f %f %f %f %f %f", &v[0], &v[1], &v[2], &v[3], &v[4], &v[5], &v[6], &v[7], &v[8], &v[9], &v[10]) == 11) {
-            float *l = r->l[r->n++]; memcpy(l, v, 12); memcpy(l + 3, v + 7, 16); l[7] = 1.0f; memcpy(l + 8, v + 3, 12); l[11] = cosf(v[6] * 3.14159265f / 180.0f); nl++;
-        } else rt_str_add(&keep, line);
-    }
+    int nl = rt_rooms_parse(f, g_rt_room, &g_rt_nroom, &g_rt_tail);
     fclose(f);
-    g_rt_tail = keep;
-    printf("nvn_vk_rt: %d lights placed by hand in %d rooms (%s); they count %s\n", nl, g_rt_nroom, g_rt_path, rt_bake() == 0.0f ? "now (WT_RT_BAKE=0)" : "only with WT_RT_BAKE=0");
+    printf("nvn_vk_rt: %d lights placed by hand in %d rooms (%s); they count %s\n", nl, g_rt_nroom, g_rt_path, GAME_RT_FORWARD ? "in path tracing" : rt_bake() == 0.0f ? "now (WT_RT_BAKE=0)" : "only with WT_RT_BAKE=0");
+}
+static void rt_rooms_reload(void) {                /* WT_RT_CMD reload, and the file changed on disk (rt_lights_watch) */
+    for (int k = 0; k < g_rt_nroom; k++) free(g_rt_room[k].pre);
+    free(g_rt_tail); g_rt_tail = NULL; g_rt_nroom = -1; E.room = -1;
+    rt_rooms_load();
 }
 static int rt_rooms_save(void) {
     static int bak;
     char b[sizeof g_rt_path + 8];
-    if (!bak) { FILE *o = fopen(g_rt_path, "r"); snprintf(b, sizeof b, "%s.bak", g_rt_path); if (o) { fclose(o); remove(b); if (rename(g_rt_path, b)) return 0; } bak = 1; }
+    if (!bak) { FILE *o = fopen(g_rt_path, "r"); snprintf(b, sizeof b, "%s.bak", g_rt_path); if (o) { fclose(o); if (!MoveFileExA(g_rt_path, b, MOVEFILE_REPLACE_EXISTING)) return 0; } bak = 1; }      /* [witchtime] MoveFileExA: a config\ path on Linux too (plat_path) */
     FILE *f = fopen(g_rt_path, "w");
     if (!f) return 0;
-    for (int k = 0; k < g_rt_nroom; k++) {
-        const RtRoom *r = &g_rt_room[k];
-        fputs(r->pre ? r->pre : "\n", f);
-        fprintf(f, "room %s%s", r->name, r->any ? " none" : "");
-        for (int a = 0; a < r->na; a++) fprintf(f, "  %.2f %.2f %.2f", r->anchor[a][0], r->anchor[a][1], r->anchor[a][2]);
-        fputs("\n", f);
-        for (int i = 0; i < r->n; i++) {
-            const float *l = r->l[i];
-            if (l[7] > 0.5f) fprintf(f, "spot %.2f %.2f %.2f  %.2f %.2f %.2f  %.0f  %.2f %.2f %.2f  %.1f\n", l[0], l[1], l[2], l[8], l[9], l[10], acosf(l[11]) * 180.0f / 3.14159265f, l[3], l[4], l[5], l[6]);
-            else fprintf(f, "point %.2f %.2f %.2f  %.2f %.2f %.2f  %.1f\n", l[0], l[1], l[2], l[3], l[4], l[5], l[6]);
-        }
-    }
-    if (g_rt_tail) fputs(g_rt_tail, f);
-    return fclose(f) == 0;
+    rt_rooms_write(f, g_rt_room, g_rt_nroom, g_rt_tail);
+    if (fclose(f)) return 0;
+    if (GetFileAttributesExA(g_rt_path, GetFileExInfoStandard, &g_rt_watch.seen)) g_rt_watch.last = g_rt_watch.seen;      /* [witchtime] our own save is no change to reload */
+    return 1;
+}
+/* [witchtime] The light page (or any editor) saved the file: reload it once its write time and size held for one poll (every
+ * 30 frames), never over the F7 editor's unsaved changes. A missing file counts as an empty one. */
+static void rt_lights_watch(void) {
+    WIN32_FILE_ATTRIBUTE_DATA a;
+    if (F.frame % 30 || g_rt_nroom < 0) return;
+    if (!GetFileAttributesExA(g_rt_path, GetFileExInfoStandard, &a)) memset(&a, 0, sizeof a);
+    if (!g_rt_watch.primed) { g_rt_watch.seen = g_rt_watch.last = a; g_rt_watch.primed = 1; return; }
+#define RT_SAME(x, y) (!memcmp(&(x).ftLastWriteTime, &(y).ftLastWriteTime, sizeof (x).ftLastWriteTime) && (x).nFileSizeLow == (y).nFileSizeLow && (x).nFileSizeHigh == (y).nFileSizeHigh)
+    int settled = RT_SAME(a, g_rt_watch.last), seen = RT_SAME(a, g_rt_watch.seen);
+#undef RT_SAME
+    g_rt_watch.last = a;
+    if (!settled || seen) return;
+    g_rt_watch.seen = a;
+    if (E.dirty) { printf("nvn_vk_rt: %s changed on disk; the light editor (F7) has unsaved changes, kept them\n", g_rt_path); return; }
+    rt_rooms_reload();
+    printf("nvn_vk_rt: %s changed on disk: reloaded\n", g_rt_path);
 }
 static void rt_lamp_log(void) {
     const float *m = H.cam.m;
@@ -1909,21 +1917,35 @@ static void rt_rooms_add(const float *m) {
     int own = H.nl;
     g_rt_own = own;
     if (getenv("WT_RT_LAMPLOG") && H.gi_runs % 600 == 0) rt_lamp_log();
-    if (rt_bake() != 0.0f) return;
+    if (!GAME_RT_FORWARD && rt_bake() != 0.0f) return;      /* [witchtime] forward: no baked light to remove, the lights add to the game's */
+    uint32_t area[2]; int have = game_rt_area(area); float cp[3] = {m[51], m[55], m[59]};
     for (int k = 0; k < g_rt_nroom; k++) {
         RtRoom *r = &g_rt_room[k];
+        if (!rt_room_where(r, have, area, cp)) continue;      /* [witchtime] area= and box= first, then the anchors */
         for (int i = 0; i < own * r->na && !r->any && r->seen != F.frame; i++) {
             const float *l = H.lamp[i % own], *an = r->anchor[i / own];
             float dx = m[48] * l[0] + m[49] * l[1] + m[50] * l[2] + m[51] - an[0], dy = m[52] * l[0] + m[53] * l[1] + m[54] * l[2] + m[55] - an[1], dz = m[56] * l[0] + m[57] * l[1] + m[58] * l[2] + m[59] - an[2];
             if (dx * dx + dy * dy + dz * dz < 0.25f) r->seen = F.frame;
         }
         if (!r->any && r->seen < F.frame - 30) continue;
+        r->lit = F.frame;
         for (int i = 0; i < r->n && H.nl < RT_LIGHTS; i++) {
             const float *a = r->l[i]; float *l = H.lamp[H.nl++];
             memset(l, 0, RT_LF * 4);
             for (int j = 0; j < 3; j++) l[j] = m[j * 4] * a[0] + m[j * 4 + 1] * a[1] + m[j * 4 + 2] * a[2] + m[j * 4 + 3];
-            l[3] = a[6]; memcpy(&l[8], &a[3], 12); l[15] = 0.1f; l[7] = 0.0f;
+            l[3] = a[6]; memcpy(&l[8], &a[3], 12); l[15] = 0.1f; l[7] = a[14];      /* [witchtime] [7]: start= */
             if (E.on && k == E.room && i == E.sel && GetTickCount64() < E.blink && GetTickCount64() / 125 % 2) for (int j = 8; j < 11; j++) l[j] *= 0.1f;
+            if (a[12] > 3.5f) {                    /* [witchtime] an ambient box (lamp_eval): its centre, half diagonal, world up and size in view space, the rows of view -> box-local */
+                float c[3], s2 = 0.0f;
+                for (int j = 0; j < 3; j++) { c[j] = 0.5f * (a[j] + a[8 + j]); l[16 + j] = a[8 + j] - a[j]; s2 += l[16 + j] * l[16 + j]; }
+                for (int j = 0; j < 3; j++) {
+                    l[j] = m[j * 4] * c[0] + m[j * 4 + 1] * c[1] + m[j * 4 + 2] * c[2] + m[j * 4 + 3]; l[4 + j] = m[j * 4 + (GAME_RT_Z_UP ? 2 : 1)];
+                    for (int q = 0; q < 3; q++) l[24 + j * 4 + q] = m[48 + j * 4 + q];
+                    l[27 + j * 4] = m[51 + j * 4] - a[j];
+                }
+                l[3] = 0.5f * sqrtf(s2) + 1e-3f; l[13] = 4.0f; l[15] = -1.0f; l[19] = a[15];
+            } else if (a[12] > 2.5f) { l[13] = 3.0f; l[15] = -1.0f; l[19] = a[15]; }      /* [witchtime] a probe: no shadow ray, N.L wrapped by [19] */
+            /* shortcut: soft= ([13]) is read and kept but not yet traced (the shadow jitter is one radius for all lamps, u.k.x); a per-lamp radius when the path tracer's direct light takes it */
             if (a[7] > 0.5f) {
                 float d[3] = {a[0] - a[8], a[1] - a[9], a[2] - a[10]}, n = sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
                 if (n > 1e-6f) for (int j = 0; j < 3; j++) l[4 + j] = (m[j * 4] * d[0] + m[j * 4 + 1] * d[1] + m[j * 4 + 2] * d[2]) / n;
@@ -1946,9 +1968,11 @@ static void rt_edit(void) {
         else if (E.dirty && !rt_rooms_save()) snprintf(E.note, sizeof E.note, "cannot write %.50s", g_rt_path);
         else { if (E.dirty) printf("nvn_vk_rt: light editor: saved %s\n", g_rt_path); E.on = E.dirty = 0; pcmenu_debug_list("", NULL, -1, 0, NULL); }
     }
+    if (hit & 1 << RTE_SNAP) rt_snap_ask(NULL);      /* [witchtime] F8: a snapshot for the light page, editor open or not */
     if (!E.on) return;
     if (g_rt_nroom < 0) rt_rooms_load();
     const float *m = H.cam.m;
+    uint32_t area[2]; int have = game_rt_area(area);
     int up_ax = GAME_RT_Z_UP ? 2 : 1;
     float cp[3] = {m[51], m[55], m[59]}, fw[3] = {-m[50], -m[54], -m[58]};
     float fh[3] = {fw[0], GAME_RT_Z_UP ? fw[1] : 0.0f, GAME_RT_Z_UP ? 0.0f : fw[2]};
@@ -1959,12 +1983,18 @@ static void rt_edit(void) {
     int best = -1;
     for (int k = 0; k < g_rt_nroom; k++) {
         const RtRoom *r = &g_rt_room[k];
-        float d = r->any || !r->na ? 1e30f : (r->anchor[0][0] - cp[0]) * (r->anchor[0][0] - cp[0]) + (r->anchor[0][1] - cp[1]) * (r->anchor[0][1] - cp[1]) + (r->anchor[0][2] - cp[2]) * (r->anchor[0][2] - cp[2]);
-        if ((r->any || r->seen >= F.frame - 30) && d < bd) { bd = d; best = k; }
+        float d = r->area_kind ? -1.0f : r->any || !r->na ? 1e30f : (r->anchor[0][0] - cp[0]) * (r->anchor[0][0] - cp[0]) + (r->anchor[0][1] - cp[1]) * (r->anchor[0][1] - cp[1]) + (r->anchor[0][2] - cp[2]) * (r->anchor[0][2] - cp[2]);
+        if (rt_room_where(r, have, area, cp) && (r->any || r->seen >= F.frame - 30) && d < bd) { bd = d; best = k; }      /* [witchtime] this area's room first, the nearest anchor second */
     }
     if (best != E.room) { E.room = best; E.sel = 0; E.blink = now + 1000; }
     RtRoom *r = best >= 0 ? &g_rt_room[best] : NULL;
-    if ((hit & 1 << RTE_NEW) && !r) {
+    if ((hit & 1 << RTE_NEW) && have && (!r || !r->area_kind)) {      /* [witchtime] B3 has no lamps to tie a room to: a room for this area */
+        if (g_rt_nroom == RT_ROOMS) { snprintf(E.note, sizeof E.note, "256 rooms is the most the file holds"); r = NULL; }
+        else {
+            r = &g_rt_room[g_rt_nroom]; memset(r, 0, sizeof *r); snprintf(r->name, sizeof r->name, "area_%x", (unsigned)area[1]); snprintf(r->tail, sizeof r->tail, " area=0x%x", (unsigned)area[1]);
+            r->any = 1; r->area_kind = 2; r->area = area[1]; r->seen = r->lit = -1000; E.room = g_rt_nroom++; E.sel = 0;
+        }
+    } else if ((hit & 1 << RTE_NEW) && !r) {
         float an[3], ad = 3e38f, w[3];
         for (int i = 0; H.nl_frame == F.frame && i < g_rt_own; i++) {
             const float *l = H.lamp[i];
@@ -1981,13 +2011,14 @@ static void rt_edit(void) {
     if (r && (hit & 1 << RTE_NEW)) {
         if (r->n == 16) snprintf(E.note, sizeof E.note, "16 lights is the most a room holds");
         else {
-            float *l = r->l[r->n]; memset(l, 0, sizeof r->l[0]);
+            float *l = r->l[r->n]; memset(l, 0, sizeof r->l[0]); r->ltail[r->n][0] = 0;
             for (int j = 0; j < 3; j++) { l[j] = cp[j] + 3.0f * fw[j]; l[3 + j] = 2.0f * pal[E.col][j]; }
             l[6] = 10.0f; E.sel = r->n++; E.blink = now + 1000; E.dirty = 1;
         }
     }
     if (r && E.sel < r->n && (hit & 1 << RTE_DEL)) {
         memmove(r->l[E.sel], r->l[E.sel + 1], (size_t)(r->n - E.sel - 1) * sizeof r->l[0]);
+        memmove(r->ltail[E.sel], r->ltail[E.sel + 1], (size_t)(r->n - E.sel - 1) * sizeof r->ltail[0]);
         if (E.sel >= --r->n && E.sel) E.sel--;
         E.blink = now + 1000; E.dirty = 1;
     }
@@ -2001,28 +2032,28 @@ static void rt_edit(void) {
         }
         l[6] = fminf(fmaxf(l[6] * exp2f(0.7f * dt * (HELD(RTE_FAR) - HELD(RTE_NEAR))), 0.5f), 100.0f);
         if (l[7] > 0.5f) l[11] = cosf(fminf(fmaxf(a, 0.09f), 1.55f));
-        if (hit & 1 << RTE_SPOT) {
+        if ((hit & 1 << RTE_SPOT) && l[12] < 2.5f) {      /* [witchtime] probes and ambient boxes stay what they are */
             l[7] = l[7] > 0.5f ? 0.0f : 1.0f;
             for (int j = 0; j < 3; j++) l[8 + j] = l[j] + 5.0f * fw[j];
             if (l[11] <= 0.0f) l[11] = 0.5f;
         }
         if (hit & 1 << RTE_COLOUR) { float b = fmaxf(l[3], fmaxf(l[4], l[5])); E.col = (E.col + 1) % 5; for (int j = 0; j < 3; j++) l[3 + j] = b * pal[E.col][j]; }
-        if (held & ~(1L << RTE_F7 | 1L << RTE_NEXT)) E.dirty = 1;
+        if (held & ~(1L << RTE_F7 | 1L << RTE_NEXT | 1L << RTE_SNAP)) E.dirty = 1;
     }
 #undef HELD
-    {   static char row[18][72]; const char *rp[18]; char title[64]; int n = 0;
+    {   static char row[18][72]; const char *rp[18]; char title[96]; int n = 0;
         for (int i = 0; r && i < r->n; i++, n++) {
             const float *a = r->l[i];
-            int c = snprintf(row[n], sizeof row[n], "%d %s  %.1f %.1f %.1f   colour %.2f %.2f %.2f   reach %.0f", i + 1, a[7] > 0.5f ? "spot " : "point", a[0], a[1], a[2], a[3], a[4], a[5], a[6]);
+            int c = snprintf(row[n], sizeof row[n], "%d %s  %.1f %.1f %.1f   colour %.2f %.2f %.2f   reach %.0f", i + 1, a[12] > 3.5f ? "box  " : a[12] > 2.5f ? "probe" : a[7] > 0.5f ? "spot " : "point", a[0], a[1], a[2], a[3], a[4], a[5], a[6]);
             if (a[7] > 0.5f && c > 0 && c < (int)sizeof row[n]) snprintf(row[n] + c, sizeof row[n] - c, "   cone %.0f", acosf(a[11]) * 180.0f / 3.14159265f);
         }
-        if (!r || !r->n) snprintf(row[n++], sizeof row[0], "%s", r ? "Numpad 0 adds a light 3 m ahead of the camera" : "Numpad 0 makes a room here, tied to the game's nearest lamp");
+        if (!r || !r->n) snprintf(row[n++], sizeof row[0], "%s", r ? "Numpad 0 adds a light 3 m ahead of the camera" : have ? "Numpad 0 makes a room for this area" : "Numpad 0 makes a room here, tied to the game's nearest lamp");
         if (E.note[0]) snprintf(row[n++], sizeof row[0], "%s", E.note);
         for (int i = 0; i < n; i++) rp[i] = row[i];
-        if (rt_bake() != 0.0f) snprintf(title, sizeof title, "Light editor: the lights show only with WT_RT_BAKE=0");
-        else if (r) snprintf(title, sizeof title, "Light editor: %s", r->name);
+        if (!GAME_RT_FORWARD && rt_bake() != 0.0f) snprintf(title, sizeof title, "Light editor: the lights show only with WT_RT_BAKE=0");
+        else if (r) snprintf(title, sizeof title, "Light editor: %s%s", r->name, GAME_RT_FORWARD && !(rt_mode() & 16) ? " (they count in path tracing)" : "");      /* [witchtime] hybrid: only where bounce light lands */
         else snprintf(title, sizeof title, "Light editor: no room here");
-        pcmenu_debug_list(title, rp, n, r && r->n ? E.sel : -1, "Numpad: 8 2 4 6 move, 9 3 up/down, + - bright, * / reach, 0 new, . delete, 5 next, 7 spot, 1 colour, PgUp PgDn cone, F7 save");
+        pcmenu_debug_list(title, rp, n, r && r->n ? E.sel : -1, "Numpad: 8 2 4 6 move, 9 3 up/down, + - bright, * / reach, 0 new, . delete, 5 next, 7 spot, 1 colour, PgUp PgDn cone, F7 save, F8 snapshot");
     }
 }
 
@@ -2529,7 +2560,7 @@ static void rt_draw(VStage *fs, int potential) {
         fsr_reads_vt(fs, H.scene, H.scene->vk)) { H.keep_tried = F.frame; rt_keep_scene(); }
 }
 
-/* TEST/scripting: WT_RT_CMD=<file>, read and truncated each frame (bake <v>, reload, shot <path>, log, depth <path>) */
+/* TEST/scripting: WT_RT_CMD=<file>, read and truncated each frame (bake <v>, reload, shot <path>, log, depth <path>, snap [dir]) */
 static void rt_depth_dump(const char *path) {
     VTex *vd = H.depth && !H.depth->dead && H.built == F.frame ? vt_get(H.depth) : NULL;
     if (!vd) { printf("nvn_vk_rt: WT_RT_CMD depth: no depth this frame\n"); return; }
@@ -2548,6 +2579,88 @@ static void rt_depth_dump(const char *path) {
     vkDestroyBuffer(V.device, db, NULL); vmem_free(dm);
     cmd_begin();
 }
+/* [witchtime] F8 / WT_RT_CMD "snap [dir]": what the light page (tools/rt-light-editor) needs of this view, into <data>/rt_snap
+ * (WT_RT_SNAP_DIR): snap_<frame>.depth (+ .depth.txt), .c5 (the materials' constant block of this frame, raw), .bmp (the
+ * presented picture) and .json, written last, once the picture's thread is done, so a page that sees the JSON finds the
+ * other files complete. Waits up to 120 frames for a traced frame with a material draw (none in menus and movies). */
+static struct { int want, wait, split; char dir[MAX_PATH], stem[MAX_PATH + 32], js[20000]; } g_rt_snap;
+static void rt_snap_ask(const char *dir) {
+    const char *e = getenv("WT_RT_SNAP_DIR");
+    if (g_rt_snap.want || g_rt_snap.wait) { printf("nvn_vk_rt: snapshot: the last one is still being written\n"); return; }
+    if (dir && dir[0]) snprintf(g_rt_snap.dir, sizeof g_rt_snap.dir, "%s", dir);
+    else if (e && e[0]) snprintf(g_rt_snap.dir, sizeof g_rt_snap.dir, "%s", e);
+    else gfx_config_file(g_rt_snap.dir, "..\\rt_snap");      /* next to config\ */
+    CreateDirectoryA(g_rt_snap.dir, NULL);
+    g_rt_snap.want = 120;
+}
+static int rt_json_str(char *o, size_t n, const char *s) {      /* a JSON string: quotes, \ and control characters escaped */
+    size_t k = 0;
+    if (n < 3) return 0;
+    o[k++] = '"';
+    for (; *s && k + 8 < n; s++) {
+        if (*s == '"' || *s == '\\') { o[k++] = '\\'; o[k++] = *s; }
+        else if ((unsigned char)*s < 0x20) k += (size_t)snprintf(o + k, n - k, "\\u%04x", (unsigned char)*s);
+        else o[k++] = *s;
+    }
+    o[k++] = '"'; o[k] = 0;
+    return (int)k;
+}
+static void rt_snap_tick(void) {
+    char p[MAX_PATH + 48], q[MAX_PATH * 2 + 8];
+    if (g_rt_snap.want) {
+        VTex *vd = H.depth && !H.depth->dead && H.built == F.frame ? vt_get(H.depth) : NULL;
+        if (!vd || H.c5_frame != F.frame) {
+            if (!--g_rt_snap.want) printf("nvn_vk_rt: snapshot: not taken, %s for 120 frames\n", !vd ? "no traced frame (a menu, a movie, or ray tracing off)" : "no material draw (the game's constants)");
+            return;
+        }
+        g_rt_snap.want = 0;
+        const char *base = "snap_";
+        snprintf(g_rt_snap.stem, sizeof g_rt_snap.stem, "%s/%s%06lld", g_rt_snap.dir, base, (long long)F.frame);
+        snprintf(p, sizeof p, "%s.depth", g_rt_snap.stem); rt_depth_dump(p);
+        snprintf(p, sizeof p, "%s.c5", g_rt_snap.stem);
+        FILE *f = fopen(p, "wb");
+        if (f) { fwrite(H.c5, 4, (size_t)H.c5_n, f); fclose(f); }
+        snprintf(g_rt_shot, sizeof g_rt_shot, "%s.bmp", g_rt_snap.stem);      /* saved by the next present (vk_present2), on the picture thread */
+        uint32_t area[2] = {0, 0}; int have = game_rt_area(area), sun = H.sun_colf == F.frame;
+        char *js = g_rt_snap.js; size_t cap = sizeof g_rt_snap.js; int n = 0;
+#define J(...) (n += snprintf((size_t)n < cap ? js + n : NULL, (size_t)n < cap ? cap - (size_t)n : 0, __VA_ARGS__))
+        J("{\n \"version\": 1,\n \"game\": \"witch-time\",\n \"frame\": %lld,\n", (long long)F.frame);
+        if (have) J(" \"phase\": %u, \"subphase_hash\": %u, \"subphase\": null,\n", area[0], area[1]);
+        else J(" \"phase\": null, \"subphase_hash\": null, \"subphase\": null,\n");
+        J(" \"up\": \"%s\",\n \"camera\": [", GAME_RT_Z_UP ? "z" : "y");
+        for (int i = 0; i < 64; i++) J("%s%.9g", i ? (i % 16 ? ", " : ",\n  ") : "\n  ", (double)H.cam.m[i]);
+        J("],\n");
+        g_rt_snap.split = n;                       /* "screen" goes here once the picture is written (its size) */
+        J(" \"depth\": {\"file\": \"%s%06lld.depth\", \"w\": %d, \"h\": %d, \"format\": \"%s\"},\n", base, (long long)F.frame, vd->w, vd->h, vd->fmt == VK_FORMAT_D24_UNORM_S8_UINT ? "d24" : "f32");
+        if (sun) J(" \"sun\": {\"colour\": [%.9g, %.9g, %.9g], \"dir\": [%.9g, %.9g, %.9g], \"density\": %.9g},\n", (double)H.sun_col[0], (double)H.sun_col[1], (double)H.sun_col[2],
+                   (double)H.sun_wdir[0], (double)H.sun_wdir[1], (double)H.sun_wdir[2], (double)H.sun_dens);
+        else J(" \"sun\": null,\n");
+        J(" \"c5\": \"%s%06lld.c5\",\n \"rooms_active\": [", base, (long long)F.frame);
+        for (int k = 0, c = 0; k < g_rt_nroom; k++) if (g_rt_room[k].lit == F.frame) { rt_json_str(q, sizeof q, g_rt_room[k].name); J("%s%s", c++ ? ", " : "", q); }
+        rt_json_str(q, sizeof q, g_rt_path);
+        J("],\n \"mode\": %d,\n \"lights_file\": %s\n}\n", rt_mode(), q);
+#undef J
+        if ((size_t)n >= cap) { printf("nvn_vk_rt: snapshot: the JSON does not fit (%d rooms lit)\n", g_rt_nroom); return; }
+        g_rt_snap.wait = 600;
+        return;
+    }
+    if (!g_rt_snap.wait) return;
+    if ((g_rt_shot[0] || g_bmp_pending) && --g_rt_snap.wait) return;      /* the picture: taken at the next present, written by its thread */
+    int w = 0, h = 0;
+    snprintf(p, sizeof p, "%s.bmp", g_rt_snap.stem);
+    FILE *f = g_rt_snap.wait ? fopen(p, "rb") : NULL;
+    uint8_t hd[26];
+    if (f) { if (fread(hd, 1, 26, f) == 26 && hd[0] == 'B' && hd[1] == 'M') { memcpy(&w, hd + 18, 4); memcpy(&h, hd + 22, 4); } fclose(f); }
+    g_rt_snap.wait = 0;
+    snprintf(p, sizeof p, "%s.json", g_rt_snap.stem);
+    if (!(f = fopen(p, "w"))) { printf("nvn_vk_rt: snapshot: cannot write %s\n", p); return; }
+    fwrite(g_rt_snap.js, 1, (size_t)g_rt_snap.split, f);
+    if (w > 0) fprintf(f, " \"screen\": {\"file\": \"%s.bmp\", \"w\": %d, \"h\": %d},\n", strrchr(g_rt_snap.stem, '/') + 1, w, h < 0 ? -h : h);
+    else fprintf(f, " \"screen\": null,\n");
+    fputs(g_rt_snap.js + g_rt_snap.split, f);
+    fclose(f);
+    printf("nvn_vk_rt: snapshot: %s%s\n", p, w > 0 ? "" : " (no picture: it was not saved)"); fflush(stdout);
+}
 static void rt_cmd(void) {
     static const char *path; static int looked;
     if (!looked) { looked = 1; path = getenv("WT_RT_CMD"); }
@@ -2562,11 +2675,10 @@ static void rt_cmd(void) {
     for (char *l = buf, *e; *l; l = e) {
         if ((e = strchr(l, '\n'))) *e++ = 0; else e = l + strlen(l);
         if (sscanf(l, "bake %f", &v) == 1) { g_rt_bake = v > 0.0f ? v : 0.0f; g_rt_bake_gen++; }
-        else if (!strcmp(l, "reload")) {
-            for (int k = 0; k < g_rt_nroom; k++) free(g_rt_room[k].pre);
-            free(g_rt_tail); g_rt_tail = NULL; g_rt_nroom = -1; E.room = -1;
-            rt_rooms_load();
-        } else if (sscanf(l, "shot %299s", a) == 1) snprintf(g_rt_shot, sizeof g_rt_shot, "%s", a);
+        else if (!strcmp(l, "reload")) rt_rooms_reload();
+        else if (!strcmp(l, "snap")) rt_snap_ask(NULL);
+        else if (sscanf(l, "snap %299s", a) == 1) rt_snap_ask(a);
+        else if (sscanf(l, "shot %299s", a) == 1) snprintf(g_rt_shot, sizeof g_rt_shot, "%s", a);
         else if (!strcmp(l, "log")) rt_lamp_log();
         else if (sscanf(l, "depth %299s", a) == 1) rt_depth_dump(a);
         else if (!*l) continue;
@@ -2588,6 +2700,8 @@ static void rt_present(void) {                     /* a frame ends (before fsr_p
         named: display_title_note = name;
         rt_edit();
         rt_cmd();
+        rt_lights_watch();                         /* [witchtime] the light page saved the file */
+        rt_snap_tick();
         {   /* [witchtime] TEST ONLY: WT_RT_ALT=<n> with WT_RT_PAIRS=<dir>: the last frame of an "on" block and the first of the "off"
              * one after it, every WT_RT_PAIRS_EVERY (10) blocks: before / after pictures one frame apart (vk_present2 saves g_rt_shot) */
             static const char *pd; static int looked, every;

@@ -47,6 +47,7 @@ typedef struct {
                              * env WT_LANGUAGE wins; read by nnmisc.c desired_language */
 } GfxOptions;
 const GfxOptions *gfx_options(void);      /* any thread; read once (the file is written with defaults when it does not exist) */
+void gfx_config_file(char *out, const char *name);      /* [witchtime] <config folder>\<name> into out[MAX_PATH]: the folder graphics.ini is read from */
 int gfx_pace_rate(void);                  /* [Recomps#1] the rate display.c paces the game at: frame_rate (30 .. 960; WT_PACE_120=0 above 60: 60) */
 int gfx_ini_refresh(const char *path);                   /* [witchtime] a new version's comments and keys in the player's file, values kept; 1 = rewritten */
 void gfx_aspect_window(int w, int h);     /* [witchtime] aspect_ratio = auto: the window's client size, before the game starts (display.c) */

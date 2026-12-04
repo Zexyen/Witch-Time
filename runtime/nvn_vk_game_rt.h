@@ -236,3 +236,10 @@ static int game_rt_lamps(const float *c5, int n_floats, const float *m, float (*
 
 /* the draw that reads the finished opaque scene: rt_forward composes into it first */
 static int game_rt_is_composite(VStage *fs) { (void)fs; return R.prog[1] && stage_fx(&R.prog[1]->st[1]) == FX_RESOLVE; }
+
+/* config/rt_lights.txt's area= (nvn_vk_rt.c rt_rooms_add): the phase and its sub-phase's hash (crc32 of the name & 0x7fffffff),
+ * read from the game's memory where the training mod reads them (game_shim_eh.c). Aligned u32s on the render thread: at worst
+ * a frame late at a phase change. */
+#include "training_mod.h"
+#define GAME_RT_AREA 1
+static int game_rt_area(uint32_t a[2]) { a[0] = *(volatile uint32_t *)(uintptr_t)WT_ADDR_PHASE; a[1] = *(volatile uint32_t *)(uintptr_t)(WT_ADDR_PHASE + 4); return 1; }
