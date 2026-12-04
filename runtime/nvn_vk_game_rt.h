@@ -158,5 +158,79 @@ static int game_rt_sun_colour(float *rgb, float *wdir) {
         if (l > 0.5f && l < 2.0f) for (int i = 0; i < 3; i++) wdir[i] = c[4 + i] / l; else wdir[0] = wdir[1] = wdir[2] = 0.0f; }
     return 1;
 }
+/* ---- the game's own lights: fragment c5 of an opaque material (R.ubo[1][2], 0xa00 bytes), c5[67] records of 64 bytes from
+ * byte 0x190 (at most 32: the culling clamps to 32 and the tile mask is one u32). World space; colours fp16 in the sun's units
+ * (the materials multiply by c1[8] = 1/pi, as the sun). Record words w0..w15 (.lo/.hi: the u32's low/high fp16):
+ *   w0 .lo R, bits 16..19 type (0 sphere, 1 spot, 2 capsule, 3 box, 4 projector, 5 directional, 6 off); w1 .lo G; w2 .lo B,
+ *   .hi light channel; w3 .lo falloff start S; w4..w6 f32 position; w7 f32 sphere range R / spot cos outer / capsule R /
+ *   box M[2][2] / projector near fade; w8..w11 .hi axis / segment / box rows / projector, .lo spot range, 1/(dist scale), cone
+ *   width, capsule R/S at the end. Falloffs as the game's (b3_lamp in k_rt_head): a quadratic window, no inverse square.
+ * Packed as RT_LF lamps in VIEW space (m = H.cam.m): [0..2] point, [3] reach, [4..6] axis / segment, [7] S, [8..10] colour / pi,
+ * [11] spot cos outer, [12] spot 1 / cone width, [14] capsule R at start, [15] shadow bias (shadow rays: the game has none),
+ * [16] spot 1 / w9.lo, [17] capsule seg.seg, [18] capsule R at end, [19] capsule S at end, [20] B3 kind (1 sphere, 2 spot,
+ * 3 capsule, 4 box, 5 projector), [21] box / projector edge S, [22] channel, [24..39] box rows / projector clip-from-view.
+ * Type 5 takes lamp_eval's directional form. Decode from docs/STATUS.md "Ray tracing and path tracing"; c5[67] as the count is
+ * read from the materials' loop gate (0u < c5[67u]), checked live with WT_RT_LAMPLOG. */
+#define B3H(w) half_to_f32((uint16_t)((w) >> 16))
+#define B3L(w) half_to_f32((uint16_t)(w))
+static int game_rt_lamps(const float *c5, int n_floats, const float *m, float (*lamps)[RT_LF], int max, int *types) {
+    const uint32_t *u = (const uint32_t *)c5;
+    if (n_floats < 101) return 0;
+    int cnt = u[67] > 32 ? 32 : (int)u[67], n = 0;
+    if (100 + 16 * cnt > n_floats) cnt = (n_floats - 100) / 16;
+    for (int i = 0; i < cnt && n < max; i++) {
+        const uint32_t *w = u + 100 + 16 * i; const float *f = (const float *)w;
+        int type = (int)(w[0] >> 16 & 15);
+        float col[3] = {B3L(w[0]), B3L(w[1]), B3L(w[2])}, p[3] = {f[4], f[5], f[6]};
+        float ax[3] = {B3H(w[8]), B3H(w[9]), B3H(w[10])};
+        if (types) types[type]++;
+        if (type == 6 || !(col[0] + col[1] + col[2] > 0.0f) || !(col[0] + col[1] + col[2] < 1e5f) || !(fabsf(p[0]) + fabsf(p[1]) + fabsf(p[2]) < 1e6f)) continue;
+        float *l = lamps[n]; memset(l, 0, RT_LF * 4);
+        for (int j = 0; j < 3; j++) {
+            l[j] = m[j * 4] * p[0] + m[j * 4 + 1] * p[1] + m[j * 4 + 2] * p[2] + m[j * 4 + 3];
+            l[4 + j] = m[j * 4] * ax[0] + m[j * 4 + 1] * ax[1] + m[j * 4 + 2] * ax[2];
+            l[8 + j] = col[j] * 0.31830989f;
+        }
+        l[15] = 0.05f; l[22] = (float)(w[2] >> 16);
+        if (type == 5) {                           /* directional: the cutscenes' character key / fill lights (Chapter 2: 250 and 100, one
+                                                      * at a time); they would light the whole world's bounce, and the sun is its own lamp */
+            if (!getenv("WT_RT_DIRLAMPS")) continue;
+            float a = sqrtf(l[4] * l[4] + l[5] * l[5] + l[6] * l[6]);
+            if (!(a > 0.5f && a < 2.0f)) continue;
+            for (int j = 0; j < 3; j++) l[j] = l[4 + j] / a;
+            l[3] = -1000.0f; l[15] = 0.0f; n++; continue;
+        }
+        if (type == 1) {
+            l[3] = B3L(w[8]); l[11] = f[7]; l[12] = 1.0f / B3L(w[10]); l[16] = 1.0f / B3L(w[9]); l[20] = 2;
+        } else if (type == 2) {
+            l[7] = B3L(w[3]); l[14] = f[7]; l[17] = B3H(w[11]); l[18] = B3L(w[8]); l[19] = B3L(w[9]); l[20] = 3;
+            l[3] = fmaxf(l[14], l[18]) + sqrtf(fmaxf(l[17], 0.0f));
+        } else if (type == 3) {
+            float M[3][3] = {{ax[0], ax[1], ax[2]}, {B3H(w[11]), B3L(w[8]), B3L(w[9])}, {B3L(w[10]), B3L(w[11]), f[7]}}, e = 0.0f;
+            for (int k = 0; k < 3; k++) {
+                float r2 = 0.0f;
+                for (int j = 0; j < 3; j++) { l[24 + 4 * k + j] = M[k][0] * m[j * 4] + M[k][1] * m[j * 4 + 1] + M[k][2] * m[j * 4 + 2]; r2 += M[k][j] * M[k][j]; }
+                e += r2 > 0.0f ? 1.0f / r2 : 1e6f;
+            }
+            l[21] = B3L(w[3]); l[3] = sqrtf(e); l[20] = 4;
+        } else if (type == 4) {
+            float Mp[4][4];
+            for (int r = 0; r < 4; r++) { Mp[r][0] = B3H(w[8 + r]); Mp[r][1] = B3L(w[8 + r]); Mp[r][2] = B3H(w[12 + r]); Mp[r][3] = B3L(w[12 + r]); }
+            for (int c = 0; c < 4; c++) for (int r = 0; r < 4; r++) {
+                float s = 0.0f;
+                for (int k = 0; k < 4; k++) s += Mp[r][k] * m[48 + k * 4 + c];
+                l[24 + c * 4 + r] = s;
+            }
+            l[7] = f[7]; l[21] = B3L(w[3]); l[3] = 1000.0f; l[20] = 5;
+        } else {
+            l[3] = f[7]; l[7] = B3L(w[3]); l[20] = 1;
+            if (!(l[3] > l[7] && l[3] < 1e4f)) continue;
+        }
+        if (!(l[3] > 0.0f && l[3] <= 1e4f)) continue;
+        n++;
+    }
+    return n;
+}
+
 /* the draw that reads the finished opaque scene: rt_forward composes into it first */
 static int game_rt_is_composite(VStage *fs) { (void)fs; return R.prog[1] && stage_fx(&R.prog[1]->st[1]) == FX_RESOLVE; }

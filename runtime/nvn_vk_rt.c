@@ -109,7 +109,7 @@ static struct {
      *   [24..39] light clip-from-view mat4 (column-major, for projected texture lookup) */
     float lamp[RT_LIGHTS][RT_LF]; int nl, nl_skip; LONG64 nl_frame; uint64_t lb_off; int lb_n;
     FImg mask, none, zero, white; int mw, mh; float pvp_hist[16]; int hist_ok; LONG64 prev_frame_was, fwd_ran, fwd_runs;
-    Tex *smask; LONG64 smask_frame, sun_ran, sun_runs, sun_late; float sun_vm[16], sun_dir[3], sun_col[3]; LONG64 sun_ok, sun_colf, scene_others, mat_frame; FImg sunimg; int sw, sh; float sun_wdir[3], sun_dens;      /* [witchtime] forward: the sun's shadow mask (rt_sun) and the sun as a lamp */      /* white: no occlusion (GAME_RT_FORWARD); pvp_hist: the kept scene before the last (the bounce history's camera) */
+    Tex *smask; LONG64 smask_frame, sun_ran, sun_runs, sun_late; float sun_vm[16], sun_dir[3], sun_col[3]; LONG64 sun_ok, sun_colf, scene_others, mat_frame, c5_frame; uint32_t c5[0xa00 / 4]; int c5_n; FImg sunimg; int sw, sh; float sun_wdir[3], sun_dens;      /* [witchtime] forward: the sun's shadow mask (rt_sun) and the sun as a lamp */      /* white: no occlusion (GAME_RT_FORWARD); pvp_hist: the kept scene before the last (the bounce history's camera) */
     LONG64 built; uint32_t built_verts; int lights, lights_frame, marked, nolight; LONG64 tried; RtCam cam; LONG64 cam_frame;
     LONG64 runs, left_out, stale, over; int pipes, bad;
 } H;
@@ -277,10 +277,30 @@ static const char k_rt_head[] =
     " while (rayQueryProceedEXT(q)) { if (rayQueryGetIntersectionTypeEXT(q, false) == gl_RayQueryCandidateIntersectionTriangleEXT && rt_cut_ok(int(rayQueryGetIntersectionInstanceCustomIndexEXT(q, false)) + rayQueryGetIntersectionPrimitiveIndexEXT(q, false), rayQueryGetIntersectionBarycentricsEXT(q, false))) rayQueryConfirmIntersectionEXT(q); } } while (false)\n"
     "#define RT_HIT_PRIM(q) (int(rayQueryGetIntersectionInstanceCustomIndexEXT(q, true)) + rayQueryGetIntersectionPrimitiveIndexEXT(q, true))\n"
     "vec3 rt_jit = vec3(0.0);\n"      /* the path tracer's direct light: soft-shadow jitter offset inside the lamp radius */
+    /* [witchtime] B3's lamps (game_rt_lamps, [20] its kind): the game's falloffs, a quadratic window, no inverse square */
+    "vec3 b3_lamp(int i, vec3 P, vec3 n, out vec3 ov, out float od, out float otm, out float osh) {\n"
+    "  vec4 lp = lt[i*10], ld = lt[i*10+1], lc = lt[i*10+2], lm = lt[i*10+3], lf = lt[i*10+4], lb = lt[i*10+5];\n"
+    "  int k = int(lb.x + 0.5); vec3 c = lp.xyz; float R = lp.w, S = ld.w, a;\n"
+    "  if (k == 3) { float s = clamp(dot(ld.xyz, P - lp.xyz) / max(lf.y, 1e-6), 0.0, 1.0); c += ld.xyz * s; R = mix(lm.z, lf.z, s); S = mix(ld.w, lf.w, s); }\n"
+    "  vec3 v = c - P; float d = length(v);\n"
+    "  if (!(d > 0.0) || d >= lp.w) return vec3(0.0);\n"
+    "  vec3 L = v / d;\n"
+    "  if (k == 1 || k == 3) { a = 1.0 - clamp((d - S) / max(R - S, 1e-4), 0.0, 1.0); a *= a; }\n"
+    "  else if (k == 2) { float cn = clamp(clamp(dot(L, ld.xyz) - lc.w, 0.0, 1.0) * lm.x, 0.0, 1.0), ds = (1.0 - clamp(d / R, 0.0, 1.0)) * lf.x; a = cn * cn * ds * ds; L = ld.xyz; }\n"
+    "  else if (k == 4) { vec3 b = vec3(dot(lt[i*10+6].xyz, v), dot(lt[i*10+7].xyz, v), dot(lt[i*10+8].xyz, v)); float mx = max(abs(b.x), max(abs(b.y), abs(b.z)));\n"
+    "    if (mx > 1.0) return vec3(0.0); a = 1.0 - clamp((mx - lb.y) / max(1.0 - lb.y, 1e-4), 0.0, 1.0); a *= a; }\n"
+    "  else { vec4 q = mat4(lt[i*10+6], lt[i*10+7], lt[i*10+8], lt[i*10+9]) * vec4(P, 1.0); vec3 x = q.xyz / q.w;\n"
+    "    if (!(q.w > 0.0) || x.z <= 0.0 || abs(x.x) > 1.0 || abs(x.y) > 1.0) return vec3(0.0);\n"
+    "    a = (1.0 - clamp((x.z - ld.w) / max(1.0 - ld.w, 1e-4), 0.0, 1.0)) * (1.0 - clamp((max(abs(x.x), abs(x.y)) - lb.y) / max(1.0 - lb.y, 1e-4), 0.0, 1.0)); a *= a; }\n"
+    "  float nl = dot(n, L);\n"
+    "  if (nl <= 0.0 || a <= 0.0) return vec3(0.0);\n"
+    "  ov = v / d; od = d; otm = d - lm.w; osh = lm.w;\n"
+    "  return lc.rgb * a * nl;\n}\n"
     "vec3 lamp_eval(int i, vec3 P, vec3 n, out vec3 ov, out float od, out float otm, out float osh) {\n"
     "  osh = -1.0; ov = vec3(0.0); od = 0.0; otm = 0.0;\n"
     "  vec4 lp = lt[i * 10];\n"
     "  if (lp.w < 0.0) { float cd = dot(n, lp.xyz); if (cd <= 0.0) return vec3(0.0); ov = lp.xyz; od = -lp.w; otm = od; osh = 0.0; return lt[i * 10 + 2].rgb * cd; }\n"      /* [witchtime] a directional light (the sun): xyz towards it, -w how far its shadow rays go */
+    "  if (lt[i * 10 + 5].x > 0.5) return b3_lamp(i, P, n, ov, od, otm, osh);\n"      /* [witchtime] B3's own lamps (game_rt_lamps) */
     "  vec3 v = lp.xyz - P;\n  float d2 = dot(v, v);\n  if (d2 >= lp.w * lp.w || d2 <= 0.0) return vec3(0.0);\n"
     "  float ndv_d = dot(n, v);\n  if (ndv_d <= 0.0) return vec3(0.0);\n"
     "  float d = sqrt(d2), invd = 1.0 / d;\n  v *= invd;\n  float ndv = ndv_d * invd;\n"
@@ -2321,6 +2341,20 @@ static void rt_draw(VStage *fs, int potential) {
                 H.mat_pending = game_rt_material_albedo(fs);      /* recorded by rt_commit / rt_note_indirect */
                 if (potential && H.smask_frame == F.frame && H.sun_ran != F.frame && (rt_mode() & 18)) { H.sun_late++; H.sun_ran = F.frame; }      /* the mask is read by a draw rt_sun cannot run before (a direct one gets rt_sun below) */
                 if (H.sun_colf != F.frame && game_rt_sun_colour(H.sun_col, H.sun_wdir)) H.sun_colf = F.frame;
+                if (H.c5_frame != F.frame && R.ubo[1][2].addr && R.ubo[1][2].size >= 0x190 && H.cam_frame == F.frame) {      /* the game's lights, once a frame */
+                    H.c5_n = (int)(R.ubo[1][2].size < sizeof H.c5 ? R.ubo[1][2].size : sizeof H.c5) / 4;
+                    memcpy(H.c5, P(R.ubo[1][2].addr), (size_t)H.c5_n * 4); H.c5_frame = F.frame;
+                    int types[16] = {0};
+                    H.nl = game_rt_lamps((const float *)H.c5, H.c5_n, H.cam.m, H.lamp, RT_LIGHTS, types); H.nl_frame = F.frame; H.nl_skip = 0;
+                    if (F.frame % 600 == 0 && getenv("WT_RT_LAMPLOG")) {
+                        const float *m = H.cam.m;
+                        printf("nvn_vk_rt: TEST: frame %lld: the game's lights: c5[67] = %u, %d lamps; types sphere %d spot %d capsule %d box %d projector %d directional %d off %d other %d\n", (long long)F.frame, H.c5[67], H.nl,
+                               types[0], types[1], types[2], types[3], types[4], types[5], types[6], types[7] + types[8] + types[9] + types[10] + types[11] + types[12] + types[13] + types[14] + types[15]);
+                        for (int i = 0; i < H.nl && i < 8; i++) { const float *l = H.lamp[i];
+                            printf("nvn_vk_rt: TEST: lamp %d kind %.0f at %.2f %.2f %.2f (world) reach %.2f start %.2f colour %.2f %.2f %.2f\n", i, l[20], m[48] * l[0] + m[49] * l[1] + m[50] * l[2] + m[51], m[52] * l[0] + m[53] * l[1] + m[54] * l[2] + m[55],
+                                   m[56] * l[0] + m[57] * l[1] + m[58] * l[2] + m[59], l[3], l[7], l[8], l[9], l[10]); }
+                    }
+                }
             }
         }
         if (potential) return;
