@@ -95,6 +95,10 @@ __asm__(
 "  mov x10, sp\n  str x10, [x9, #16]\n"
 "  mov x16, x1\n  mov x17, x0\n"
 "  ldp q0, q1, [x17, #256]\n  ldp q2, q3, [x17, #288]\n  ldp q4, q5, [x17, #320]\n  ldp q6, q7, [x17, #352]\n"
+/* d8-d15 are the guest's as x19-x28 are, in and out: the host code of a hook has others in the registers, and a gate nested
+ * in an earlier guest call left that callee's in the Ctx, which the outer gate would hand back (the main loop's s8 = 1.0,
+ * the step of a menu's frame, came back as another number: menus at twice the speed) */
+"  ldp q8, q9, [x17, #384]\n  ldp q10, q11, [x17, #416]\n  ldp q12, q13, [x17, #448]\n  ldp q14, q15, [x17, #480]\n"
 "  ldr x9, [x17, #248]\n  mov sp, x9\n"
 "  ldp x0, x1, [x17, #0]\n  ldp x2, x3, [x17, #16]\n  ldp x4, x5, [x17, #32]\n  ldp x6, x7, [x17, #48]\n"
 "  ldp x8, x9, [x17, #64]\n  ldp x10, x11, [x17, #80]\n  ldp x12, x13, [x17, #96]\n  ldp x14, x15, [x17, #112]\n"
@@ -108,6 +112,7 @@ __asm__(
 "  stp x26, x27, [x17, #208]\n  stp x28, x29, [x17, #224]\n"
 "  mov x0, sp\n  str x0, [x17, #248]\n"
 "  stp q0, q1, [x17, #256]\n  stp q2, q3, [x17, #288]\n  stp q4, q5, [x17, #320]\n  stp q6, q7, [x17, #352]\n"
+"  stp q8, q9, [x17, #384]\n  stp q10, q11, [x17, #416]\n  stp q12, q13, [x17, #448]\n  stp q14, q15, [x17, #480]\n"
 "  ldr x18, [x16, #8]\n  mov sp, x16\n  str xzr, [sp, #16]\n"
 "  mrs x9, tpidr_el0\n  ldr x10, [sp, #32]\n  str x10, [x9, #16]\n"
 "  ldp x19, x20, [sp, #40]\n  ldp x21, x22, [sp, #56]\n  ldp x23, x24, [sp, #72]\n  ldp x25, x26, [sp, #88]\n"
