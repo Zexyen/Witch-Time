@@ -2733,8 +2733,13 @@ gives the backend a second path:
 - **Sun shadows** (`rt_sun`): the receivers (`shadowreceiver_lv0..4`, `_w`, `_bl`, `_inset`, `insetshadowreceiver.pso`:
   `stage_fx` FX_SUNRECV) write the sun's visibility to `.x` of an RG8 image of the scene's size that every material
   samples at unit 11. After them and before the first material, the traced visibility goes into that image: the darker of
-  the game's and ours (`WT_RT_SUN_MIX=0`: ours alone). The direction is row 2 of the receiver's first cascade matrix
-  (fragment c13 [132..147]); it matches the materials' own `c5[4..6]` (0.863 0.500 -0.075 in Shinjuku, world).
+  the game's and ours (`WT_RT_SUN_MIX=0`: ours alone). The receiver writes `.x = 1 - pcf x density`, the density being
+  `dot(c13[260..263], the cascade's weights)` (0.5 in Shibuya, so its shadows are half dark), and the materials add `c5[31]`;
+  traced shadows take the same density (`WT_RT_SUN_DENSITY`), else they came out black wherever the game's are grey
+  (Shibuya's street, the Chapter 1 ride's rooftop). The direction is the materials' own `c5[4..6]` (world, last frame's, put
+  into this frame's view), else row 2 of the receiver's first cascade matrix (fragment c13 [132..147]); both agree in
+  Shinjuku (0.863 0.500 -0.075) and Shibuya (-0.633 0.766 0.112). Traced shadows reach past the game's cascades
+  (`WT_RT_SUN_DIST`, 1000), so buildings shade streets the game leaves lit.
 - **Occlusion and bounce light** (`rt_forward`, at the resolve draw): the opaque scene is kept (half size, its mips) and
   traced against at once, so hits on the screen take this frame's colour; occlusion at full size, bounce light at half size
   with the temporal pass and the blur of the backend; `k_fwd_comp` puts both into A and A is written back. The bounce is
@@ -2742,12 +2747,23 @@ gives the backend a second path:
   the scene's exposure (A is about 1 in menus, 6 to 180 in cutscenes).
 - **Path tracing**: there is no direct-light image to replace, so `path_tracing` is the bounce light over
   `WT_RT_PT_BOUNCES` (3) bounces out to `WT_RT_PT_DIST` (80), the sun as a directional lamp at hidden hits (`c5[0..2]`, 350
-  in Shinjuku, / pi), the sky term (`WT_RT_PT_ENV`), plus occlusion and sun shadows. No reflections (no roughness on the
+  in Shinjuku, 300 in Shibuya, / pi), the sky term (`WT_RT_PT_ENV`), plus occlusion and sun shadows. A hidden hit gives at most
+  2x the scene's average (`WT_RT_GI_CLAMP`, 8 for deferred games): the sun's full colour lit them far above an overcast
+  scene (about 6-9) and turned Shinjuku's buildings pink. No reflections (no roughness on the
   screen).
-- **Albedo**: the materials' unit 0 in an sRGB format, noted per mesh by its first index's byte address and index count
-  (`rt_ib_key`; the opaque pass is indirect draws, read in `rt_note_indirect`). Used for hits that are off the screen. Most
-  pre-pass stages output no UV, so such a hit gets its texture's average. The pixel's own albedo in the composition
-  (`WT_RT_FWD_ALBEDO=1`) is off: it painted Bayonetta's hair and suit green and yellow.
+- **Albedo**: the materials' unit 0 in an sRGB format, noted per mesh by its first index's byte address, index count and base
+  vertex (`rt_ib_key`; the opaque pass is indirect draws, read in `rt_note_indirect`). Most pre-pass stages output no UV, so
+  each material draw is drawn once more per mesh through its own vertex stage (`VS_PBS_*`: UV0 x c4[0..1] in out_attr0,
+  `GAME_RT_MAT_UV_ATTR`) with transform feedback into a 64 MB pool (`rt_uv_flush`, once a mesh, then kept); the pre-pass's
+  triangles of the same mesh read their coordinates there. Chapter 2: about 1,500 meshes, 3.9 million vertices, half the pool.
+  Not albedo: Hair, Bayo and HMSkin stages (all 380 read c12, which offsets their unit 0) and constant-colour materials
+  (`c4[1] != 0`). The composition takes the pixel's albedo (albedo x bounce) only for static meshes, the environment:
+  Bayonetta's suit still came out green with its own coordinates (its unit 0 is not the base colour), so characters keep the
+  relative form. `WT_RT_DEBUG=11` shows the albedo used (magenta: none, the relative form).
+- **Alpha-tested geometry**: the pre-pass draws whose stage samples unit 0 (`ZMap_PS_B*`, discard where its alpha is under
+  c1[0]) go into the two-sided bucket, built non-opaque (`GAME_RT_CUTOUT`); `RT_TRACE` tests each candidate's alpha (0.5)
+  with the vertex stage's own UV (out_attr1). Hair cards and foliage no longer block light as whole quads. About 20 such
+  draws a frame in Chapter 2; the bounce trace went from 1.1 to 1.5 ms.
 
 **Measured** (RX 9070 XT, RADV, 1600x896, the Chapter 2 save of `~/.cache/wt-156`, `WT_VK_PASSTIME`): 60 fps held in all
 runs. Path tracing adds 8.7 ms of GPU a frame: capture 1.3, the casters 1.1, bottom levels 1.5, top level 0.2, the sun 0.6,
@@ -2755,12 +2771,12 @@ occlusion 1.1 (4 rays; 3.2 with 8), bounce light 2.7 (3 bounces), the rest 0.2. 
 with 8 occlusion rays), so hybrid is about 7 ms. `WT_RT_DEBUG=2` shows the game's picture on the left half, ours on the
 right, in the same frame (separate runs drift apart in the cutscene).
 
-**Not run**: Windows, NVIDIA, Intel, the Steam Deck, scales other than 1.0, FSR / DLSS together with it, menus and the
-picture book, other chapters. **Known limits**: alpha-tested geometry (hair cards, foliage) is solid to rays; pre-pass draws
-the GPU counts are not captured (none seen in Chapter 2); a few draws a second are left out (`draws left out` in the log);
+**Not run**: Windows, NVIDIA, Intel, the Steam Deck, DLSS together with it, menus and the picture book. **Known limits**:
+pre-pass draws the GPU counts are not captured (none seen in Chapter 2); a few draws a second are left out (`draws left out` in the log);
 the light editor (F7) and `config/rt_lights.txt` come with the backend but B3 has no deferred lamps for them to join.
 
-Test switches: `WT_RT_DEBUG` (2 split, 6 bounce only, 10 occlusion only), `WT_RT_AO_STRENGTH`, `WT_RT_GI_STRENGTH`,
+Before / after pictures one frame apart: `WT_RT_ALT=120 WT_RT_PAIRS=<dir>` (every `WT_RT_PAIRS_EVERY` = 10 blocks, the last
+frame with ray tracing and the first without). Test switches: `WT_RT_DEBUG` (2 split, 6 bounce only, 10 occlusion only, 11 albedo), `WT_RT_AO_STRENGTH`, `WT_RT_GI_STRENGTH`,
 `WT_RT_RAYS`, `WT_RT_RADIUS`, `WT_RT_SUN_RAYS`, `WT_RT_SUN_SOFT`, `WT_RT_SUN_DIST`, `WT_RT_SUN_MIX`, `WT_RT_SUN_GI`,
 `WT_RT_LAMPLOG=1` (c5 every 600 frames), and the backend's own (header of `runtime/nvn_vk_rt.c`).
 

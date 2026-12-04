@@ -129,9 +129,20 @@ static int game_rt_sun_dir(const float *cam, float *d) {
     if (cam[52] * d[0] + cam[53] * d[1] + cam[54] * d[2] < 0.0f) for (int i = 0; i < 3; i++) d[i] = -d[i];
     return 1;
 }
-/* the sun's colour at an opaque material draw: fragment c5 (R.ubo[1][2]) [0..2]. WT_RT_LAMPLOG=1 prints the block's first
- * and 72.. floats every 600 frames (both are read as the direct light's colour by different material families). */
-static int game_rt_sun_colour(float *rgb) {
+/* how dark the game makes the sun's shadow: shadowreceiver_lv* writes .x = 1 - pcf x dot(c13[260..263], the cascade's weights),
+ * so a fully shadowed pixel keeps 1 - density (the materials then add c5[31]); the largest of the four */
+static float game_rt_sun_density(void) {
+    const Range *u = &R.ubo[1][10];
+    if (!u->addr || u->size < 264 * 4) return 1.0f;
+    const float *c = (const float *)P(u->addr) + 260;
+    float d = 0.0f;
+    for (int i = 0; i < 4; i++) if (c[i] > d && c[i] <= 1.0f) d = c[i];
+    return d > 0.0f ? d : 1.0f;
+}
+/* the sun's colour and its world direction (towards it) at an opaque material draw: fragment c5 (R.ubo[1][2]) [0..2] and [4..6].
+ * WT_RT_LAMPLOG=1 prints the block's first and 72.. floats every 600 frames (both are read as the direct light's colour by
+ * different material families). */
+static int game_rt_sun_colour(float *rgb, float *wdir) {
     const Range *u = &R.ubo[1][2];
     if (!u->addr || u->size < 84 * 4) return 0;
     const float *c = (const float *)P(u->addr);
@@ -143,6 +154,8 @@ static int game_rt_sun_colour(float *rgb) {
     for (int i = 0; i < 3; i++) if (!(c[i] >= 0.0f && c[i] < 1e5f)) return 0;
     if (c[0] + c[1] + c[2] <= 0.0f) return 0;
     memcpy(rgb, c, 12);
+    {   float l = sqrtf(c[4] * c[4] + c[5] * c[5] + c[6] * c[6]);
+        if (l > 0.5f && l < 2.0f) for (int i = 0; i < 3; i++) wdir[i] = c[4 + i] / l; else wdir[0] = wdir[1] = wdir[2] = 0.0f; }
     return 1;
 }
 /* the draw that reads the finished opaque scene: rt_forward composes into it first */
