@@ -4703,7 +4703,7 @@ static void fsr_mv_record(const MvPrep *q, VStage *vs, const BufRef *bufs, uint3
                           const VkBuffer *vb, const VkDeviceSize *vo, VRes **vkept, int from_cb);
 static void fsr_mv_commit(int indexed, VkBuffer ib, VkDeviceSize iboff, VkIndexType it, uint32_t count, uint32_t inst, uint32_t first, int32_t base, uint32_t first_inst, VRes *ikept);
 /* [witchtime] WT_RAY_TRACING=1 (nvn_vk_rt.c): pre-pass and shadow-caster draws captured via transform feedback */
-static int rt_wants(VStage *fs, int other_stages); static void rt_draw(VStage *fs, int potential); static void rt_note_indirect(const uint8_t *rec, unsigned n, unsigned stride, unsigned sz, int elements, uint64_t ib, unsigned t);
+static int rt_wants(VStage *fs, int other_stages); static void rt_draw(VStage *fs, int potential); static void rt_note_indirect(const uint8_t *rec, unsigned n, unsigned stride, unsigned sz, int elements, uint64_t ib, unsigned t, VkBuffer ibuf, VkDeviceSize iboff, uint32_t lo, VRes *ikept); static int rt_wants_mat(VStage *fs, int other_stages);
 static void rt_record(int kind, VStage *vs, const BufRef *bufs, uint32_t vnb, const VkVertexInputBindingDescription2EXT *vbd, uint32_t vna, const VkVertexInputAttributeDescription2EXT *vad,
                       const VkBuffer *vb, const VkDeviceSize *vo, VRes **vkept, int from_cb);
 static void rt_commit(int indexed, VkBuffer ib, VkDeviceSize iboff, VkIndexType it, uint32_t count, uint32_t inst, uint32_t first, int32_t base, uint32_t first_inst, VRes *ikept, uint64_t ib_addr);
@@ -4939,7 +4939,7 @@ static int draw_prepare(unsigned prim) {
             } else g_dsh_kept++;
         }
         for (uint32_t km = vkept_mask; km; km &= km - 1) vkept[__builtin_ctz(km)]->busy = R.serial + 1;      /* finding 140: freed only after this command buffer */
-        int rt = g_dp_potential ? 0 : rt_wants(fs, tess);      /* 1 the pre-pass, 2 a shadow map (a caster) */
+        int rt = g_dp_potential ? rt_wants_mat(fs, tess) : rt_wants(fs, tess);      /* 1 the pre-pass, 2 a shadow map (a caster), 3 a material's texture coordinates (also from a draw the GPU may cull) */
         if (mv || rt) for (int i = 0; i < 16; i++) if (!(vkept_mask >> i & 1)) vkept[i] = NULL;
         if (mv) fsr_mv_record(&mvq, vs, bufs, vnb, vbd, vna, vad, vb, vo, vkept, from_cb);
         if (rt) rt_record(rt, vs, bufs, vnb, vbd, vna, vad, vb, vo, vkept, from_cb);
@@ -5865,7 +5865,7 @@ static void exec(const Cmd *m, int depth) {
         int tmd = !(g_tm_draw++ & 7); LONG64 t0 = tmd ? tk() : 0; int ok = draw_prepare((unsigned)a[0]); if (tmd) g_tm[8] += (tk() - t0) * 8;
         g_dp_potential = 0;
         if (!ok) { R.frame_skipped += n; nvn_front_count(1, n); break; }
-        rt_note_indirect(rec, n, stride, sz, elements, a[2], t);      /* [witchtime] ray_tracing: a material draw's colour texture by its records' meshes */
+        rt_note_indirect(rec, n, stride, sz, elements, a[2], t, elements ? ib.buf : NULL, elements ? ib.off : 0, (uint32_t)lo, ikept);      /* [witchtime] ray_tracing: a material draw's colour texture and texture coordinates by its records' meshes */
         if (ikept) ikept->busy = R.serial + 1;
         if (elements) {
             VkIndexType it = t == 0 ? VK_INDEX_TYPE_UINT8_EXT : t == 1 ? VK_INDEX_TYPE_UINT16 : VK_INDEX_TYPE_UINT32;

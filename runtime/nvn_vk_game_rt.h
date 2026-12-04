@@ -30,6 +30,11 @@
 
 /* The alpha-tested (B) and dithered (D) ZMap pre-pass stages write UV0 x c4[0..1] to out_attr1.xy; the others write none. */
 #define GAME_RT_VS_UV_ATTR 1
+/* The opaque materials' vertex stages (VS_PBS_*) write (UV0 x c4[0..1], UV1) to out_attr0: captured once per mesh (rt_uv_flush) for the
+ * pre-pass's triangles of the same mesh. The scroll (c6[0..1], added in the pixel stage) is left out. */
+#define GAME_RT_MAT_UV_ATTR 0
+/* alpha-tested pre-pass draws (ZMap_PS_B*: discard where unit 0's alpha < c1[0]) are traced through that texture's alpha (0.5) */
+#define GAME_RT_CUTOUT 1
 
 #define GAME_RT_PROBE_ATTR 12                      /* unused (no baked-light displacement on B3) */
 #define GAME_RT_Z_UP 0                             /* Y up */
@@ -55,6 +60,16 @@ static int game_rt_draw_kind(VStage *fs, int mode) {
     return q[28] == 0.0f && q[29] == 0.0f && q[30] < -0.5f && q[31] == 0.0f ? 1 : 0;
 }
 
+/* the alpha test's texture of a pre-pass draw: a 2D texture its fragment stage samples at unit 0 (the plain ZMap stages sample none) */
+static Tex *game_rt_cutout_tex(VStage *fs) {
+    for (int i = 0; fs && i < fs->nsmp; i++) {
+        if (fs->smp[i].unit || fs->smp[i].shadow || fs->smp[i].dim != DIM_2D) continue;
+        Tex *t = NULL; View v; SamplerParams sp;
+        if ((tex_lookup(1, 0, &t, &v, &sp) & 1) && t && !t->dead && t->b.width >= 4 && t->b.height >= 4 && target_dim(t->b.target) == DIM_2D) return t;
+    }
+    return NULL;
+}
+
 /* no G-buffer: the depth stands in for it (GAME_RT_DECODE_NORMAL_GLSL) */
 static Tex *game_rt_gbuf_tex(void) { return R.depth.tex; }
 
@@ -74,6 +89,11 @@ static int game_rt_material_bake_kind(VStage *fs) { (void)fs; return 0; }
  * water ride's opaque pass, 52 are RGBA8 (0x25): masks and normal maps of other material families, which gave Bayonetta's suit
  * green and cyan bounce light. Unit 0 as 3D is Vanish's noise. */
 static Tex *game_rt_material_albedo(VStage *fs) {
+    /* not the base colour: Hair, Bayo and HMSkin stages (all 380 of them read c12, which offsets their unit 0: Bayonetta's hair-suit
+     * came out green; no Pbs, Skin2x, Sand, Fbr or Wtr stage reads c12), and constant-colour materials (c4[1] != 0: c4[16..18] is used) */
+    if (fs->cbufs >> 12 & 1) return NULL;
+    {   const Range *c4 = &R.ubo[1][1];
+        if (c4->addr && c4->size >= 8 && ((const float *)P(c4->addr))[1] != 0.0f) return NULL; }
     for (int i = 0; i < fs->nsmp; i++) {
         if (fs->smp[i].unit || fs->smp[i].shadow || fs->smp[i].dim != DIM_2D) continue;
         Tex *t = NULL; View v; SamplerParams sp;
