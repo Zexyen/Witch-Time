@@ -219,6 +219,17 @@ static int g_b_on[2];                                      /* saved */
 __attribute__((constructor)) static void pcmenu_env(void) {
     for (int i = 0; i < NROW; i++) g_env_set[i] = k_rows[i].env && getenv(k_rows[i].env) != NULL;
 }
+/* [witchtime] Android: no window, keyboard, mouse, upscaler libraries or HDR desktop there, so their rows are in neither this panel nor
+ * the Options tab (options_row.c). kb_controls is the only way to the keys' page. The keys of graphics.ini still work. */
+int pcmenu_key_hidden(const char *key) {
+#ifdef __ANDROID__
+    static const char *const k[] = {"window", "size", "upscaler", "sharpness", "frame_generation", "frame_generator", "frame_generation_hud", "hdr", "hdr_paper_white", "hdr_peak", "kb_controls"};
+    for (size_t i = 0; i < sizeof k / sizeof k[0]; i++) if (!strcmp(key, k[i])) return 1;
+#else
+    (void)key;
+#endif
+    return 0;
+}
 static int row_on(int i) { return g_shown[i] && g_page == (k_rows[i].apply >= A_KB_RESET ? 3 : k_rows[i].apply >= A_CHAR ? 2 : k_rows[i].apply >= A_PROMPTS) && (strncmp(k_rows[i].key, "hdr_", 4) || nvn_vk_hdr_on()); }      /* HDR's two brightness rows: while the picture goes out as HDR */
 static int row_count(int i) { if (k_rows[i].apply == A_BIND) return 16; int n = 0; while (n < ROW_VALUES && k_rows[i].val[n]) n++; return n; }
 static int find_val(int i, const char *v) {
@@ -289,7 +300,7 @@ static void menu_init(void) {                              /* the first opening:
         else if (r->apply == A_MOUSE_SPIN) snprintf(v, sizeof v, "%s", nnpad_mouse_spin_setting());
         else if (r->apply == A_BIND || r->apply == A_KB) { g_shown[i] = 1; continue; }
         else if (!have || r->apply >= A_QUIT) snprintf(v, sizeof v, "%s", r->dflt);
-        g_shown[i] = !r->optional || have;
+        g_shown[i] = (!r->optional || have) && !pcmenu_key_hidden(r->key);
         if ((g_cur[i] = find_val(i, v)) < 0) snprintf(g_raw[i], sizeof g_raw[i], "%s", v);
         g_start[i] = g_cur[i];
         g_lock_why[i] = g_env_set[i] ? 1 : o->profile == 1 && (!strcmp(r->key, "vsync") || !strcmp(r->key, "resolution_scale")) ? 2 : r->apply == A_SIZE && g_cur[i - 1] ? 3 : 0;   /* 3: not windowed (the window row is the one above) */

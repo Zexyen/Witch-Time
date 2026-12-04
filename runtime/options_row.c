@@ -61,6 +61,7 @@ void pcmenu_open_controls(int ch);
 int pcmenu_is_open(void);
 const char *pcmenu_key_get(const char *key, int *pending);
 void pcmenu_key_set(const char *key, const char *val);
+int pcmenu_key_hidden(const char *key);
 int fs_rom_mod_serves(const char *rel, const char *mod);      /* nnfs.c */
 
 #define PC_VALUES 11
@@ -244,8 +245,9 @@ static void tabs_install(const uint32_t *rows, int n) {
     uint32_t *all = OPT_LIST(0), *game = OPT_LIST(1), *pc = OPT_LIST(2);
     all[0] = (uint32_t)n; memcpy(all + 1, rows, 4 * (size_t)n);
     game[0] = 7; for (int i = 0; i < 7; i++) game[1 + i] = (uint32_t)(BRIGHTNESS + i);
-    pc[0] = NPC + 1; for (int r = 0; r < NPC; r++) pc[1 + r] = (uint32_t)(FIRST + r);
-    pc[1 + NPC] = PC_ROW;
+    uint32_t m = 0;
+    for (int r = 0; r < NPC; r++) if (!pcmenu_key_hidden(k_pc[r].key)) pc[++m] = (uint32_t)(FIRST + r);
+    pc[++m] = PC_ROW; pc[0] = m;
     for (int k = 0; k < 6; k++) { char nm[64]; snprintf(nm, sizeof nm, "options tabs: strip, %s", what[k]); wr64(STRIP_VT + (uint64_t)k_strip[k].at, hostfn_address(_strdup(nm), fn[k])); }
     game_opt_five = 1;
 }
@@ -299,7 +301,7 @@ void options_row_install(void) {
         for (int r = 0; r < NPC; r++) {
             obj[1 + r] = (uint64_t)(uintptr_t)lmvt;
             table[FIRST + r] = (uint64_t)(uintptr_t)&obj[1 + r];
-            rows[n++] = (uint32_t)(FIRST + r);
+            if (!pcmenu_key_hidden(k_pc[r].key)) rows[n++] = (uint32_t)(FIRST + r);
             g_label[r] = msg_hash(k_pc[r].label, NULL);
             for (int k = 0; k < nval(r); k++) g_text[r][k] = msg_hash(k_pc[r].text[k], NULL);
         }
