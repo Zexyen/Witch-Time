@@ -36,6 +36,11 @@
 *.a
 *.dll
 *.exe
+# wtbuild runtimes: the vendors' upscaler files and licences, downloaded on the player's PC (never committed)
+/libnvidia-ngx-*.so.*
+/LICENSE-NVIDIA-RTX-SDKS.txt
+/LICENSE-AMD-FSR-SDK.md
+/.*.download
 /android/.gradle/
 /android/app/build/
 /android/build/

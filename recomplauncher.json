@@ -35,6 +35,26 @@
         "note": "Only if the check says your dump's files were changed, by a mod or a translation.",
         "default": false,
         "args": ["--accept-modified"]
+      },
+      {
+        "id": "dlss_files",
+        "label": "NVIDIA DLSS",
+        "note": "Downloads NVIDIA's DLSS files from NVIDIA's GitHub during the build, so Upscaling can use DLSS on an RTX card. They stay on this PC: never share the game folder with them.",
+        "gpu": "nvidia",
+        "os": ["windows", "linux"],
+        "default": false,
+        "args": ["--accept-licenses", "nvidia"],
+        "license": { "name": "NVIDIA RTX SDKs license", "url": "https://github.com/NVIDIA/DLSS/blob/9981c6350dc58c0ce21f024fd65e31e851c31689/LICENSE.txt" }
+      },
+      {
+        "id": "fsr4_files",
+        "label": "AMD FSR 4",
+        "note": "Downloads AMD's FSR 4 files from AMD's GitHub during the build, so Upscaling can use FSR 4 on a Radeon RX 6000 or newer. They stay on this PC: never share the game folder with them.",
+        "gpu": "amd",
+        "os": ["windows"],
+        "default": false,
+        "args": ["--accept-licenses", "amd"],
+        "license": { "name": "AMD FidelityFX SDK license", "url": "https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/blob/7539ae8b6568ad29ed78a753404351daf3b5cca7/Kits/FidelityFX/docs/license.md" }
       }
     ]
   },
@@ -254,7 +274,7 @@
     },
     {
       "id": "upscaler", "label": "Upscaling", "group": "Upscaling",
-      "help": "FSR 3 works on any card. DLSS needs an NVIDIA RTX card, FSR 4 your own AMD DLLs.",
+      "help": "FSR 3 works on any card. DLSS (NVIDIA RTX) and FSR 4 (AMD, Windows) need their files: tick them when you prepare the game.",
       "choices": [
         { "label": "Off", "set": { "upscaler": "off" } },
         { "label": "FSR 3 Native AA", "set": { "upscaler": "fsr3" } },

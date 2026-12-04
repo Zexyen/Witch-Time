@@ -99,6 +99,10 @@ private:
 	Rml::String tex_note, tex_action, tex_switch;  // settings: the converted textures (#54); tex_switch: "Turn off"/"Turn on" (#136)
 	bool tex_remove = false;
 	Rml::String shortcut_note = "Starts the game without the launcher";   // settings: the desktop shortcut (#143), then where it is
+	Rml::String vendor_note;               // settings, Upscaling: the vendors' upscaler files (wtbuild runtimes), or the download's state
+	Rml::String vendor_why;                // why the last download failed, whole
+	bool get_dlss = false, get_fsr4 = false, vendor_row = false;   // their Get buttons; vendor_row: this system uses one of them
+	int vendor_seen = 0;                   // the download's state as the row last showed it
 
 	// work for the main loop
 	BuildRunner runner;
@@ -147,6 +151,7 @@ private:
 	void convert_textures();
 	void remove_textures();
 	void switch_textures();
+	void get_runtimes(const char* vendor);
 	void toggle_mod(int index);
 	void check_dump();
 	void start_build();
