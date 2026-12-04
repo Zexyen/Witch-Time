@@ -91,6 +91,20 @@ clang -O1 -I runtime tools/mxcheck.c runtime/mx_translate.c -lglslang -lglslang-
 build/mxcheck <dir> [-v] [-o <dir for the GLSL of failing stages>]
 ```
 
+`tools/ptcheck.c` does the same for the path tracing material patch (`runtime/nvn_vk_game_rt_patch.h`): it translates the
+material fragment stages (a folder of the game's `.pso` files, only `PS_FP_*`, or the `.mxd` stages of a run) for
+`seq_all` 0 / 1 and `screen_scale` 0 / 1, patches them, compiles the result with glslang and prints the coverage per
+family; `--sig` prints the wrapped lines per stage, `--selftest` runs hand-written stages (no game text):
+
+```
+clang -O1 -I runtime tools/ptcheck.c runtime/mx_translate.c -lglslang -lglslang-default-resource-limits -lm -o build/ptcheck
+build/ptcheck <dir> [--seq 0|1] [--scale 0|1] [--sig] [-o <dir for the patched GLSL>] [-g <dir for the translated GLSL>]
+build/ptcheck --selftest
+```
+
+On the game's 2,758 `PS_FP_*` stages, all four option sets: **1,696 mode D + 639 mode B = 2,335 patched, 0 glslang
+failures**, the same stages and lines as the offline proof the patch was ported from.
+
 On the 7,838 vertex / fragment / compute stages of a run: **5,627 compiled at the start of stage 3, 7,838 now**. Added:
 `SHFL` (warp shuffle on `subgroupShuffle`, 32-lane warps inside 32/64-wide subgroups; a fragment stage reads its quad with fine derivatives and the lane from `gl_FragCoord`, issues 66 and 54, from a snapshot its dispatcher takes at the loop header: the loop is wave-uniform, `while (subgroupAny(pc != 0u))`, so a pixel that reached `EXIT` or was killed stays in it with its registers frozen and readable, as a Maxwell thread's are; a `SHFL` that is not first in its case starts one, entered through the header; issue 66's white hit flash on AMD's Windows driver, where a neighbour that is not executing the case reads as garbage), `KIL` as a flag in the dispatcher (the pixel runs on to `EXIT` as on Maxwell; the discard comes after the loop: issue 26's hang) and a discard, so a demote, in a stage without one, `VOTE` / lane id / lane masks on KHR
 subgroups, `FSWZADD` (with `.NDV`), `BAR.SYNC`, `ATOM` / `RED` / `ATOMS` (global through per-op helpers on the storage
