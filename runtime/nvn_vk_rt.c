@@ -537,12 +537,13 @@ static const char k_fwd_comp[] =
     "    g += q.rgb * w; ws += w;\n  }\n  g = max(g / ws, vec3(0.0));\n  if (any(isnan(g)) || any(isinf(g))) g = vec3(0.0);\n"
     "  float ao = clamp(textureLod(gb, uv, 0.0).r, 0.0, 1.0);\n  ao = mix(1.0, ao, u.k.x);\n"
     "  vec3 c = max(a.rgb, vec3(0.0));\n  float la = dot(c, vec3(0.3, 0.6, 0.1)), lg = dot(g, vec3(0.3, 0.6, 0.1));\n"
-    "  vec3 bounce = c * g / max(la + lg, 1e-6);\n"
+    "  vec3 tint = clamp(g / max(lg, 1e-6), vec3(0.6), vec3(1.6));\n"      /* how far the bounce may shift a pixel's hue: Chapter 2's red smoke turned Shinjuku pink */
+    "  vec3 bounce = c * tint * (lg / max(la + lg, 1e-6));\n"
     "  if (u.k.z > 0.5 && (lg > 0.0 || mode == 11)) {\n"      /* the pixel's own material where the eye ray finds it in the structure: albedo x incoming light */
     "    vec3 e = vec3((uv.x * 2.0 - 1.0 + u.pr.z) / u.pr.x, (1.0 - uv.y * 2.0 + u.pr.w) / u.pr.y, -1.0);\n    float el = length(e), want = L * el;\n    e /= el;\n"
     "    rayQueryEXT q;\n    RT_TRACE(q, gl_RayFlagsOpaqueEXT, 0x01u, vec3(0.0), max(0.0, want * 0.975 - 0.005), e, want * 1.025 + 0.005);\n"
     "    if (rayQueryGetIntersectionTypeEXT(q, true) != gl_RayQueryCommittedIntersectionNoneEXT) { int hp = RT_HIT_PRIM(q);\n"
-    "      if (int(vb[hp * 6 + 1].z) > 0 && vb[hp * 6 + 1].w > 0.5 && hp < int(u.k.w)) { vec3 al = albedo(hp, rayQueryGetIntersectionBarycentricsEXT(q, true), vb[hp * 6].w); bounce = al * g;\n"
+    "      if (int(vb[hp * 6 + 1].z) > 0 && vb[hp * 6 + 1].w > 0.5 && hp < int(u.k.w)) { vec3 al = albedo(hp, rayQueryGetIntersectionBarycentricsEXT(q, true), vb[hp * 6].w); bounce = al * tint * lg;\n"
     "        if (mode == 11) { imageStore(o0, p, vec4(al / max(dot(al, vec3(0.3, 0.6, 0.1)), 1e-3) * la, a.a)); return; } } }\n"
     "    if (mode == 11) { imageStore(o0, p, vec4(vec3(la) * vec3(1.0, 0.0, 1.0), a.a)); return; }\n  }\n"
     "  vec3 outc = c * ao + u.k.y * bounce;\n"

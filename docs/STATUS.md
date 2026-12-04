@@ -2749,7 +2749,8 @@ gives the backend a second path:
   `WT_RT_PT_BOUNCES` (3) bounces out to `WT_RT_PT_DIST` (80), the sun as a directional lamp at hidden hits (`c5[0..2]`, 350
   in Shinjuku, 300 in Shibuya, / pi), the sky term (`WT_RT_PT_ENV`), plus occlusion and sun shadows. A hidden hit gives at most
   2x the scene's average (`WT_RT_GI_CLAMP`, 8 for deferred games): the sun's full colour lit them far above an overcast
-  scene (about 6-9) and turned Shinjuku's buildings pink. No reflections (no roughness on the
+  scene (about 6-9). The bounce may shift a pixel's hue by at most 0.6-1.6x per channel (`k_fwd_comp`): the red "strands of
+  fate" smoke of Chapter 2's cutscene turned the whole street pink. No reflections (no roughness on the
   screen).
 - **Albedo**: the materials' unit 0 in an sRGB format, noted per mesh by its first index's byte address, index count and base
   vertex (`rt_ib_key`; the opaque pass is indirect draws, read in `rt_note_indirect`). Most pre-pass stages output no UV, so
@@ -2765,8 +2766,10 @@ gives the backend a second path:
   with the vertex stage's own UV (out_attr1). Hair cards and foliage no longer block light as whole quads. About 20 such
   draws a frame in Chapter 2; the bounce trace went from 1.1 to 1.5 ms.
 
-**Measured** (RX 9070 XT, RADV, 1600x896, the Chapter 2 save of `~/.cache/wt-156`, `WT_VK_PASSTIME`): 60 fps held in all
-runs. Path tracing adds 8.7 ms of GPU a frame: capture 1.3, the casters 1.1, bottom levels 1.5, top level 0.2, the sun 0.6,
+**Run** in path tracing on an RX 9070 XT (RADV, 1600x900): Chapter 1 Shibuya (57 fps average; its 1% lows of 31 are the street's
+first load), the Chapter 1 Gomorrah ride (`phase p100_GomoraSlider1`, 59), Chapter 2 Shinjuku (60), the Gates of Hell
+training room (`phase p9a0_training`, 60) and Chapter 6's boss (`phase p2c0_Boss_battle_game`, 60): no lost device, no GPU
+reset. **Measured** (the Chapter 2 save of `~/.cache/wt-156`, `WT_VK_PASSTIME`): 60 fps held in all runs. Path tracing adds 8.7 ms of GPU a frame: capture 1.3, the casters 1.1, bottom levels 1.5, top level 0.2, the sun 0.6,
 occlusion 1.1 (4 rays; 3.2 with 8), bounce light 2.7 (3 bounces), the rest 0.2. Hybrid's one bounce took 1.1 ms (a run
 with 8 occlusion rays), so hybrid is about 7 ms. `WT_RT_DEBUG=2` shows the game's picture on the left half, ours on the
 right, in the same frame (separate runs drift apart in the cutscene).
