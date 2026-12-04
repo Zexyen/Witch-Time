@@ -219,11 +219,11 @@ static int g_b_on[2];                                      /* saved */
 __attribute__((constructor)) static void pcmenu_env(void) {
     for (int i = 0; i < NROW; i++) g_env_set[i] = k_rows[i].env && getenv(k_rows[i].env) != NULL;
 }
-/* [witchtime] Android: no window, keyboard, mouse, upscaler libraries or HDR desktop there, so their rows are in neither this panel nor
- * the Options tab (options_row.c). kb_controls is the only way to the keys' page. The keys of graphics.ini still work. */
+/* [witchtime] Android: no window, keyboard, mouse, upscaler libraries or HDR desktop there, and the picture always fills the screen (gfx_options.c), so their rows are in neither this panel nor
+ * the Options tab (options_row.c). kb_controls is the only way to the keys' page. */
 int pcmenu_key_hidden(const char *key) {
 #ifdef __ANDROID__
-    static const char *const k[] = {"window", "size", "upscaler", "sharpness", "frame_generation", "frame_generator", "frame_generation_hud", "hdr", "hdr_paper_white", "hdr_peak", "kb_controls"};
+    static const char *const k[] = {"window", "size", "upscaler", "sharpness", "frame_generation", "frame_generator", "frame_generation_hud", "hdr", "hdr_paper_white", "hdr_peak", "aspect", "aspect_ratio", "hud_area", "kb_controls"};
     for (size_t i = 0; i < sizeof k / sizeof k[0]; i++) if (!strcmp(key, k[i])) return 1;
 #else
     (void)key;
@@ -1107,6 +1107,9 @@ void pcmenu_hint(void) {                                   /* nnfs.c, a guest th
         ms = e ? atoi(e) * 1000 : 8000;
         gfx_ini_get("pause_hint", when, sizeof when);
         if (!_stricmp(when, "off")) ms = 0;
+#ifdef __ANDROID__
+        ms = 0;                                            /* [witchtime] Android: no hint (no F1 there; the Options tab leads to the panel) */
+#endif
     }
     if (g_open || !ms || (shown && _stricmp(when, "always"))) return;
     shown = 1;
