@@ -28,12 +28,12 @@
  *            window title shows the active mode. WT_RT_CMD=<file> supports scripted commands (bake, reload, shot,
  *            log, depth).
  *
- * TEST switches: WT_RT_AO=0, WT_RT_SHADOWS=0, WT_RT_GI=0, WT_RT_REFL=0, WT_RT_PT=0/1, WT_RT_ALT=<n>,
+ * TEST switches: WT_RT_AO=0, WT_RT_SHADOWS=0, WT_RT_GI=0, WT_RT_REFL=0, WT_RT_PT=0/1, WT_RT_ALT=<n> (WT_RT_ALT_HAND=1: only the hand lights toggle; WT_RT_ALT_SET=<name>=<v>: only that setting),
  *   WT_RT_SHADOW_RAYS (2), WT_RT_SHADOW_SOFT (0.03), WT_RT_GI_RAYS (2), WT_RT_GI_DIST (8), WT_RT_GI_STRENGTH (1),
  *   WT_RT_GI_CLAMP (8), WT_RT_GI_BLEND (0.05), WT_RT_GI_UNIT (0), WT_RT_GI_HIDDEN (1), WT_RT_PT_DIST (80),
  *   WT_RT_PT_BOUNCES (3), WT_RT_PT_SOFT (0.03), WT_RT_PT_ENV (0.12), WT_RT_EMIT (1), WT_RT_BAKE (1),
  *   WT_RT_STATIC_CACHE (1), WT_RT_AS_QUAL (0), WT_RT_LAMPLOG=1, WT_RT_LBDUMP=<run>, WT_RT_LIGHT_ONLY=<i>,
- *   WT_RT_GIDUMP=<run>, WT_RT_DUMP=<run>, WT_RT_RAYS (8), WT_RT_RADIUS (1), WT_RT_POWER (1),
+ *   WT_RT_GIDUMP=<run>, WT_RT_DUMP=<run>, WT_RT_RAYS (8), WT_RT_RADIUS (1), WT_RT_POWER (1), WT_RT_SKY_GROUND (1: the sky visibility's below-horizon reach, 0 = whole radius), WT_RT_SUN_TMIN (0.03), WT_RT_CHAR_SKY (0: characters keep the game's sky light), WT_RT_CHAR_SUN (0: characters keep the game's shadow),
  *   WT_RT_DEBUG (1: no AO fallback, 2: split screen, 3: build only, 4: normal agreement, 5: face normals,
  *   6: GI only, 7: eye-ray albedo, 8: RT lamp evaluation in place of game diffuse light). */
 
@@ -187,12 +187,19 @@ static int game_rt_area(uint32_t a[2]) { a[0] = a[1] = 0; return 0; }      /* [w
 #endif
 
 static float rt_env(const char *name, float def) {
-    static struct { const char *k; float v; } c[64]; static int n;
-    for (int i = 0; i < n; i++) if (c[i].k == name || !strcmp(c[i].k, name)) return c[i].v;
+    static struct { const char *k; float v; int set; } c[64]; static int n;      /* an unset name gives the caller's default each time (some follow the game, WT_RT_SUN_DENSITY) */
+    {   /* TEST ONLY: WT_RT_ALT_SET=<name>=<value> with WT_RT_ALT=<n>: the "off" blocks keep ray tracing on and read <name> as <value>
+         * (only names read every frame; those folded into rt_mode once, such as WT_RT_SHADOWS, do not change) */
+        static char an[64]; static float av; static int alt = -1;
+        if (alt < 0) { const char *e = getenv("WT_RT_ALT_SET"), *q = e ? strchr(e, '=') : NULL; const char *a = getenv("WT_RT_ALT"); alt = 0;
+                       if (q && q > e && q - e < (int)sizeof an && a && atoi(a) > 0) { memcpy(an, e, (size_t)(q - e)); an[q - e] = 0; av = (float)atof(q + 1); alt = atoi(a); } }
+        if (alt > 0 && (F.frame / alt) % 2 && !strcmp(name, an)) return av;
+    }
+    for (int i = 0; i < n; i++) if (c[i].k == name || !strcmp(c[i].k, name)) return c[i].set ? c[i].v : def;
     const char *e = getenv(name);
-    float v = e && e[0] ? (float)atof(e) : def;
-    if (n < 64) { c[n].k = name; c[n].v = v; n++; }
-    return v;
+    int set = e && e[0];
+    if (n < 64) { c[n].k = name; c[n].v = set ? (float)atof(e) : 0.0f; c[n].set = set; n++; }
+    return set ? (float)atof(e) : def;
 }
 static int rt_on(void) { return H.ext && H.ok >= 0; }
 /* [witchtime] The scene camera of this frame, from the pre-pass draw being recorded: its vertex stage's c3 (constant buffer
@@ -213,14 +220,16 @@ static int rt_cam_from_c3(RtCam *cam) {
  * F6 steps through path tracing, hybrid, occlusion, shadows, GI, GI + reflections, and off live. */
 extern const char *display_title_note;             /* display.c */
 extern volatile LONG pcmenu_rt_key;                /* pcmenu.c pcmenu_gate: F6 presses, read on the pad's thread */
-static int g_rt_mode = -1, g_rt_alt;
+static int g_rt_mode = -1, g_rt_alt, g_rt_alt_hand;
+static int rt_alt_off(void) { return g_rt_alt > 0 && (F.frame / g_rt_alt) % 2; }
 static int rt_mode(void) {
     if (g_rt_mode < 0) {
         g_rt_mode = (rt_env("WT_RT_AO", 1.0f) != 0.0f) | (rt_env("WT_RT_SHADOWS", 1.0f) != 0.0f) << 1 | (rt_env("WT_RT_GI", 1.0f) != 0.0f) << 2 | (rt_env("WT_RT_REFL", 1.0f) != 0.0f) << 3;
         if (rt_env("WT_RT_PT", gfx_options()->ray_tracing == 2 ? 0.0f : 1.0f) != 0.0f) g_rt_mode = 28;
         g_rt_alt = (int)rt_env("WT_RT_ALT", 0.0f);
+        g_rt_alt_hand = rt_env("WT_RT_ALT_HAND", 0.0f) != 0.0f || getenv("WT_RT_ALT_SET");      /* TEST ONLY: the "off" blocks drop only the hand-placed lights (or change one setting, rt_env) */
     }
-    return g_rt_alt > 0 && (F.frame / g_rt_alt) % 2 ? 0 : g_rt_mode;
+    return rt_alt_off() && !g_rt_alt_hand ? 0 : g_rt_mode;
 }
 static void rt_off(const char *why) { printf("nvn_vk_rt: ray tracing is off: %s\n", why); fflush(stdout); H.ok = -1; }
 
@@ -392,6 +401,8 @@ static const char k_rt_trace[] =
     "  if (rayQueryGetIntersectionTypeEXT(q, true) == gl_RayQueryCommittedIntersectionNoneEXT || abs(t - want) > 0.02 * want + 0.002) {\n"
     "    imageStore(o0, p, vec4(mode == 1 ? 1.0 : g, -L, 0.0, 0.0)); return;\n  }\n"         /* the visible surface is not in the structure: the game's own value */
     "  int i = RT_HIT_PRIM(q) * 6;\n"
+    "  bool dyn = u.k.w > 0.5 && RT_HIT_PRIM(q) >= int(u.k.w);\n"      /* [witchtime] k.w: the static triangles' count in the sky pass: past it a character (or another moving thing) */
+    "  if (dyn && u.k.z <= 0.0) { imageStore(o0, p, vec4(1.0, L, 0.0, 0.0)); return; }\n"
     "  vec3 a = vb[i].xyz, b = vb[i + 2].xyz, c = vb[i + 4].xyz;\n"
     "  vec3 n = normalize(mat3(rayQueryGetIntersectionObjectToWorldEXT(q, true)) * cross(b - a, c - a));\n  if (dot(n, dir) > 0.0) n = -n;\n"
     "  vec3 o = dir * t + n * (0.002 * t + 0.0005);\n"
@@ -404,10 +415,11 @@ static const char k_rt_trace[] =
     "  for (int s = 0; s < N; s++) {\n"
     "    float r1 = fract(r0 + float(s) * 0.618034), r2 = (float(s) + fract(r0 * 7.0 + 0.5)) / float(N), ph = 6.2831853 * r1, sr = sqrt(r2);\n"
     "    vec3 rd = tx * cos(ph) * sr + ty * sin(ph) * sr + n * sqrt(1.0 - r2);\n"
-    "    rayQueryEXT a2;\n    RT_TRACE(a2, gl_RayFlagsOpaqueEXT | gl_RayFlagsTerminateOnFirstHitEXT, 0x01u, o, 0.0, rd, u.k.x);\n"
+    "    float tl = u.up.w > 0.0 && dot(rd, u.up.xyz) < 0.0 ? min(u.k.x, u.up.w) : u.k.x;\n"      /* [witchtime] up.w: below the horizon only near hits count (the game's light probe holds the ground) */
+    "    rayQueryEXT a2;\n    RT_TRACE(a2, gl_RayFlagsOpaqueEXT | gl_RayFlagsTerminateOnFirstHitEXT, 0x01u, o, 0.0, rd, tl);\n"
     "    if (rayQueryGetIntersectionTypeEXT(a2, true) == gl_RayQueryCommittedIntersectionNoneEXT) vis += 1.0;\n"
-    "    else { float f = rayQueryGetIntersectionTEXT(a2, true) / u.k.x; vis += f * f; }\n"
-    "  }\n  imageStore(o0, p, vec4(pow(vis / float(N), u.k.y), L, 0.0, 0.0));\n}\n";
+    "    else { float f = rayQueryGetIntersectionTEXT(a2, true) / tl; vis += f * f; }\n"
+    "  }\n  float v = pow(vis / float(N), u.k.y);\n  imageStore(o0, p, vec4(dyn ? mix(1.0, v, u.k.z) : v, L, 0.0, 0.0));\n}\n";
 
 static const char k_rt_blur[] =
     "  vec2 c = texelFetch(ta, p, 0).rg;\n  if (c.g <= 0.0) { imageStore(o0, p, vec4(c.r)); return; }\n"
@@ -611,6 +623,10 @@ static const char k_sun[] =
     "  float L = u.ab.y / (u.ab.x + d);\n"
     "  vec3 P = vec3((uv.x * 2.0 - 1.0 + u.pr.z) / u.pr.x, (1.0 - uv.y * 2.0 + u.pr.w) / u.pr.y, -1.0) * L;\n"
     "  vec3 n = rt_decode_normal(uv), ld = normalize(u.k.xyz);\n  float vis = 1.0;\n"
+    "  if (u.pm[1].x > 0.5) {\n"      /* [witchtime] a character (past the static triangles, pm[1].x) keeps the game's mask: its close-up map and the skin's softening */
+    "    float want = length(P);\n    rayQueryEXT q0;\n    RT_TRACE(q0, gl_RayFlagsOpaqueEXT, 0x01u, vec3(0.0), max(0.0, want * 0.975 - 0.005), P / want, want * 1.025 + 0.005);\n"
+    "    if (rayQueryGetIntersectionTypeEXT(q0, true) != gl_RayQueryCommittedIntersectionNoneEXT && abs(rayQueryGetIntersectionTEXT(q0, true) - want) <= 0.02 * want + 0.002 && RT_HIT_PRIM(q0) >= int(u.pm[1].x)) { imageStore(o0, p, gm); return; }\n"
+    "  }\n"
     "  if (dot(n, ld) > 0.0) {\n"
     "    vec3 o = P + n * (0.004 * L + 0.003);\n"
     "    vec3 tx = normalize(abs(ld.y) < 0.99 ? cross(ld, vec3(0.0, 1.0, 0.0)) : cross(ld, vec3(1.0, 0.0, 0.0))), ty = cross(ld, tx);\n"
@@ -618,7 +634,7 @@ static const char k_sun[] =
     "    int N = int(u.sz.z);\n    float hit = 0.0;\n"
     "    for (int s = 0; s < N; s++) {\n"
     "      float a = 6.2831853 * fract(r0 + float(s) * 0.618034), rr = u.k.w * sqrt((float(s) + fract(r0 * 7.0 + 0.5)) / float(N));\n"
-    "      rayQueryEXT q;\n      RT_TRACE(q, gl_RayFlagsOpaqueEXT | gl_RayFlagsTerminateOnFirstHitEXT, 0x07u, o, 0.0, normalize(ld + (tx * cos(a) + ty * sin(a)) * rr), u.pm[0].x);\n"
+    "      rayQueryEXT q;\n      RT_TRACE(q, gl_RayFlagsOpaqueEXT | gl_RayFlagsTerminateOnFirstHitEXT, 0x07u, o, min(max(u.pm[0].w, 0.0), 0.5 * u.pm[0].x), normalize(ld + (tx * cos(a) + ty * sin(a)) * rr), u.pm[0].x);\n"
     "      if (rayQueryGetIntersectionTypeEXT(q, true) != gl_RayQueryCommittedIntersectionNoneEXT) hit += 1.0;\n    }\n"
     "    vis = 1.0 - hit / float(N);\n  }\n"
     "  vis = 1.0 - (1.0 - vis) * clamp(u.pm[0].z, 0.0, 1.0);\n"      /* as dark as the game's own (receiver: 1 - pcf x density) */
@@ -834,7 +850,7 @@ static int rt_setup(void) {                        /* render thread, once */
             mod = module_from_glsl(5, body[p], what[p], &g_spv_unused);
         } else {
             FsrStr src = {0};
-            const char *mem = p == 2 ? "vec4 lp; mat4 lm;" : p >= 3 ? "vec4 k; mat4 pm;" : "vec4 k;", *fmt = p >= 3 ? "rgba16f" : "rg16f";
+            const char *mem = p == 2 ? "vec4 lp; mat4 lm;" : p >= 3 ? "vec4 k; mat4 pm;" : p == 0 ? "vec4 k; vec4 up;" : "vec4 k;", *fmt = p >= 3 ? "rgba16f" : "rg16f";
             const char *grd = "void main() {\n  ivec2 p = ivec2(gl_GlobalInvocationID.xy);\n  if (p.x >= int(u.sz.x) || p.y >= int(u.sz.y)) return;\n  vec2 uv = (vec2(p) + 0.5) / u.sz.xy;\n";
             int no_dbg = rt_env("WT_RT_DEBUG", 0.0f) == 0.0f;
             for (const char *c = k_rt_head; *c; c++) {
@@ -1791,13 +1807,15 @@ static void rt_run(float radius) {                 /* [witchtime] radius <= 0: W
         for (int i = 0; i < RT_N; i++) { if (H.img[i].vt) vt_garbage(H.img[i].vt); fsr_img(&H.img[i], VK_FORMAT_R16G16_SFLOAT, va->w, va->h, 1, 1); }
         H.w = va->w; H.h = va->h;
     }
-    float k[16] = {m[16], m[21], m[18], m[22], m[26], m[27], (float)(F.frame % 64), rt_env("WT_RT_DEBUG", 0.0f), (float)H.w, (float)H.h, rt_env("WT_RT_RAYS", GAME_RT_FORWARD ? 4.0f : 8.0f), 0.0f,      /* [witchtime] forward: at the scene's full size, 4 rays (3.2 ms with 8 at 1600x896 on an RX 9070 XT) */
-                   radius > 0.0f ? radius : rt_env("WT_RT_RADIUS", 1.0f), rt_env("WT_RT_POWER", 1.0f), 0.0f, 0.0f};
+    float k[20] = {m[16], m[21], m[18], m[22], m[26], m[27], (float)(F.frame % 64), rt_env("WT_RT_DEBUG", 0.0f), (float)H.w, (float)H.h, rt_env("WT_RT_RAYS", GAME_RT_FORWARD ? 4.0f : 8.0f), 0.0f,      /* [witchtime] forward: at the scene's full size, 4 rays (3.2 ms with 8 at 1600x896 on an RX 9070 XT) */
+                   radius > 0.0f ? radius : rt_env("WT_RT_RADIUS", 1.0f), rt_env("WT_RT_POWER", 1.0f),
+                   radius > 0.0f ? rt_env("WT_RT_CHAR_SKY", 0.0f) : 0.0f, radius > 0.0f && H.st.valid ? (float)(H.st.verts / 3) : 0.0f,      /* [14..15] the sky pass: how much of our sky visibility characters take (0: the game's own sky light), the static triangles' count */
+                   m[GAME_RT_Z_UP ? 2 : 1], m[GAME_RT_Z_UP ? 6 : 5], m[GAME_RT_Z_UP ? 10 : 9], radius > 0.0f ? rt_env("WT_RT_SKY_GROUND", 1.0f) : 0.0f};      /* [16..18] world up in view space; [19] the sky's below-horizon reach (0: the whole radius) */
     VkImageView dv = rt_view(H.depth, vd), av = GAME_RT_FORWARD ? H.white.all : rt_view(H.ao, va), gv = rt_view(H.gbuf, vg);      /* forward: where the surface is not in the structure, no occlusion */
     vt_layout(vd, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL); if (!GAME_RT_FORWARD) vt_layout(va, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL); vt_layout(vg, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     VkImageLayout al = GAME_RT_FORWARD ? VK_IMAGE_LAYOUT_GENERAL : va->layout;
     fsr_barrier(VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_SHADER_READ_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT);
-    rt_dispatch(0, dv, vd->layout, av, al, gv, vg->layout, H.img[RT_A].lvl[0], H.w, H.h, k, 64, NULL);
+    rt_dispatch(0, dv, vd->layout, av, al, gv, vg->layout, H.img[RT_A].lvl[0], H.w, H.h, k, 80, NULL);
     rt_dispatch(1, dv, vd->layout, av, al, gv, vg->layout, H.img[RT_B].lvl[0], H.w, H.h, k, 64, NULL);
     {   static LONG64 at = -2;
         if (at == -2) at = getenv("WT_RT_DUMP") ? atoll(getenv("WT_RT_DUMP")) : -1;
@@ -2101,7 +2119,7 @@ static void rt_lamps_upload(void) {
         if (H.nl_frame != F.frame) {               /* before this frame's first material (rt_pt_e): last frame's lights in this frame's view */
             H.nl = GAME_RT_FORWARD && H.c5_frame >= F.frame - 2 ? game_rt_lamps((const float *)H.c5, H.c5_n, H.cam.m, H.lamp, RT_LIGHTS, NULL) : 0; H.nl_frame = F.frame; }
         H.n_hand_at = H.nl;
-        rt_rooms_add(H.cam.m);
+        if (!(g_rt_alt_hand && rt_alt_off() && !getenv("WT_RT_ALT_SET"))) rt_rooms_add(H.cam.m);
         H.n_hand = H.nl - H.n_hand_at;
         float hdr[4] = {(float)H.nl, (rt_mode() & 16) ? rt_env("WT_RT_PT_ENV", 0.12f) * (GAME_RT_FORWARD ? 1.0f : 1.0f - (rt_bake() < 1.0f ? rt_bake() : 1.0f)) : 0.0f, rt_env("WT_RT_EMIT", 1.0f), rt_pt_patch() && H.e_bound >= F.frame - 1 ? 1.0f : 0.0f};      /* [witchtime] forward: no baked light to give way to, the sky term is the scene's average */
         memcpy(up, hdr, 16); memcpy(up + 4, H.lamp, sizeof H.lamp);
@@ -2392,7 +2410,8 @@ static void rt_sun(void) {
     if (!H.sunimg.vt || vm->w != H.sw || vm->h != H.sh) { if (H.sunimg.vt) vt_garbage(H.sunimg.vt); fsr_img(&H.sunimg, VK_FORMAT_R16G16B16A16_SFLOAT, vm->w, vm->h, 1, 1); H.sw = vm->w; H.sh = vm->h; }
     float k[32] = {m[16], m[21], m[18], m[22], m[26], m[27], (float)(F.frame % 64), rt_env("WT_RT_DEBUG", 0.0f), (float)vm->w, (float)vm->h, rt_env("WT_RT_SUN_RAYS", 2.0f), 0.0f,
                    H.sun_dir[0], H.sun_dir[1], H.sun_dir[2], rt_env("WT_RT_SUN_SOFT", 0.02f), rt_env("WT_RT_SUN_DIST", 1000.0f), rt_env("WT_RT_SUN_MIX", 1.0f) == 0.0f ? 1.0f : 0.0f,
-                   rt_env("WT_RT_SUN_DENSITY", H.sun_dens > 0.0f ? H.sun_dens : 1.0f)};      /* [18] = pm[0].z: the game's own shadow density */
+                   rt_env("WT_RT_SUN_DENSITY", H.sun_dens > 0.0f ? H.sun_dens : 1.0f), rt_env("WT_RT_SUN_TMIN", 0.03f)};      /* [18] = pm[0].z: the game's own shadow density; [19] = pm[0].w: hits nearer than this do not shadow (glasses on a cheek) */
+    k[20] = rt_env("WT_RT_CHAR_SUN", 0.0f) == 0.0f && H.st.valid ? (float)(H.st.verts / 3) : 0.0f;      /* pm[1].x: characters keep the game's shadow (WT_RT_CHAR_SUN=1: traced on them too) */
     VkImageView dv = rt_view(H.depth, vd), mv = rt_view(H.smask, vm);
     vt_layout(vd, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL); vt_layout(vm, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     fsr_barrier(VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,

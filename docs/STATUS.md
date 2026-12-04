@@ -2773,6 +2773,15 @@ gives the backend a second path:
   value); **S** (unit 30, after `rt_sun`) = the traced sun for `WT_RT_PT_BAKE=1`. Offline check: `tools/ptcheck.c` (above):
   2,335 of 2,758 patched in all four translator option sets, 0 glslang failures. Live (Shibuya, Shinjuku): 39 stages marked,
   54 variants translated, 60 fps. `WT_RT_DEBUG` 14: no sky, 15: sky only.
+- **Characters** keep the game's look. The materials hold no hero light (characters read the same sun, lamps and IBL as
+  Pbs00); the game's character treatment is in the shadows: the `_inset` receivers' close-up map and, in Skin2x / Hair2x,
+  a softening of the mask near the camera (c5[76..79]). Our trace undid both (her glasses and braids shadowed her cheek and
+  back, the sky visibility darkened her whole IBL), so a pixel whose surface is past the static triangles (a character or
+  another moving thing; a camera ray in `k_sun` and the sky pass of `k_rt_trace`) keeps the game's mask
+  (`WT_RT_CHAR_SUN=1`: traced) and its sky light (`WT_RT_CHAR_SKY`, 0..1 of ours); our bounce still lights it. Sky rays
+  below the horizon count only hits within `WT_RT_SKY_GROUND` (1): the game's light probe holds the ground already. Sun rays
+  skip hits nearer than `WT_RT_SUN_TMIN` (0.03). Shibuya, the centre of the picture PT / game: 0.83 before, 0.96 to 1.01
+  after, same frame rate.
 - **The game's own lights**: fragment c5 of an opaque material holds c5[67] records of 64 bytes from byte 0x190 (at most 32),
   world space, fp16 colours in the sun's units (the materials multiply by 1/pi). `game_rt_lamps` decodes them (sphere, spot,
   capsule, box, projector; falloffs as the game's, `b3_lamp` in `k_rt_head`) into lamps for the bounce light, shadowed.
