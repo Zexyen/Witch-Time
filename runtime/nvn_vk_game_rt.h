@@ -12,7 +12,8 @@
  * Facts and evidence: docs/STATUS.md "Ray tracing and path tracing". */
 
 #define GAME_RT_FORWARD 1                          /* forward path in nvn_vk_rt.c (rt_forward) */
-#define GAME_RT_CASTER_VP_UBO 5                    /* a shadow caster's light view-projection: c8 (R.ubo[0][5]), rows */
+#define GAME_RT_CASTER_VP_UBO 5                    /* a shadow caster's light view-projection: c8 (R.ubo[0][5]) */
+#define GAME_RT_CASTER_VP_ROWS 1                   /* stored by rows: gl_Position.x = dot(c8[0..3], (world, 1)) (the casters' vertex stages) */
 #define GAME_RT_SIG_C3 0                           /* c3 holds only the camera (no model matrix): not part of a static draw's signature */
 
 /* GLSL sampler type for the "normal G-buffer" (binding 6 in k_rt_head): here the scene's depth itself. */

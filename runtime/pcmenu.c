@@ -227,7 +227,7 @@ __attribute__((constructor)) static void pcmenu_env(void) {
  * the Options tab (options_row.c). kb_controls is the only way to the keys' page. */
 int pcmenu_key_hidden(const char *key) {
 #ifdef __ANDROID__
-    static const char *const k[] = {"window", "size", "upscaler", "sharpness", "frame_generation", "frame_generator", "frame_generation_hud", "hdr", "hdr_paper_white", "hdr_peak", "aspect", "aspect_ratio", "hud_area", "kb_controls"};
+    static const char *const k[] = {"window", "size", "upscaler", "sharpness", "frame_generation", "frame_generator", "frame_generation_hud", "hdr", "hdr_paper_white", "hdr_peak", "aspect", "aspect_ratio", "hud_area", "kb_controls", "ray_tracing"};      /* ray_tracing: no F6 key, never run on a phone GPU */
     for (size_t i = 0; i < sizeof k / sizeof k[0]; i++) if (!strcmp(key, k[i])) return 1;
 #else
     (void)key;

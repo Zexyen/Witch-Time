@@ -157,6 +157,9 @@ static inline float rt_shadow_near_d(Tex *sm) {
 #ifndef GAME_RT_CASTER_VP_UBO
 #define GAME_RT_CASTER_VP_UBO 0                    /* [witchtime] the vertex constant block (R.ubo[0][n]) holding a shadow caster's light view-projection */
 #endif
+#ifndef GAME_RT_CASTER_VP_ROWS
+#define GAME_RT_CASTER_VP_ROWS 0                   /* [witchtime] 1: that matrix is stored row by row (clip[r] = dot(q[r * 4 ..], position)); 0: Luigi's Mansion 3's row-vector layout */
+#endif
 #ifndef GAME_RT_SIG_C3
 #define GAME_RT_SIG_C3 1                           /* [witchtime] 0: c3 is only the camera, kept out of a static draw's signature */
 #endif
@@ -966,15 +969,16 @@ static void rt_record(int kind, VStage *vs, const BufRef *bufs, uint32_t vnb, co
         rd->l = rt_light_of(R.depth.tex, 0);
         const float *q = (const float *)P(R.ubo[0][GAME_RT_CASTER_VP_UBO].addr);
         double lvp[16], inv[16];
-        for (int r = 0; r < 4; r++) for (int c = 0; c < 4; c++) lvp[r * 4 + c] = q[c * 4 + r];
+        for (int r = 0; r < 4; r++) for (int c = 0; c < 4; c++) lvp[r * 4 + c] = GAME_RT_CASTER_VP_ROWS ? q[r * 4 + c] : q[c * 4 + r];
         fsr_inv4(lvp, inv);
         for (int r = 0; r < 4; r++) for (int c = 0; c < 4; c++) rd->m[c * 4 + r] = (float)inv[r * 4 + c];
     }
     H.open = kind;
 }
 /* [witchtime] an indexed draw's mesh by its first index's byte address and its index count: the same in the pre-pass (direct
- * draws) and in the material pass (indirect records), and from frame to frame (unlike the rotating constant blocks) */
-static uint64_t rt_ib_key(uint64_t first_byte, uint32_t count) { uint64_t k = (first_byte * 0x9e3779b97f4a7c15ull) ^ ((uint64_t)count << 40) ^ 0x5bd1e995ull; return k ? k : 1; }
+ * draws) and in the material pass (indirect records), and from frame to frame (unlike the rotating constant blocks); with the base
+ * vertex, as meshes may share an index range */
+static uint64_t rt_ib_key(uint64_t first_byte, uint32_t count, int32_t base) { uint64_t k = (first_byte * 0x9e3779b97f4a7c15ull) ^ ((uint64_t)count << 40) ^ ((uint64_t)(uint32_t)base * 0xff51afd7ed558ccdull) ^ 0x5bd1e995ull; return k ? k : 1; }
 static uint64_t rt_mesh_key(uint32_t count, uint32_t first, int32_t base) {
     for (uint32_t sm = R.vi_streams & 0xffffu; sm; sm &= sm - 1) {
         int i = __builtin_ctz(sm);
@@ -1029,13 +1033,13 @@ static void rt_note_indirect(const uint8_t *rec, unsigned n, unsigned stride, un
     for (unsigned k = 0; k < n; k++) {
         uint32_t d[5]; memcpy(d, rec + (uint64_t)k * stride, sz);
         if (!d[0]) continue;
-        uint64_t key = rt_ib_key(ib + ((uint64_t)d[2] << t), d[0]);
+        uint64_t key = rt_ib_key(ib + ((uint64_t)d[2] << t), d[0], (int32_t)d[3]);
         RtMat *m = rt_mat_at(key, 1);
         if (m) { m->key = key; m->t = tex; m->frame = F.frame; }
     }
 }
 static void rt_commit(int indexed, VkBuffer ib, VkDeviceSize iboff, VkIndexType it, uint32_t count, uint32_t inst, uint32_t first, int32_t base, uint32_t first_inst, VRes *ikept, uint64_t ib_addr) {
-    uint64_t key = !(H.mat_pending || H.open == 1) ? 0 : indexed && ib_addr ? rt_ib_key(ib_addr + ((uint64_t)first << (it == VK_INDEX_TYPE_UINT8_EXT ? 0 : it == VK_INDEX_TYPE_UINT16 ? 1 : 2)), count) : rt_mesh_key(count, first, base);
+    uint64_t key = !(H.mat_pending || H.open == 1) ? 0 : indexed && ib_addr ? rt_ib_key(ib_addr + ((uint64_t)first << (it == VK_INDEX_TYPE_UINT8_EXT ? 0 : it == VK_INDEX_TYPE_UINT16 ? 1 : 2)), count, base) : rt_mesh_key(count, first, base);
     if (H.mat_pending) {
         RtMat *m = key ? rt_mat_at(key, 1) : NULL;
         if (m) { m->key = key; m->t = H.mat_pending; m->frame = F.frame; }
@@ -1852,7 +1856,9 @@ static void rt_gi(VStage *fs) {
         cmd_begin(); }
     pt_mark(1, 1, 0, 0x11e, 0, 0, 1);
     if (!H.gic.vt || vl->w != H.cw || vl->h != H.ch) {
-        if (H.gic.vt) { vt_garbage(H.gic.vt); vt_garbage(H.rfc.vt); for (int i = 0; i < 3; i++) vt_garbage(H.pt[i].vt); }
+        if (H.gic.vt) vt_garbage(H.gic.vt);      /* [witchtime] rt_forward makes H.gic alone (occlusion only): the others may not exist */
+        if (H.rfc.vt) vt_garbage(H.rfc.vt);
+        for (int i = 0; i < 3; i++) if (H.pt[i].vt) vt_garbage(H.pt[i].vt);
         fsr_img(&H.gic, VK_FORMAT_R16G16B16A16_SFLOAT, vl->w, vl->h, 1, 1); H.cw = vl->w; H.ch = vl->h; H.gic_new = 1; H.pt_new = 1;
         fsr_img(&H.rfc, VK_FORMAT_R16G16B16A16_SFLOAT, vl->w, vl->h, 1, 1);
         for (int i = 0; i < 3; i++) fsr_img(&H.pt[i], VK_FORMAT_R16G16B16A16_SFLOAT, vl->w, vl->h, 1, 1);
@@ -2075,6 +2081,7 @@ static void rt_forward(VStage *fs) {
     VkImageView dv = rt_view(H.depth, vd), cv = rt_view(H.scene, vc);
     vt_layout(vd, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL); vt_layout(vc, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     fsr_barrier(VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_SHADER_READ_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT);
+    if (!H.mset_cur) rt_mats_set();               /* k_fwd_comp uses set 1 (albedo()): bound even before the first bounce light run */
     g_rt_ta = have_gi ? H.gi[3].all : H.zero.all;
     rt_dispatch(11, dv, vd->layout, cv, vc->layout, k[12] > 0.0f ? H.img[RT_B].all : H.white.all, VK_IMAGE_LAYOUT_GENERAL, H.gic.lvl[0], vc->w, vc->h, k, 128, NULL);
     g_rt_ta = VK_NULL_HANDLE;
@@ -2139,7 +2146,7 @@ static void rt_draw(VStage *fs, int potential) {
             H.scene = c; H.scene_frame = F.frame;
             if (game_rt_is_material_draw(fs, c)) {
                 H.mat_pending = game_rt_material_albedo(fs);      /* recorded by rt_commit / rt_note_indirect */
-                if (H.smask_frame == F.frame && H.sun_ran != F.frame && (rt_mode() & 18)) { H.sun_late++; H.sun_ran = F.frame; }      /* the mask was read before rt_sun could run */
+                if (potential && H.smask_frame == F.frame && H.sun_ran != F.frame && (rt_mode() & 18)) { H.sun_late++; H.sun_ran = F.frame; }      /* the mask is read by a draw rt_sun cannot run before (a direct one gets rt_sun below) */
                 if (H.sun_colf != F.frame && game_rt_sun_colour(H.sun_col)) H.sun_colf = F.frame;
             }
         }
