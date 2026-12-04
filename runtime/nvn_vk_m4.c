@@ -686,22 +686,31 @@ static void vlay_load(void) {                      /* start-up, before pipes.bin
         if (fp) { for (LONG i = 0; i < g_nvlay; i++) { uint32_t magic = VLAY_MAGIC; fwrite(&magic, 4, 1, fp); fwrite(g_vlay[i], sizeof(VLay), 1, fp); } fclose(fp); }
     }
 }
-/* The number of a draw's vertex layout (render thread and the look-ahead). The draw before is compared first: most draws
- * repeat its layout. */
+/* The number of a draw's vertex layout (render thread and the look-ahead). Each thread keeps the last 16 layouts it met,
+ * found by a hash of the words in use: the table's lock and the hash over all 400 bytes only for a layout not among them
+ * (it was 5 % of the render thread on an AYN Thor: a memset, a compare of 400 bytes and two thread-local lookups a draw,
+ * the lock and the hash whenever two layouts took turns). */
 static uint32_t vlay_number(const VkVertexInputBindingDescription2EXT *bd, uint32_t nb, const VkVertexInputAttributeDescription2EXT *ad, uint32_t na) {
+    static _Thread_local struct { VLay l; uint32_t n; } seen[16];
     VLay l;
-    memset(&l, 0, sizeof l);
+    uint64_t h = (uint64_t)nb << 32 | na;
     l.nb = nb; l.na = na;
-    for (uint32_t i = 0; i < nb; i++) { l.b[i].stride = bd[i].stride; l.b[i].divisor = bd[i].inputRate == VK_VERTEX_INPUT_RATE_INSTANCE ? bd[i].divisor : 0; }
-    for (uint32_t i = 0; i < na; i++) { l.a[i].location = ad[i].location; l.a[i].binding = ad[i].binding; l.a[i].format = (uint32_t)ad[i].format; l.a[i].offset = ad[i].offset; }
-    static _Thread_local VLay last;
-    static _Thread_local uint32_t last_n;
-    if (last_n && !memcmp(&last, &l, sizeof l)) return last_n;
+    for (uint32_t i = 0; i < nb; i++) {
+        l.b[i].stride = bd[i].stride; l.b[i].divisor = bd[i].inputRate == VK_VERTEX_INPUT_RATE_INSTANCE ? bd[i].divisor : 0;
+        h = (h ^ ((uint64_t)l.b[i].stride << 32 | l.b[i].divisor)) * 0x9E3779B97F4A7C15ULL;
+    }
+    for (uint32_t i = 0; i < na; i++) {
+        l.a[i].location = ad[i].location; l.a[i].binding = ad[i].binding; l.a[i].format = (uint32_t)ad[i].format; l.a[i].offset = ad[i].offset;
+        h = (h ^ ((uint64_t)(l.a[i].location | l.a[i].binding << 8 | l.a[i].offset << 16) << 32 | l.a[i].format)) * 0x9E3779B97F4A7C15ULL;
+    }
+    __typeof__(&seen[0]) e = &seen[(h >> 60) & 15];
+    if (e->n && e->l.nb == nb && e->l.na == na && !memcmp(e->l.b, l.b, nb * sizeof l.b[0]) && !memcmp(e->l.a, l.a, na * sizeof l.a[0])) return e->n;
+    memset(&l.b[nb], 0, (17 - nb) * sizeof l.b[0]); memset(&l.a[na], 0, (16 - na) * sizeof l.a[0]);      /* the table's hash and file take all 400 bytes */
     EnterCriticalSection(&g_vlay_lock);
     uint32_t n = vlay_add(&l, fnv(0xcbf29ce484222325ULL, &l, sizeof l), 1);
     g_vlay_lookups++;
     LeaveCriticalSection(&g_vlay_lock);
-    last = l; last_n = n;
+    e->l = l; e->n = n;
     return n;
 }
 /* The vertex input state of a pipeline of layout n (pipe_build, without the extension). */

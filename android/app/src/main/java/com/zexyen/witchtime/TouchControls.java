@@ -4,10 +4,12 @@ import android.content.Context;
 import android.graphics.Canvas;
 import android.graphics.Paint;
 import android.hardware.input.InputManager;
+import android.view.DisplayCutout;
 import android.view.InputDevice;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.View;
+import android.view.WindowInsets;
 
 import java.io.BufferedReader;
 import java.io.File;
@@ -58,13 +60,15 @@ public class TouchControls extends View implements InputManager.InputDeviceListe
     private final Stick move = new Stick(), look = new Stick();
     private final Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG), line = new Paint(Paint.ANTI_ALIAS_FLAG), text = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final float dp;
+    private float u;                                     // pixels per layout dp: dp, less on a screen too short or narrow for the layout
+    private int cutL, cutT, cutR, cutB;                  // the display cutout's safe insets: the controls stay clear of it
     private final File config;
     private boolean registered;
 
     public TouchControls(Context c, File config) {
         super(c);
         this.config = config;
-        dp = c.getResources().getDisplayMetrics().density;
+        dp = u = c.getResources().getDisplayMetrics().density;
         line.setStyle(Paint.Style.STROKE); line.setStrokeWidth(2 * dp); line.setColor(0x99ffffff);
         text.setColor(0xddffffff); text.setTextAlign(Paint.Align.CENTER); text.setTextSize(15 * dp); text.setFakeBoldText(true);
         ((InputManager) c.getSystemService(Context.INPUT_SERVICE)).registerInputDeviceListener(this, null);
@@ -112,14 +116,34 @@ public class TouchControls extends View implements InputManager.InputDeviceListe
         invalidate();
     }
 
-    private float bx(Button b) {
-        if (b.x < 0) return getWidth() / 2f + (b.right ? 60 : -60) * dp;
-        return b.right ? getWidth() - b.x * dp : b.x * dp;
+    /** the layout needs 400 x 700 dp (its top and bottom rows, its left and right clusters and - + apart): a shorter or
+     *  narrower screen (a foldable's cover screen) gets it smaller, at most down to 0.6 */
+    static float fit(float w, float h, float dp) {
+        return Math.max(0.6f, Math.min(1f, Math.min(h / (400f * dp), w / (700f * dp))));
     }
-    private float by(Button b) { return b.bottom ? getHeight() - b.y * dp : b.y * dp; }
+    @Override
+    protected void onSizeChanged(int w, int h, int ow, int oh) {
+        u = dp * fit(w - cutL - cutR, h - cutT - cutB, dp);
+        text.setTextSize(15 * u);
+    }
+    @Override
+    public WindowInsets onApplyWindowInsets(WindowInsets in) {
+        DisplayCutout d = in.getDisplayCutout();
+        cutL = d == null ? 0 : d.getSafeInsetLeft(); cutT = d == null ? 0 : d.getSafeInsetTop();
+        cutR = d == null ? 0 : d.getSafeInsetRight(); cutB = d == null ? 0 : d.getSafeInsetBottom();
+        onSizeChanged(getWidth(), getHeight(), 0, 0);
+        invalidate();
+        return super.onApplyWindowInsets(in);
+    }
+
+    private float bx(Button b) {
+        if (b.x < 0) return (cutL + getWidth() - cutR) / 2f + (b.right ? 60 : -60) * u;
+        return b.right ? getWidth() - cutR - b.x * u : cutL + b.x * u;
+    }
+    private float by(Button b) { return b.bottom ? getHeight() - cutB - b.y * u : cutT + b.y * u; }
     private Button hit(float x, float y) {
         for (Button b : buttons) {
-            float dx = x - bx(b), dy = y - by(b), r = (b.r + 8) * dp;         // a little larger than drawn: fingers are wide
+            float dx = x - bx(b), dy = y - by(b), r = (b.r + 8) * u;         // a little larger than drawn: fingers are wide
             if (dx * dx + dy * dy <= r * r) return b;
         }
         return null;
@@ -135,7 +159,7 @@ public class TouchControls extends View implements InputManager.InputDeviceListe
         return new float[] {dx * k, dy * k};
     }
     private void sendStick(Stick s, int axis) {
-        float[] v = s.pointer < 0 ? new float[] {0, 0} : deflection(s.x - s.x0, s.y - s.y0, STICK_DP * dp);
+        float[] v = s.pointer < 0 ? new float[] {0, 0} : deflection(s.x - s.x0, s.y - s.y0, STICK_DP * u);
         TouchPadBridge.axis(DEVICE, axis, v[0]);
         TouchPadBridge.axis(DEVICE, axis + 1, v[1]);
     }
@@ -183,23 +207,23 @@ public class TouchControls extends View implements InputManager.InputDeviceListe
     @Override
     protected void onDraw(Canvas c) {
         for (Button b : buttons) {
-            float x = bx(b), y = by(b), r = b.r * dp;
+            float x = bx(b), y = by(b), r = b.r * u;
             fill.setColor(b.pointer >= 0 ? 0x88ffffff : 0x33000000);
             c.drawCircle(x, y, r, fill);
             c.drawCircle(x, y, r, line);
             c.drawText(b.label, x, y - (text.descent() + text.ascent()) / 2, text);
         }
-        drawStick(c, move, (STICK_DP + 40) * dp, getHeight() - (STICK_DP + 40) * dp);
+        drawStick(c, move, cutL + (STICK_DP + 40) * u, getHeight() - cutB - (STICK_DP + 40) * u);
     }
     /** the move stick; where it rests while no finger holds it (the look stick is not drawn: it is the camera drag) */
     private void drawStick(Canvas c, Stick s, float restX, float restY) {
-        float x0 = s.pointer >= 0 ? s.x0 : restX, y0 = s.pointer >= 0 ? s.y0 : restY, r = STICK_DP * dp;
+        float x0 = s.pointer >= 0 ? s.x0 : restX, y0 = s.pointer >= 0 ? s.y0 : restY, r = STICK_DP * u;
         float[] v = s.pointer >= 0 ? deflection(s.x - s.x0, s.y - s.y0, r) : new float[] {0, 0};
         fill.setColor(0x33000000);
         c.drawCircle(x0, y0, r, fill);
         c.drawCircle(x0, y0, r, line);
         fill.setColor(s.pointer >= 0 ? 0x88ffffff : 0x55ffffff);
-        c.drawCircle(x0 + v[0] * r, y0 + v[1] * r, KNOB_DP * dp, fill);
+        c.drawCircle(x0 + v[0] * r, y0 + v[1] * r, KNOB_DP * u, fill);
     }
 
     @Override public void onInputDeviceAdded(int id) { update(); }

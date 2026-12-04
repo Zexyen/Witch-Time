@@ -1058,14 +1058,16 @@ static float rs_scale(void) {
     return g_rs;
 }
 static float rs_render_scale(void) { rs_scale(); return g_rs_r; }
-/* [witchtime] aspect ratios (RECOMPS_ASPECT, game_shim_eh.c; docs/STATUS.md "Aspect ratios"): wider than 16:9 the game's
- * window is wider, but its scene targets keep 16:9 sizes (1600x896 ...) and are stretched into it: such a target (of
- * the 16:9 class, not of the window's) is made this much wider again, so the scene has the window's pixels across */
-static float rs_xstretch(void) {
-    static float v = -1;
-    if (v < 0) { const char *e = getenv("RECOMPS_ASPECT"); float a = e ? (float)atof(e) : 0.0f; v = a > 16.0f / 9.0f && a <= 8.0f ? a * 9.0f / 16.0f : 1.0f; }
-    return v;
+/* [witchtime] aspect ratios (RECOMPS_ASPECT, game_shim_eh.c; docs/STATUS.md "Aspect ratios"): the game's window takes the
+ * screen's shape, but its scene targets keep 16:9 sizes (1600x896 ...) and are stretched into it: such a target (of the
+ * 16:9 class, not of the window's) is made this much wider again (narrower than 16:9: narrower, a foldable's inner screen
+ * drew 1.5 times the columns it shows), so the scene has the window's pixels across */
+static float rs_aspect(void) {
+    static float a = -1;
+    if (a < 0) { const char *e = getenv("RECOMPS_ASPECT"); a = e ? (float)atof(e) : 0.0f; if (!(a >= 0.25f && a <= 8.0f) || fabsf(a - 16.0f / 9.0f) < 0.001f) a = 0.0f; }
+    return a;
 }
+static float rs_xstretch(void) { float a = rs_aspect(); return a > 0.0f ? a * 9.0f / 16.0f : 1.0f; }
 #define RS_ON (rs_scale() != 1.0f || rs_render_scale() != 1.0f || rs_xstretch() != 1.0f)
 #include "rs_pyramid.h"
 /* [Recomps#1] the screen size the classes derive from is the game's window texture (Bayonetta 2: 1280x720, the size it
@@ -2551,7 +2553,8 @@ static int g_movie_y, g_movie_draw, g_movie_box[4];      /* box: x, y, w, h in t
  * use the same stages, in the full-size target. The Practice loading screen's haze (vs 9f4eba97, x -8 to 1288, a gradient) is one
  * in the UI's flat projection, which also leaves it short (h_ui_ortho). That stage is the game's general effect quad, so it is
  * taken only under a flat camera (cb3_flat): the world's strips, and those into a 128 x 128 target, are not.
- * shortcut: wider than 16:9 only, the taller camera is not checked; a world effect by the other two stages drawn as a strip into a
+ * Narrower than 16:9 the camera is taller (Vert+) and the viewport as much taller.
+ * shortcut: a world effect by the other two stages drawn as a strip into a
  * half-size target would move too, none seen (the frames logged have only the filters there), and in handheld a whole scene can be
  * under that height (the PC runs docked). */
 static int cb3_flat(void) {      /* the last row of the camera, c3[32..47] of that vertex stage: floats, as the matrix has -0 in it */
@@ -2776,7 +2779,11 @@ static void set_dynamic_state(void) {
     if (sx > R.pass_w) sx = R.pass_w; if (sy > R.pass_h) sy = R.pass_h;
     if (sw > R.pass_w - sx) sw = R.pass_w - sx; if (sh > R.pass_h - sy) sh = R.pass_h - sy;
     n.sc.offset.x = sx; n.sc.offset.y = sy; n.sc.extent.width = (uint32_t)(sw > 0 ? sw : 0); n.sc.extent.height = (uint32_t)(sh > 0 ? sh : 0);
-    if (g_filter_draw) { float k = rs_xstretch(); n.vp.x -= n.vp.width * (k - 1.0f) * 0.5f; n.vp.width *= k; }      /* [witchtime] the screen filter (stage_fnv) */
+    if (g_filter_draw) {      /* [witchtime] the screen filter (stage_fnv): as much wider, or narrower than 16:9 as much taller (the taller camera) */
+        float k = rs_xstretch();
+        if (k > 1.0f) { n.vp.x -= n.vp.width * (k - 1.0f) * 0.5f; n.vp.width *= k; }
+        else { k = 1.0f / k; n.vp.y -= n.vp.height * (k - 1.0f) * 0.5f; n.vp.height *= k; }
+    }
     if (g_movie_draw && R.pass_w > 0 && R.pass_h > 0) {      /* [witchtime] the movie in a centred 16:9 box (resolve_sampler) */
         int bw = R.pass_w, bh = R.pass_h;
         if ((double)R.pass_w * 9 > (double)R.pass_h * 16) bw = (int)((double)R.pass_h * 16 / 9 + 0.5); else bh = (int)((double)R.pass_w * 9 / 16 + 0.5);
