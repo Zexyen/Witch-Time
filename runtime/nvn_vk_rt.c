@@ -635,7 +635,8 @@ static const char k_pt_e[] =
     "  float L = u.ab.y / (u.ab.x + d);\n"
     "  vec3 P = vec3((uv.x * 2.0 - 1.0 + u.pr.z) / u.pr.x, (1.0 - uv.y * 2.0 + u.pr.w) / u.pr.y, -1.0) * L, n = rt_decode_normal(uv);\n"
     "  if (u.k.w > 0.5) { float s = max(dot(n, normalize(u.k.xyz)), 0.0) * clamp(textureLod(gao, uv, 0.0).x, 0.0, 1.0); imageStore(o0, p, vec4(u.pm[0].xyz * s, u.pm[0].w)); return; }\n"
-    "  vec3 g = rt_up(uv, L), h = u.sz.w > 0.5 ? lamps_range(P + n * (0.004 * L + 0.003), n, int(u.sz.z), int(u.sz.z + u.sz.w)) : vec3(0.0);\n"
+    "  vec3 g = rt_up(uv, L);\n  float lg = dot(g, vec3(0.3, 0.6, 0.1));\n  g = lg * clamp(g / max(lg, 1e-6), vec3(0.6), vec3(1.6));\n"      /* the bounce's hue, as k_fwd_comp: Chapter 2's red smoke tinted the facades */
+    "  vec3 h = u.sz.w > 0.5 ? lamps_range(P + n * (0.004 * L + 0.003), n, int(u.sz.z), int(u.sz.z + u.sz.w)) : vec3(0.0);\n"
     "  float vis = clamp(textureLod(pv, uv, 0.0).r, 0.0, 1.0);\n"
     "  if (mode == 14) vis = 0.0;\n  if (mode == 15) { g = vec3(0.0); h = vec3(0.0); }\n"
     "  vec3 e = max(g + h, vec3(0.0));\n  if (any(isnan(e)) || any(isinf(e))) e = vec3(0.0);\n"
