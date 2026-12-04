@@ -219,7 +219,7 @@ static int g_b_on[2];                                      /* saved */
 __attribute__((constructor)) static void pcmenu_env(void) {
     for (int i = 0; i < NROW; i++) g_env_set[i] = k_rows[i].env && getenv(k_rows[i].env) != NULL;
 }
-/* [witchtime] Android: no window, keyboard, mouse, upscaler libraries or HDR desktop there, and the picture always fills the screen (gfx_options.c), so their rows are in neither this panel nor
+/* [witchtime] Android: no window, keyboard, mouse, upscaler libraries or HDR desktop there, and the game's screen always takes the phone's shape (gfx_options.c), so their rows are in neither this panel nor
  * the Options tab (options_row.c). kb_controls is the only way to the keys' page. */
 int pcmenu_key_hidden(const char *key) {
 #ifdef __ANDROID__
