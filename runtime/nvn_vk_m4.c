@@ -136,12 +136,13 @@ static PFN_vkCmdSetSampleMaskEXT vkCmdSetSampleMaskEXT;
  * vignette; the jitter (c4[12]) then moves nothing. A mod's own shader is not recognised.
  * Issue 118: FX_DOWN, filterdownsample.pso and filterbloomwithdownsample.pso (shader.dat): the bloom's first step reads the
  * finished scene, where FSR runs (nvn_vk_fsr.c); the tonemaps are its fallback. */
-enum { FX_GRAIN = 1, FX_DOWN };
+enum { FX_GRAIN = 1, FX_DOWN, FX_RESOLVE, FX_SUNRECV };      /* FX_RESOLVE: FilterShaderResolveWithHalf.pso, the one draw between the opaque and the transparent scene (nvn_vk_rt.c: ray tracing composes before it) */
 static int stage_fx(Stage *st) {
     if (st->fx_code != st->code) {
         uint64_t h = fnv(0xcbf29ce484222325ULL ^ 1u, st->code, (size_t)st->code_len);
         st->fx = h == 0x44931dbda608639dULL || h == 0x48c1d6be354413c1ULL || h == 0xe84083dddb26435cULL || h == 0xe3b5d8050915b977ULL ? FX_GRAIN
-               : h == 0x1a41284bacd70a1cULL || h == 0xa6fbe1d9cb8d40e5ULL ? FX_DOWN : 0;
+               : h == 0x1a41284bacd70a1cULL || h == 0xa6fbe1d9cb8d40e5ULL ? FX_DOWN : h == 0x89a1fad9a86ac3ceULL ? FX_RESOLVE
+               : h == 0x018e8649c50ab345ULL || h == 0x080b6742e2ddef7cULL || h == 0x1864caa774c76d74ULL || h == 0x19514a33b177feeeULL || h == 0x1a622f158212861eULL || h == 0x1b4fe5a350722697ULL || h == 0x26beac4806874678ULL || h == 0x31653d7d78daba4cULL || h == 0x32af109ce7295a23ULL || h == 0x3aacfd025b62941fULL || h == 0x4c5427909f3aa06dULL || h == 0x4db51220f539e775ULL || h == 0x52fdd44437beeeecULL || h == 0x5c092a67b24afcd7ULL || h == 0x74c5dfdd5e548139ULL || h == 0x810d59ee5bdfc891ULL || h == 0x826ee54c354d22a7ULL || h == 0xa3efff787afbff4dULL || h == 0xa6ebf3a899392f7cULL || h == 0xad1b1ac1bec5c130ULL || h == 0xbcd8db411f61a716ULL || h == 0xbe67567047aaa4caULL || h == 0xc0bffd2af6074189ULL || h == 0xcecb555cecbee905ULL || h == 0xd958b31a837fe420ULL || h == 0xe1b4c66037f45d9eULL || h == 0xe56c29b78a715476ULL || h == 0xe5be16f087430662ULL || h == 0xf6452a0f8335890bULL ? FX_SUNRECV : 0;      /* FX_SUNRECV: shadowreceiver_lv0..4 (_w, _bl, _inset), insetshadowreceiver.pso: the sun's screen-space shadow (nvn_vk_rt.c) */
         st->fx_code = st->code;
     }
     return st->fx;

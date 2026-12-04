@@ -135,7 +135,7 @@ static const Row k_rows[] = {
      {"fsr", "dlss"}, {"FSR", "DLSS"}},
     {"frame_generation_hud", "Frame generation: HUD", "On: the generator also gets each frame without the HUD, so health bars, the combo counter and prompts stay sharp on generated pictures. Off: the finished frame only (the HUD can smear). Try Off if the HUD flickers.", "WT_FG_HUD", "on", A_LIVE, 0,
      {"on", "off"}, {"On", "Off"}},      /* [witchtime] issue 119 (nvn_vk_fg.c fg_draw) */
-    {"ray_tracing", "Ray tracing (experimental)", "Experimental: Vulkan hardware ray tracing. Path tracing replaces the direct light with ray-traced light, bounce light and reflections; Hybrid adds ray-traced occlusion, shadows, bounce light and reflections to the game's lighting. F6 switches modes while playing. Applies at the next start.", "WT_RAY_TRACING", "off", A_RESTART, 0,
+    {"ray_tracing", "Ray tracing (experimental)", "Experimental: Vulkan hardware ray tracing over the game's lighting. Hybrid adds ray-traced occlusion, sun shadows and one bounce of light; Path tracing traces the bounce light over several bounces with the sun and sky. F6 switches modes while playing. Applies at the next start.", "WT_RAY_TRACING", "off", A_RESTART, 0,
      {"off", "path_tracing", "hybrid"}, {"Off", "Path tracing", "Hybrid"}},      /* [witchtime] nvn_vk_rt.c */
     {"hdr", "HDR", "Auto: HDR output while the desktop's HDR is on for this monitor. The scene's lights go above white, up to HDR peak; menus and the HUD stay at white.", NULL, "auto", A_LIVE, 0,
      {"auto", "off", "on"}, {"Auto", "Off", "On"}},

@@ -1,121 +1,128 @@
-/* Game-specific hardware ray tracing / path tracing hooks (included by runtime/nvn_vk_rt.c).
+/* [witchtime] Bayonetta 3's hooks for hardware ray tracing / path tracing (included by runtime/nvn_vk_rt.c).
  *
- * A deferred-rendered game fills these in to tell runtime/nvn_vk_rt.c how to recognize its
- * pre-pass, G-buffer normals, shadow maps, ambient occlusion target, deferred light draws,
- * material draws, albedo textures, and baked-lighting inputs.
- *
- * The camera is not a hook: nvn_vk_rt.c takes it from the pre-pass draw's c3 block (rt_cam_from_c3).
- *
- * [witchtime] This is the inert stand-in (as Affogato's games/standin): it recognizes none of Bayonetta 3's
- * passes, so ray tracing stays off in effect until these hooks are filled in for it. */
+ * Affogato's hook header, filled in for B3. B3 is a FORWARD renderer, not a deferred one like Luigi's Mansion 3:
+ *   depth pre-pass (D24S8 0x35, no colour, direct draws: c3 camera + c14 bone palette in the vertex stage)
+ *   -> linear depth, tile light culling, two sun shadow cascades (2048x2048 D16, c8), the screen-space sun shadow (RG8)
+ *   -> sky and opaque materials into colour A (B10G11R11 or RGBA16F; indirect draws whose count the GPU writes)
+ *   -> ONE full-screen FilterShaderResolveWithHalf draw (stage_fx FX_RESOLVE) that reads A and writes colour B
+ *   -> transparents and effects into B.
+ * There is no G-buffer, no occlusion image and no light image, so GAME_RT_FORWARD switches nvn_vk_rt.c to its forward path:
+ * the normal is rebuilt from the depth, and occlusion and bounce light are composed into A right before the resolve draw
+ * (rt_forward), under the fog and never on particles, glass or the HUD. The camera is the pre-pass's c3 (rt_cam_from_c3).
+ * Facts and evidence: docs/STATUS.md "Ray tracing and path tracing". */
 
-/* GLSL sampler type for the normal G-buffer (binding 6 in k_rt_head): e.g. "usampler2D" or "sampler2D". */
+#define GAME_RT_FORWARD 1                          /* forward path in nvn_vk_rt.c (rt_forward) */
+#define GAME_RT_CASTER_VP_UBO 5                    /* a shadow caster's light view-projection: c8 (R.ubo[0][5]), rows */
+#define GAME_RT_SIG_C3 0                           /* c3 holds only the camera (no model matrix): not part of a static draw's signature */
+
+/* GLSL sampler type for the "normal G-buffer" (binding 6 in k_rt_head): here the scene's depth itself. */
 #define GAME_RT_GBUF_SAMPLER_TYPE "sampler2D"
 
-/* GLSL body of `vec3 rt_decode_normal(vec2 uv)` decoding a view-space unit normal from `gb`. */
-#define GAME_RT_DECODE_NORMAL_GLSL "return normalize(textureLod(gb, uv, 0.0).xyz * 2.0 - 1.0);"
+/* GLSL body of `vec3 rt_decode_normal(vec2 uv)`: a view-space normal from the depth in `gb`, the smaller step on each axis
+ * (no normal across an edge, as issue 348's occlusion), facing the camera. u.pr / u.ab: the projection terms of k_rt_head. */
+#define GAME_RT_DECODE_NORMAL_GLSL \
+    "vec2 s = 1.0 / vec2(textureSize(gb, 0)); vec2 o[5] = vec2[5](uv, uv - vec2(s.x, 0.0), uv + vec2(s.x, 0.0), uv - vec2(0.0, s.y), uv + vec2(0.0, s.y)); vec3 q[5];" \
+    " for (int i = 0; i < 5; i++) { float d = textureLod(gb, o[i], 0.0).r; q[i] = vec3((o[i].x * 2.0 - 1.0 + u.pr.z) / u.pr.x, (1.0 - o[i].y * 2.0 + u.pr.w) / u.pr.y, -1.0) * (u.ab.y / (u.ab.x + d)); }" \
+    " vec3 l = q[0] - q[1], r = q[2] - q[0], t = q[0] - q[3], b = q[4] - q[0];" \
+    " vec3 n = cross(abs(l.z) < abs(r.z) ? l : r, abs(t.z) < abs(b.z) ? t : b); float nl = length(n);" \
+    " if (!(nl > 0.0)) return -normalize(q[0]); n /= nl; return dot(n, q[0]) > 0.0 ? -n : n;"
 
-/* Vertex-stage output attribute carrying primary material UVs for XFB capture (-1 = none).
- * Example: 9 for games whose vertex stages emit primary UVs in out_attr9.xy. */
-#define GAME_RT_VS_UV_ATTR (-1)
+/* The alpha-tested (B) and dithered (D) ZMap pre-pass stages write UV0 x c4[0..1] to out_attr1.xy; the others write none. */
+#define GAME_RT_VS_UV_ATTR 1
 
-/* Fragment input attribute carrying baked vertex light probes (used when game_rt_material_bake_kind returns 2). */
-#define GAME_RT_PROBE_ATTR 12
+#define GAME_RT_PROBE_ATTR 12                      /* unused (no baked-light displacement on B3) */
+#define GAME_RT_Z_UP 0                             /* Y up */
 
-/* 1 if the game's world coordinates are Z-up (F7 light editor movement), 0 for Y-up. */
-#define GAME_RT_Z_UP 0
-
-/* Forward declarations of helpers provided by runtime/nvn_vk_rt.c for use inside these hooks. */
 static int rt_mat_add_tex(Tex *t);
 static int rt_recover_model_ubo0(const float *cm, int32_t mq[12]);
 static float rt_shadow_near_d(Tex *sm);
+static int fsr_scene_depth(void);                  /* nvn_vk_fsr.c: the depth image has the scene's 16:9 size */
 
-/* Classify a depth-writing draw for XFB geometry capture (called from rt_wants):
- *   1 = scene pre-pass draw (captured into primary view/world-space BLASes)
- *   2 = shadow-map caster draw (captured in world space via inverse of vertex UBO 0)
- *   0 = ignore */
+/* the sun's cascades: a 2048x2048 D16 target, two 1024 viewports side by side, re-drawn every frame, the light's
+ * view-projection in c8 (vertex stage; c7[7] is a per-object depth bias, ignored) */
+static int game_rt_is_shadow_map(Tex *depth) { return depth && !depth->dead && depth->b.format == 0x32 && depth->b.width == 2048 && depth->b.height == 2048; }
+
+/* 1: a draw of the scene's depth pre-pass (depth write is checked by rt_wants): no colour, the scene's D24S8 depth, and a
+ * perspective camera in c3; menus' small depths fail fsr_scene_depth. 2: a sun shadow caster (both cascades: off-screen casters
+ * for the sun's shadow rays), with shadows or path tracing on. */
 static int game_rt_draw_kind(VStage *fs, int mode) {
-    (void)fs; (void)mode;
-    return 0;
-}
-
-/* Return the normal G-buffer colour target of the current pre-pass draw (latched as H.gbuf). */
-static Tex *game_rt_gbuf_tex(void) {
-    return NULL;
-}
-
-/* Recover a quantized 3x4 world-space Model matrix (in mm) for static BLAS caching.
- * Return 1 if this pre-pass draw has a valid static model transform (call rt_recover_model_ubo0
- * if vertex UBO 0 holds transpose(View * Model)), or 0 to treat the draw as dynamic. */
-static int game_rt_static_model(const float *cm, int32_t mq[12]) {
-    (void)cm; (void)mq;
-    return 0;
-}
-
-/* Return 1 if a depth-only pass targeting `depth` is a shadow map (vertex UBO 0 holds light VP). */
-static int game_rt_is_shadow_map(Tex *depth) {
-    (void)depth;
-    return 0;
-}
-
-/* Detect a static shadow-map copy pass (col0 receives a copy of a previously rendered shadow map).
- * Return 1 and set *out_src to the source shadow map texture, or 0. */
-static int game_rt_is_shadow_copy(VStage *fs, Tex *col0, Tex **out_src) {
-    (void)fs; (void)col0; (void)out_src;
-    return 0;
-}
-
-/* Return the shadow-map texture bound to a shadowed light fragment stage, or NULL. */
-static Tex *game_rt_shadow_map_tex(VStage *fs) {
     (void)fs;
-    return NULL;
+    const Range *u = &R.ubo[0][0];
+    if (!R.ncol && (mode & 18) && game_rt_is_shadow_map(R.depth.tex) && R.ubo[0][5].addr && R.ubo[0][5].size >= 64) return 2;
+    if (R.ncol || !R.depth.tex || R.depth.tex->b.format != 0x35 || !fsr_scene_depth() || !u->addr || u->size < 256) return 0;
+    const float *q = (const float *)P(u->addr);
+    return q[28] == 0.0f && q[29] == 0.0f && q[30] < -0.5f && q[31] == 0.0f ? 1 : 0;
 }
 
-/* If this draw is the game's ambient occlusion pass, return its target texture (latched as H.ao). */
-static Tex *game_rt_find_ao_target(VStage *fs, Tex *col0, Tex *depth) {
-    (void)fs; (void)col0; (void)depth;
-    return NULL;
-}
+/* no G-buffer: the depth stands in for it (GAME_RT_DECODE_NORMAL_GLSL) */
+static Tex *game_rt_gbuf_tex(void) { return R.depth.tex; }
 
-/* Return 1 if `col0` has the format of the game's deferred light accumulation targets. */
-static int game_rt_is_light_target(Tex *col0) {
-    (void)col0;
-    return 0;
-}
+/* c3 is only the camera; the model is in c14, whose contents the signature hashes (rt_record). No model to give. */
+static int game_rt_static_model(const float *cm, int32_t mq[12]) { (void)cm; memset(mq, 0, 12 * sizeof mq[0]); return 1; }
 
-/* Parse a deferred light draw into `l[RT_LF]` (see runtime/nvn_vk_rt.c lamp layout).
- * Use rt_mat_add_tex(t) for ramp/projection textures and rt_shadow_near_d(sm) for shadow near bias.
- * Return 1 if parsed, 0 to skip. */
-static int game_rt_parse_light(VStage *fs, float *l) {
-    (void)fs; (void)l;
-    return 0;
-}
-
-/* Return 1 if this draw is a deferred material draw (after AO, writing scene colour with scene depth). */
-static int game_rt_is_material_draw(VStage *fs, Tex *col0) {
-    (void)fs; (void)col0;
-    return 0;
-}
-
-/* Classify baked lighting on a material stage so RT GI can displace it:
- *   2            = vertex light probes in in_attr<GAME_RT_PROBE_ATTR>
- *   0x40 + unit  = lightmap texture at sampler `unit` (optional mask at `unit + 1` when WT_RT_BAKE=0)
- *   0            = none */
-static int game_rt_material_bake_kind(VStage *fs) {
-    (void)fs;
-    return 0;
-}
-
-/* Return the albedo colour texture bound to a material draw (recorded per mesh for RT bounce colour), or NULL. */
+/* deferred-only hooks: B3 has none of these passes */
+static int game_rt_is_shadow_copy(VStage *fs, Tex *col0, Tex **out_src) { (void)fs; (void)col0; (void)out_src; return 0; }
+static Tex *game_rt_shadow_map_tex(VStage *fs) { (void)fs; return NULL; }
+static Tex *game_rt_find_ao_target(VStage *fs, Tex *col0, Tex *depth) { (void)fs; (void)col0; (void)depth; return NULL; }
+static int game_rt_is_light_target(Tex *col0) { (void)col0; return 0; }
+static int game_rt_parse_light(VStage *fs, float *l) { (void)fs; (void)l; return 0; }
+/* an opaque material draw into the scene (forward: game_rt_is_scene_draw already holds): no blending */
+static int game_rt_is_material_draw(VStage *fs, Tex *col0) { (void)fs; (void)col0; return !R.blend_on; }
+static int game_rt_material_bake_kind(VStage *fs) { (void)fs; return 0; }
+/* the base colour: unit 0, a 2D texture in an sRGB format (Luigi's Mansion 3's rule). Of the 145 unit-0 textures in the Chapter 1
+ * water ride's opaque pass, 52 are RGBA8 (0x25): masks and normal maps of other material families, which gave Bayonetta's suit
+ * green and cyan bounce light. Unit 0 as 3D is Vanish's noise. */
 static Tex *game_rt_material_albedo(VStage *fs) {
-    (void)fs;
+    for (int i = 0; i < fs->nsmp; i++) {
+        if (fs->smp[i].unit || fs->smp[i].shadow || fs->smp[i].dim != DIM_2D) continue;
+        Tex *t = NULL; View v; SamplerParams sp;
+        if ((tex_lookup(1, 0, &t, &v, &sp) & 1) && t && !t->dead && t->b.width >= 8 && t->b.height >= 8 && target_dim(t->b.target) == DIM_2D) {
+            int f = t->b.format;
+            return f == 0x37 || f == 0x38 || (f >= 0x45 && f <= 0x48) || f == 0x4e || (f >= 0x87 && f <= 0x94) || f == 0x9b || f == 0x9c ? t : NULL;
+        }
+    }
     return NULL;
 }
+static int game_rt_is_gi_target(Tex *lt, Tex *depth) { (void)lt; (void)depth; return 0; }
+static int game_rt_is_refl_target(Tex *st, Tex *lt) { (void)st; (void)lt; return 0; }
 
-/* Validate the diffuse light target sampled at WT_RT_GI_UNIT and the specular light target at unit 1. */
-static int game_rt_is_gi_target(Tex *lt, Tex *depth) {
-    return lt && depth && lt->b.width == depth->b.width && game_rt_is_light_target(lt);
+/* ---- forward path (GAME_RT_FORWARD) */
+
+/* a draw into the scene's opaque colour: one HDR colour target of the depth's size, with the pre-pass's depth (sky, materials) */
+static int game_rt_is_scene_draw(Tex *col0, Tex *depth) {
+    VTex *vc = col0 && !col0->dead ? col0->vk : NULL;
+    return R.ncol == 1 && vc && depth && R.depth.tex == depth && col0->b.width == depth->b.width && col0->b.height == depth->b.height && fsr_hdr(vc) && vc->samples == 1;
 }
-static int game_rt_is_refl_target(Tex *st, Tex *lt) {
-    return st && lt && st != lt && st->b.width == lt->b.width && st->b.height == lt->b.height && game_rt_is_light_target(st);
+/* the sun's screen-space shadow: shadowreceiver_lv0..4 and the inset ones write .x = the sun's visibility into an RG8 image
+ * of the scene's size, which every opaque material samples at unit 11 */
+static int game_rt_is_sun_receiver(VStage *fs) { (void)fs; return R.prog[1] && stage_fx(&R.prog[1]->st[1]) == FX_SUNRECV && R.col[0].tex && R.col[0].tex->b.format == 0xd; }
+/* towards the sun in view space: the receiver's fragment c13 holds the cascades' view-to-light matrices at [132..147] (rows,
+ * orthographic): row 2 is the light's depth axis. Its sign is taken so the sun is above the horizon (world Y up); cam: c3. */
+static int game_rt_sun_dir(const float *cam, float *d) {
+    const Range *u = &R.ubo[1][10];
+    if (!u->addr || u->size < 148 * 4) return 0;
+    const float *c = (const float *)P(u->addr) + 140;
+    float l = sqrtf(c[0] * c[0] + c[1] * c[1] + c[2] * c[2]);
+    if (!(l > 1e-8f && l < 1e8f)) return 0;
+    for (int i = 0; i < 3; i++) d[i] = -c[i] / l;
+    if (cam[52] * d[0] + cam[53] * d[1] + cam[54] * d[2] < 0.0f) for (int i = 0; i < 3; i++) d[i] = -d[i];
+    return 1;
 }
+/* the sun's colour at an opaque material draw: fragment c5 (R.ubo[1][2]) [0..2]. WT_RT_LAMPLOG=1 prints the block's first
+ * and 72.. floats every 600 frames (both are read as the direct light's colour by different material families). */
+static int game_rt_sun_colour(float *rgb) {
+    const Range *u = &R.ubo[1][2];
+    if (!u->addr || u->size < 84 * 4) return 0;
+    const float *c = (const float *)P(u->addr);
+    {   static LONG64 said = -1;
+        if (F.frame % 600 == 0 && said != F.frame && getenv("WT_RT_LAMPLOG")) { said = F.frame;
+            printf("nvn_vk_rt: TEST: c5 at frame %lld: [0..7] %.4g %.4g %.4g %.4g %.4g %.4g %.4g %.4g [72..83] %.4g %.4g %.4g %.4g %.4g %.4g %.4g %.4g %.4g %.4g %.4g %.4g\n", (long long)F.frame,
+                   c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7], c[72], c[73], c[74], c[75], c[76], c[77], c[78], c[79], c[80], c[81], c[82], c[83]); }
+    }
+    for (int i = 0; i < 3; i++) if (!(c[i] >= 0.0f && c[i] < 1e5f)) return 0;
+    if (c[0] + c[1] + c[2] <= 0.0f) return 0;
+    memcpy(rgb, c, 12);
+    return 1;
+}
+/* the draw that reads the finished opaque scene: rt_forward composes into it first */
+static int game_rt_is_composite(VStage *fs) { (void)fs; return R.prog[1] && stage_fx(&R.prog[1]->st[1]) == FX_RESOLVE; }

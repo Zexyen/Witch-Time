@@ -4703,7 +4703,7 @@ static void fsr_mv_record(const MvPrep *q, VStage *vs, const BufRef *bufs, uint3
                           const VkBuffer *vb, const VkDeviceSize *vo, VRes **vkept, int from_cb);
 static void fsr_mv_commit(int indexed, VkBuffer ib, VkDeviceSize iboff, VkIndexType it, uint32_t count, uint32_t inst, uint32_t first, int32_t base, uint32_t first_inst, VRes *ikept);
 /* [witchtime] WT_RAY_TRACING=1 (nvn_vk_rt.c): pre-pass and shadow-caster draws captured via transform feedback */
-static int rt_wants(VStage *fs, int other_stages); static void rt_draw(VStage *fs, int potential);
+static int rt_wants(VStage *fs, int other_stages); static void rt_draw(VStage *fs, int potential); static void rt_note_indirect(const uint8_t *rec, unsigned n, unsigned stride, unsigned sz, int elements, uint64_t ib, unsigned t);
 static void rt_record(int kind, VStage *vs, const BufRef *bufs, uint32_t vnb, const VkVertexInputBindingDescription2EXT *vbd, uint32_t vna, const VkVertexInputAttributeDescription2EXT *vad,
                       const VkBuffer *vb, const VkDeviceSize *vo, VRes **vkept, int from_cb);
 static void rt_commit(int indexed, VkBuffer ib, VkDeviceSize iboff, VkIndexType it, uint32_t count, uint32_t inst, uint32_t first, int32_t base, uint32_t first_inst, VRes *ikept, uint64_t ib_addr);
@@ -5865,6 +5865,7 @@ static void exec(const Cmd *m, int depth) {
         int tmd = !(g_tm_draw++ & 7); LONG64 t0 = tmd ? tk() : 0; int ok = draw_prepare((unsigned)a[0]); if (tmd) g_tm[8] += (tk() - t0) * 8;
         g_dp_potential = 0;
         if (!ok) { R.frame_skipped += n; nvn_front_count(1, n); break; }
+        rt_note_indirect(rec, n, stride, sz, elements, a[2], t);      /* [witchtime] ray_tracing: a material draw's colour texture by its records' meshes */
         if (ikept) ikept->busy = R.serial + 1;
         if (elements) {
             VkIndexType it = t == 0 ? VK_INDEX_TYPE_UINT8_EXT : t == 1 ? VK_INDEX_TYPE_UINT16 : VK_INDEX_TYPE_UINT32;

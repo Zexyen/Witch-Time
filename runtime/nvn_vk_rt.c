@@ -38,7 +38,7 @@
  *   6: GI only, 7: eye-ray albedo, 8: RT lamp evaluation in place of game diffuse light). */
 
 #define RT_PIPES_A_FRAME 4
-#define RT_PIPES 11
+#define RT_PIPES 13
 #define RT_VF 8                                    /* floats a captured vertex: x y z, the draw's culling rule; u v, the material's slot, 0 */
 #define RT_LIGHTS 128                              /* lights a frame for the passes */
 #define RT_LF 40                                   /* floats a light (rt_light_note) */
@@ -101,7 +101,8 @@ static struct {
      *   [16..17] fade-in start / end, [18] ramp or projected texture slot (0 none), [19] projection scale / ramp symmetry
      *   [24..39] light clip-from-view mat4 (column-major, for projected texture lookup) */
     float lamp[RT_LIGHTS][RT_LF]; int nl, nl_skip; LONG64 nl_frame; uint64_t lb_off; int lb_n;
-    FImg mask, none, zero; int mw, mh;
+    FImg mask, none, zero, white; int mw, mh; float pvp_hist[16]; int hist_ok; LONG64 prev_frame_was, fwd_ran, fwd_runs;
+    Tex *smask; LONG64 smask_frame, sun_ran, sun_runs, sun_late; float sun_vm[16], sun_dir[3], sun_col[3]; LONG64 sun_ok, sun_colf; FImg sunimg; int sw, sh;      /* [witchtime] forward: the sun's shadow mask (rt_sun) and the sun as a lamp */      /* white: no occlusion (GAME_RT_FORWARD); pvp_hist: the kept scene before the last (the bounce history's camera) */
     LONG64 built; uint32_t built_verts; int lights, lights_frame, marked, nolight; LONG64 tried; RtCam cam; LONG64 cam_frame;
     LONG64 runs, left_out, stale, over; int pipes, bad;
 } H;
@@ -150,6 +151,15 @@ static inline float rt_shadow_near_d(Tex *sm) {
 }
 
 #include "nvn_vk_game_rt.h"                        /* the game's folder: its deferred pass, G-buffer normal, light & material hooks */
+#ifndef GAME_RT_FORWARD
+#define GAME_RT_FORWARD 0                          /* [witchtime] 1: a forward renderer (no G-buffer, AO or light images): rt_forward composes into the scene colour */
+#endif
+#ifndef GAME_RT_CASTER_VP_UBO
+#define GAME_RT_CASTER_VP_UBO 0                    /* [witchtime] the vertex constant block (R.ubo[0][n]) holding a shadow caster's light view-projection */
+#endif
+#ifndef GAME_RT_SIG_C3
+#define GAME_RT_SIG_C3 1                           /* [witchtime] 0: c3 is only the camera, kept out of a static draw's signature */
+#endif
 
 static float rt_env(const char *name, float def) {
     static struct { const char *k; float v; } c[64]; static int n;
@@ -242,6 +252,7 @@ static const char k_rt_head[] =
     "vec3 lamp_eval(int i, vec3 P, vec3 n, out vec3 ov, out float od, out float otm, out float osh) {\n"
     "  osh = -1.0; ov = vec3(0.0); od = 0.0; otm = 0.0;\n"
     "  vec4 lp = lt[i * 10];\n"
+    "  if (lp.w < 0.0) { float cd = dot(n, lp.xyz); if (cd <= 0.0) return vec3(0.0); ov = lp.xyz; od = -lp.w; otm = od; osh = 0.0; return lt[i * 10 + 2].rgb * cd; }\n"      /* [witchtime] a directional light (the sun): xyz towards it, -w how far its shadow rays go */
     "  vec3 v = lp.xyz - P;\n  float d2 = dot(v, v);\n  if (d2 >= lp.w * lp.w || d2 <= 0.0) return vec3(0.0);\n"
     "  float ndv_d = dot(n, v);\n  if (ndv_d <= 0.0) return vec3(0.0);\n"
     "  float d = sqrt(d2), invd = 1.0 / d;\n  v *= invd;\n  float ndv = ndv_d * invd;\n"
@@ -288,7 +299,7 @@ static const char k_rt_head[] =
     "  if (bw > 0.0) {\n    rayQueryEXT q;\n"
     "    RT_TRACE(q, gl_RayFlagsOpaqueEXT | gl_RayFlagsTerminateOnFirstHitEXT, 0x03u, P + n * 0.01, 0.0, bv, btm);\n"
     "    if (rayQueryGetIntersectionTypeEXT(q, true) == gl_RayQueryCommittedIntersectionNoneEXT) unsh += bcol * (wsum / bw);\n  }\n  return unsh;\n}\n"
-    "vec3 albedo(int prim, vec2 w, float f) {\n  int i = prim * 6;\n  vec4 ua = vb[i + 1];\n  int m = int(ua.z);\n  if (m <= 0) return vec3(0.5);\n  if (f < 0.0) w = w.yx;\n"
+    "vec3 albedo(int prim, vec2 w, float f) {\n  int i = prim * 6;\n  vec4 ua = vb[i + 1];\n  int m = int(ua.z);\n  if (m <= 0) return vec3(0.5);\n  if (ua.w < 0.5) return textureLod(mats[nonuniformEXT(m)], vec2(0.5), 16.0).rgb;\n  if (f < 0.0) w = w.yx;\n"
     "  vec2 t = ua.xy * (1.0 - w.x - w.y) + vb[i + 3].xy * w.x + vb[i + 5].xy * w.y;\n"
     "  return textureLod(mats[nonuniformEXT(m)], t, 2.0).rgb;\n}\n";
 
@@ -478,6 +489,58 @@ static const char k_pt_direct[] =
     "  rt_jit = vec3(jr * cos(ja), jr * sin(ja), jz) * (u.k.x * pow(r2, 0.3333));\n"
     "  imageStore(o0, p, vec4(lamps(P + n * (0.004 * L + 0.003), n), L));\n}\n";
 
+/* [witchtime] GAME_RT_FORWARD: occlusion and bounce light into the scene's colour (gao: the colour, ta: the blurred half-size
+ * bounce light with its view distance in .a, gb: the occlusion at full size). There is no albedo or light image in a forward
+ * scene, so the bounce is relative to the pixel's own light (the screen-space prototype's form, ~/Documents/b3-ray-tracing):
+ * colour * g / (own light + bounce), bounded by the colour and free of the scene's exposure (1 in menus, 6..180 in cutscenes);
+ * TEST ONLY WT_RT_FWD_ALBEDO=1: where the eye ray finds the pixel's mesh with a known colour texture (rt_note_indirect), albedo x g
+ * instead; off by default: B3's pre-pass gives most meshes no UV, so that colour is a whole atlas's average (green and yellow
+ * blocks on Bayonetta's hair and suit, Chapter 2). k: x occlusion strength, y bounce strength, z the albedo switch. WT_RT_DEBUG 6: the bounce light alone, 10: the occlusion on the colour's grey. */
+static const char k_fwd_comp[] =
+    "  vec4 a = textureLod(gao, uv, 0.0);\n  float d = textureLod(dep, uv, 0.0).r;\n  int mode = int(u.ab.w);\n"
+    "  if (any(isnan(a)) || any(isinf(a))) a = vec4(0.0, 0.0, 0.0, a.a == a.a ? a.a : 1.0);\n"
+    "  if (d >= 1.0 || (mode == 2 && uv.x < 0.5)) { imageStore(o0, p, a); return; }\n"
+    "  float L = u.ab.y / (u.ab.x + d);\n"
+    "  ivec2 hs = textureSize(ta, 0);\n  vec2 hp = uv * vec2(hs) - 0.5;\n  ivec2 b = ivec2(floor(hp));\n  vec2 f = hp - vec2(b);\n"
+    "  vec3 g = vec3(0.0);\n  float ws = 0.0;\n"
+    "  for (int j = 0; j < 2; j++) for (int i = 0; i < 2; i++) {\n"
+    "    vec4 q = texelFetch(ta, clamp(b + ivec2(i, j), ivec2(0), hs - 1), 0);\n"
+    "    float w = (i == 0 ? 1.0 - f.x : f.x) * (j == 0 ? 1.0 - f.y : f.y) * (q.a > 0.0 ? exp(-abs(q.a - L) / (0.03 * L)) : 0.0) + 1e-5;\n"
+    "    g += q.rgb * w; ws += w;\n  }\n  g = max(g / ws, vec3(0.0));\n  if (any(isnan(g)) || any(isinf(g))) g = vec3(0.0);\n"
+    "  float ao = clamp(textureLod(gb, uv, 0.0).r, 0.0, 1.0);\n  ao = mix(1.0, ao, u.k.x);\n"
+    "  vec3 c = max(a.rgb, vec3(0.0));\n  float la = dot(c, vec3(0.3, 0.6, 0.1)), lg = dot(g, vec3(0.3, 0.6, 0.1));\n"
+    "  vec3 bounce = c * g / max(la + lg, 1e-6);\n"
+    "  if (u.k.z > 0.5 && lg > 0.0) {\n"      /* the pixel's own material where the eye ray finds it in the structure: albedo x incoming light */
+    "    vec3 e = vec3((uv.x * 2.0 - 1.0 + u.pr.z) / u.pr.x, (1.0 - uv.y * 2.0 + u.pr.w) / u.pr.y, -1.0);\n    float el = length(e), want = L * el;\n    e /= el;\n"
+    "    rayQueryEXT q;\n    RT_TRACE(q, gl_RayFlagsOpaqueEXT, 0x01u, vec3(0.0), max(0.0, want * 0.975 - 0.005), e, want * 1.025 + 0.005);\n"
+    "    if (rayQueryGetIntersectionTypeEXT(q, true) != gl_RayQueryCommittedIntersectionNoneEXT) { int hp = RT_HIT_PRIM(q);\n"
+    "      if (int(vb[hp * 6 + 1].z) > 0) bounce = albedo(hp, rayQueryGetIntersectionBarycentricsEXT(q, true), vb[hp * 6].w) * g; }\n  }\n"
+    "  vec3 outc = c * ao + u.k.y * bounce;\n"
+    "  if (mode == 6) outc = g;\n  else if (mode == 10) outc = vec3(la * ao);\n"
+    "  if (any(isnan(outc)) || any(isinf(outc))) outc = c;\n"
+    "  imageStore(o0, p, vec4(outc, a.a));\n}\n";
+
+/* [witchtime] GAME_RT_FORWARD: the sun's shadow into the game's own screen-space shadow mask (gao: that mask, .x the sun's
+ * visibility). k.xyz: towards the sun (view space), k.w: the cone's spread; pm[0]: x how far rays go, y 1: replace the game's
+ * cascades (WT_RT_SUN_MIX=0), else the darker of both (off-screen casters the structure lacks keep the game's shadow). */
+static const char k_sun[] =
+    "  vec4 gm = textureLod(gao, uv, 0.0);\n  float d = textureLod(dep, uv, 0.0).r;\n  int mode = int(u.ab.w);\n"
+    "  if (d >= 1.0 || (mode == 2 && uv.x < 0.5)) { imageStore(o0, p, gm); return; }\n"
+    "  float L = u.ab.y / (u.ab.x + d);\n"
+    "  vec3 P = vec3((uv.x * 2.0 - 1.0 + u.pr.z) / u.pr.x, (1.0 - uv.y * 2.0 + u.pr.w) / u.pr.y, -1.0) * L;\n"
+    "  vec3 n = rt_decode_normal(uv), ld = normalize(u.k.xyz);\n  float vis = 1.0;\n"
+    "  if (dot(n, ld) > 0.0) {\n"
+    "    vec3 o = P + n * (0.004 * L + 0.003);\n"
+    "    vec3 tx = normalize(abs(ld.y) < 0.99 ? cross(ld, vec3(0.0, 1.0, 0.0)) : cross(ld, vec3(1.0, 0.0, 0.0))), ty = cross(ld, tx);\n"
+    "    float fr = u.ab.z, r0 = fract(52.9829189 * fract(dot(vec2(p) + 5.588238 * fr, vec2(0.06711056, 0.00583715))));\n"
+    "    int N = int(u.sz.z);\n    float hit = 0.0;\n"
+    "    for (int s = 0; s < N; s++) {\n"
+    "      float a = 6.2831853 * fract(r0 + float(s) * 0.618034), rr = u.k.w * sqrt((float(s) + fract(r0 * 7.0 + 0.5)) / float(N));\n"
+    "      rayQueryEXT q;\n      RT_TRACE(q, gl_RayFlagsOpaqueEXT | gl_RayFlagsTerminateOnFirstHitEXT, 0x07u, o, 0.0, normalize(ld + (tx * cos(a) + ty * sin(a)) * rr), u.pm[0].x);\n"
+    "      if (rayQueryGetIntersectionTypeEXT(q, true) != gl_RayQueryCommittedIntersectionNoneEXT) hit += 1.0;\n    }\n"
+    "    vis = 1.0 - hit / float(N);\n  }\n"
+    "  imageStore(o0, p, vec4(u.pm[0].y > 0.5 ? vis : min(gm.x, vis), gm.yzw));\n}\n";
+
 static const char k_rf_trace[] =
     "  float d = textureLod(dep, uv, 0.0).r;\n  if (d >= 1.0) { imageStore(o0, p, vec4(0.0)); return; }\n"
     "  float L = u.ab.y / (u.ab.x + d);\n"
@@ -650,8 +713,8 @@ static int rt_setup(void) {                        /* render thread, once */
         VKC(vkCreatePipelineLayout(V.device, &pli, NULL, &H.split_pl));
     }
     for (int p = 0; p < RT_PIPES; p++) {
-        static const char *const body[RT_PIPES] = {k_rt_trace, k_rt_blur, k_rt_shadow, k_gi_trace, k_gi_temporal, k_gi_blur, k_gi_comp, k_rf_trace, k_pt_direct, k_em, k_rt_split};
-        static const char *const what[RT_PIPES] = {"ray tracing, trace", "ray tracing, blur", "ray tracing, a light's shadow", "ray tracing, bounce light", "ray tracing, bounce light over time", "ray tracing, bounce light blur", "ray tracing, bounce light into the light image", "ray tracing, reflections", "path tracing, direct light", "ray tracing, the picture's lights", "ray tracing, triangle split"};
+        static const char *const body[RT_PIPES] = {k_rt_trace, k_rt_blur, k_rt_shadow, k_gi_trace, k_gi_temporal, k_gi_blur, k_gi_comp, k_rf_trace, k_pt_direct, k_em, k_rt_split, k_fwd_comp, k_sun};
+        static const char *const what[RT_PIPES] = {"ray tracing, trace", "ray tracing, blur", "ray tracing, a light's shadow", "ray tracing, bounce light", "ray tracing, bounce light over time", "ray tracing, bounce light blur", "ray tracing, bounce light into the light image", "ray tracing, reflections", "path tracing, direct light", "ray tracing, the picture's lights", "ray tracing, triangle split", "ray tracing, into the scene colour", "ray tracing, the sun's shadow"};
         VkShaderModule mod;
         if (p == 10) {
             mod = module_from_glsl(5, body[p], what[p], &g_spv_unused);
@@ -730,8 +793,8 @@ static VkPipeline rt_pipe(VStage *vs, int now) {
         if (loc2 < 32) snprintf(tail, sizeof tail, "layout(std430, set = 0, binding = 60) readonly buffer RTU { mat4 rt_ip; float rt_cull; float rt_mat; };\n"
                  "layout(location = %d, xfb_buffer = 0, xfb_offset = 0, xfb_stride = 32) out vec4 rt_pos;\n"
                  "layout(location = %d, xfb_buffer = 0, xfb_offset = 16) out vec4 rt_uv;\n"
-                 "void main() {\n mx_body();\n vec4 v = rt_ip * gl_Position;\n rt_pos = vec4(v.xyz / v.w, rt_cull);\n rt_uv = vec4(%s, rt_mat, 0.0);\n"
-                 " if (!(dot(rt_pos.xyz, rt_pos.xyz) < 1e12)) rt_pos.xyz = vec3(uintBitsToFloat(0x7fc00000u));\n}\n", loc, loc2, uv_expr);
+                 "void main() {\n mx_body();\n vec4 v = rt_ip * gl_Position;\n rt_pos = vec4(v.xyz / v.w, rt_cull);\n rt_uv = vec4(%s, rt_mat, %s);\n"
+                 " if (!(dot(rt_pos.xyz, rt_pos.xyz) < 1e12)) rt_pos.xyz = vec3(uintBitsToFloat(0x7fc00000u));\n}\n", loc, loc2, uv_expr, uv_expr[0] == 'o' ? "1.0" : "0.0");      /* [witchtime] .w: the stage had a UV (albedo() takes the texture's average without) */
         else tail[0] = 0;
         fsr_put(&s, tail, strlen(tail));
         vm = module_from_glsl(0, s.p, "ray tracing, a vertex stage", &g_spv_unused);
@@ -853,7 +916,7 @@ static void rt_record(int kind, VStage *vs, const BufRef *bufs, uint32_t vnb, co
         uint64_t hdr[3] = {vs->id, ((uint64_t)g_dsh.cull << 32) | g_dsh.ff, ((uint64_t)vnb << 32) | vna};
         sig = rt_fnv(sig, hdr, sizeof hdr);
         sig = rt_fnv(sig, mq, sizeof mq);
-        if (R.ubo[0][0].addr && R.ubo[0][0].size > 128 && R.ubo[0][0].size <= 8192)
+        if (GAME_RT_SIG_C3 && R.ubo[0][0].addr && R.ubo[0][0].size > 128 && R.ubo[0][0].size <= 8192)
             sig = rt_fnv(sig, (const uint8_t *)P(R.ubo[0][0].addr) + 128, R.ubo[0][0].size - 128);
         if (vnb) sig = rt_fnv(sig, vbd, vnb * sizeof *vbd);
         if (vna) sig = rt_fnv(sig, vad, vna * sizeof *vad);
@@ -901,7 +964,7 @@ static void rt_record(int kind, VStage *vs, const BufRef *bufs, uint32_t vnb, co
     rd->sig = sig; rd->is_static = is_st;
     if (kind == 2) {                               /* caster: world from light's clip space, inverse of vertex UBO 0 */
         rd->l = rt_light_of(R.depth.tex, 0);
-        const float *q = (const float *)P(R.ubo[0][0].addr);
+        const float *q = (const float *)P(R.ubo[0][GAME_RT_CASTER_VP_UBO].addr);
         double lvp[16], inv[16];
         for (int r = 0; r < 4; r++) for (int c = 0; c < 4; c++) lvp[r * 4 + c] = q[c * 4 + r];
         fsr_inv4(lvp, inv);
@@ -909,6 +972,9 @@ static void rt_record(int kind, VStage *vs, const BufRef *bufs, uint32_t vnb, co
     }
     H.open = kind;
 }
+/* [witchtime] an indexed draw's mesh by its first index's byte address and its index count: the same in the pre-pass (direct
+ * draws) and in the material pass (indirect records), and from frame to frame (unlike the rotating constant blocks) */
+static uint64_t rt_ib_key(uint64_t first_byte, uint32_t count) { uint64_t k = (first_byte * 0x9e3779b97f4a7c15ull) ^ ((uint64_t)count << 40) ^ 0x5bd1e995ull; return k ? k : 1; }
 static uint64_t rt_mesh_key(uint32_t count, uint32_t first, int32_t base) {
     for (uint32_t sm = R.vi_streams & 0xffffu; sm; sm &= sm - 1) {
         int i = __builtin_ctz(sm);
@@ -954,8 +1020,22 @@ static void rt_mats_set(void) {
     w.dstSet = H.mset_cur; w.dstBinding = 0; w.descriptorCount = RT_MATS; w.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER; w.pImageInfo = ii;
     vkUpdateDescriptorSets(V.device, 1, &w, 0, NULL);
 }
+/* [witchtime] nvn_vk_draw.c OP_DRAW_INDIRECT, after draw_prepare: a material draw's colour texture for each record the CPU
+ * has (the count may be the GPU's: a record the GPU skips only costs a slot). B3's opaque pass is all such draws. */
+static void rt_note_indirect(const uint8_t *rec, unsigned n, unsigned stride, unsigned sz, int elements, uint64_t ib, unsigned t) {
+    Tex *tex = H.mat_pending;
+    H.mat_pending = NULL;
+    if (!tex || !rec || !elements) return;
+    for (unsigned k = 0; k < n; k++) {
+        uint32_t d[5]; memcpy(d, rec + (uint64_t)k * stride, sz);
+        if (!d[0]) continue;
+        uint64_t key = rt_ib_key(ib + ((uint64_t)d[2] << t), d[0]);
+        RtMat *m = rt_mat_at(key, 1);
+        if (m) { m->key = key; m->t = tex; m->frame = F.frame; }
+    }
+}
 static void rt_commit(int indexed, VkBuffer ib, VkDeviceSize iboff, VkIndexType it, uint32_t count, uint32_t inst, uint32_t first, int32_t base, uint32_t first_inst, VRes *ikept, uint64_t ib_addr) {
-    uint64_t key = H.mat_pending || H.open == 1 ? rt_mesh_key(count, first, base) : 0;
+    uint64_t key = !(H.mat_pending || H.open == 1) ? 0 : indexed && ib_addr ? rt_ib_key(ib_addr + ((uint64_t)first << (it == VK_INDEX_TYPE_UINT8_EXT ? 0 : it == VK_INDEX_TYPE_UINT16 ? 1 : 2)), count) : rt_mesh_key(count, first, base);
     if (H.mat_pending) {
         RtMat *m = key ? rt_mat_at(key, 1) : NULL;
         if (m) { m->key = key; m->t = H.mat_pending; m->frame = F.frame; }
@@ -1399,6 +1479,9 @@ static void rt_frame(void) {
         fsr_img(&H.zero, VK_FORMAT_R16G16_SFLOAT, 1, 1, 1, 1);
         cv.float32[0] = cv.float32[1] = 0.0f;
         vkCmdClearColorImage(R.cmd, H.zero.vt->img, VK_IMAGE_LAYOUT_GENERAL, &cv, 1, &rg);
+        fsr_img(&H.white, VK_FORMAT_R16G16_SFLOAT, 1, 1, 1, 1);
+        cv.float32[0] = cv.float32[1] = 1.0f;
+        vkCmdClearColorImage(R.cmd, H.white.vt->img, VK_IMAGE_LAYOUT_GENERAL, &cv, 1, &rg);
     }
     int use_st = rt_env("WT_RT_STATIC_CACHE", 1.0f) != 0.0f;
     uint64_t st_h1 = 0, st_h2 = 0; int st_n = 0; uint32_t st_v = 0;
@@ -1455,21 +1538,22 @@ static void rt_run(void) {
     if (H.built != F.frame) return;
     const float *m = H.cam.m;
     uint32_t verts = H.built_verts;
-    VTex *vd = vt_get(H.depth), *va = vt_get(H.ao), *vg = H.gbuf && !H.gbuf->dead ? vt_get(H.gbuf) : NULL;
-    if (!vd || !va || !vg || !fmt_supported(va->fmt, VK_FORMAT_FEATURE_BLIT_DST_BIT)) return;
+    VTex *vd = vt_get(H.depth), *va = vt_get(GAME_RT_FORWARD ? H.scene : H.ao), *vg = H.gbuf && !H.gbuf->dead ? vt_get(H.gbuf) : NULL;      /* [witchtime] forward: the scene's size, no occlusion image of the game's */
+    if (!vd || !va || !vg || (!GAME_RT_FORWARD && !fmt_supported(va->fmt, VK_FORMAT_FEATURE_BLIT_DST_BIT))) return;
     pass_end(); cmd_begin();
     pt_mark(1, 1, 0, 0x11b, 0, 0, 1);
     if (va->w != H.w || va->h != H.h) {
         for (int i = 0; i < RT_N; i++) { if (H.img[i].vt) vt_garbage(H.img[i].vt); fsr_img(&H.img[i], VK_FORMAT_R16G16_SFLOAT, va->w, va->h, 1, 1); }
         H.w = va->w; H.h = va->h;
     }
-    float k[16] = {m[16], m[21], m[18], m[22], m[26], m[27], (float)(F.frame % 64), rt_env("WT_RT_DEBUG", 0.0f), (float)H.w, (float)H.h, rt_env("WT_RT_RAYS", 8.0f), 0.0f,
+    float k[16] = {m[16], m[21], m[18], m[22], m[26], m[27], (float)(F.frame % 64), rt_env("WT_RT_DEBUG", 0.0f), (float)H.w, (float)H.h, rt_env("WT_RT_RAYS", GAME_RT_FORWARD ? 4.0f : 8.0f), 0.0f,      /* [witchtime] forward: at the scene's full size, 4 rays (3.2 ms with 8 at 1600x896 on an RX 9070 XT) */
                    rt_env("WT_RT_RADIUS", 1.0f), rt_env("WT_RT_POWER", 1.0f), 0.0f, 0.0f};
-    VkImageView dv = rt_view(H.depth, vd), av = rt_view(H.ao, va), gv = rt_view(H.gbuf, vg);
-    vt_layout(vd, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL); vt_layout(va, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL); vt_layout(vg, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    VkImageView dv = rt_view(H.depth, vd), av = GAME_RT_FORWARD ? H.white.all : rt_view(H.ao, va), gv = rt_view(H.gbuf, vg);      /* forward: where the surface is not in the structure, no occlusion */
+    vt_layout(vd, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL); if (!GAME_RT_FORWARD) vt_layout(va, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL); vt_layout(vg, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    VkImageLayout al = GAME_RT_FORWARD ? VK_IMAGE_LAYOUT_GENERAL : va->layout;
     fsr_barrier(VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_SHADER_READ_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT);
-    rt_dispatch(0, dv, vd->layout, av, va->layout, gv, vg->layout, H.img[RT_A].lvl[0], H.w, H.h, k, 64, NULL);
-    rt_dispatch(1, dv, vd->layout, av, va->layout, gv, vg->layout, H.img[RT_B].lvl[0], H.w, H.h, k, 64, NULL);
+    rt_dispatch(0, dv, vd->layout, av, al, gv, vg->layout, H.img[RT_A].lvl[0], H.w, H.h, k, 64, NULL);
+    rt_dispatch(1, dv, vd->layout, av, al, gv, vg->layout, H.img[RT_B].lvl[0], H.w, H.h, k, 64, NULL);
     {   static LONG64 at = -2;
         if (at == -2) at = getenv("WT_RT_DUMP") ? atoll(getenv("WT_RT_DUMP")) : -1;
         if (at >= 0 && H.runs >= at) {
@@ -1498,11 +1582,13 @@ static void rt_run(void) {
             at = -1; cmd_begin();
         }
     }
-    vt_layout(va, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
-    VkImageBlit b; memset(&b, 0, sizeof b);
-    b.srcSubresource.aspectMask = b.dstSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT; b.srcSubresource.layerCount = b.dstSubresource.layerCount = 1;
-    b.srcOffsets[1].x = b.dstOffsets[1].x = H.w; b.srcOffsets[1].y = b.dstOffsets[1].y = H.h; b.srcOffsets[1].z = b.dstOffsets[1].z = 1;
-    vkCmdBlitImage(R.cmd, H.img[RT_B].vt->img, VK_IMAGE_LAYOUT_GENERAL, va->img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &b, VK_FILTER_NEAREST);
+    if (!GAME_RT_FORWARD) {                       /* forward: rt_forward reads H.img[RT_B] */
+        vt_layout(va, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+        VkImageBlit b; memset(&b, 0, sizeof b);
+        b.srcSubresource.aspectMask = b.dstSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT; b.srcSubresource.layerCount = b.dstSubresource.layerCount = 1;
+        b.srcOffsets[1].x = b.dstOffsets[1].x = H.w; b.srcOffsets[1].y = b.dstOffsets[1].y = H.h; b.srcOffsets[1].z = b.dstOffsets[1].z = 1;
+        vkCmdBlitImage(R.cmd, H.img[RT_B].vt->img, VK_IMAGE_LAYOUT_GENERAL, va->img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &b, VK_FILTER_NEAREST);
+    }
     if (H.runs++ == 0) printf("nvn_vk_rt: first occlusion run: %d draws, %u triangles, occlusion image %dx%d, projection %.3f %.3f, depth terms %.5f %.5f\n", H.main.n, verts / 3, H.w, H.h, (double)m[16], (double)m[21], (double)m[26], (double)m[27]);
 }
 
@@ -1734,25 +1820,34 @@ static void rt_keep_scene(void) {
         vkCmdBlitImage(R.cmd, H.prev.vt->img, VK_IMAGE_LAYOUT_GENERAL, H.prev.vt->img, VK_IMAGE_LAYOUT_GENERAL, 1, &b, VK_FILTER_LINEAR);
     }
     fsr_barrier(VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT);
+    H.hist_ok = H.prev_frame_was == F.frame - 1; memcpy(H.pvp_hist, H.pvp, sizeof H.pvp_hist);
     memcpy(H.pvp, &H.cam.m[32], sizeof H.pvp);
-    H.prev_frame = F.frame;
+    H.prev_frame = F.frame; H.prev_frame_was = F.frame;
 }
 static void rt_gi(VStage *fs) {
-    if (H.built != F.frame || H.prev_frame != F.frame - 1 || !H.prev.vt) return;
+    if (H.built != F.frame || H.prev_frame != F.frame - !GAME_RT_FORWARD || !H.prev.vt) return;      /* [witchtime] forward: the scene was kept this frame, before its composition (rt_forward) */
     Tex *lt = NULL; View view; SamplerParams sp;
     unsigned un = (unsigned)rt_env("WT_RT_GI_UNIT", 0.0f);
     (void)fs;
-    if (un >= 32 || !(nvn_front_handle(R.tpool, R.spool, R.nvn_tex[1][un], &lt, &view, &sp) & 1) || !lt || lt->dead || !game_rt_is_gi_target(lt, H.depth)) return;
+    if (GAME_RT_FORWARD) lt = H.scene;            /* sizes only: the bounce light goes into the scene colour (rt_forward), not a light image */
+    else if (un >= 32 || !(nvn_front_handle(R.tpool, R.spool, R.nvn_tex[1][un], &lt, &view, &sp) & 1) || !lt || lt->dead || !game_rt_is_gi_target(lt, H.depth)) return;
     VTex *vl = vt_get(lt), *vd = vt_get(H.depth), *vg = H.gbuf && !H.gbuf->dead ? vt_get(H.gbuf) : NULL;
     if (!vl || !vd || !vg || vl->w / 2 != H.gw || vl->h / 2 != H.gh || !fmt_supported(vl->fmt, VK_FORMAT_FEATURE_BLIT_DST_BIT)) return;
     const float *m = H.cam.m;
     pass_end(); cmd_begin();
     rt_mats_set();
     rt_rooms_add(m);
-    {   float hdr[4] = {H.nl_frame == F.frame ? (float)H.nl : 0.0f, (rt_mode() & 16) ? rt_env("WT_RT_PT_ENV", 0.12f) * (1.0f - (rt_bake() < 1.0f ? rt_bake() : 1.0f)) : 0.0f, rt_env("WT_RT_EMIT", 1.0f), 0};
+    {   float hdr[4] = {H.nl_frame == F.frame ? (float)H.nl : 0.0f, (rt_mode() & 16) ? rt_env("WT_RT_PT_ENV", 0.12f) * (GAME_RT_FORWARD ? 1.0f : 1.0f - (rt_bake() < 1.0f ? rt_bake() : 1.0f)) : 0.0f, rt_env("WT_RT_EMIT", 1.0f), 0};      /* [witchtime] forward: no baked light to give way to, the sky term is the scene's average */
         static float up[4 + RT_LIGHTS * RT_LF];
         memcpy(up, hdr, 16); memcpy(up + 4, H.lamp, sizeof H.lamp);
         { int only = (int)rt_env("WT_RT_LIGHT_ONLY", -1.0f); if (only >= 0 && only < H.nl) { up[0] = 1.0f; memcpy(up + 4, H.lamp[only], RT_LF * 4); } }
+        if (GAME_RT_FORWARD && H.sun_ok == F.frame && H.sun_colf == F.frame && up[0] < RT_LIGHTS && rt_env("WT_RT_SUN_GI", 1.0f) > 0.0f) {      /* [witchtime] the sun: a directional lamp (lamp_eval); its colour (350 in Shinjuku) / pi: Lambert */
+            float *l = up + 4 + (int)up[0] * RT_LF, g = rt_env("WT_RT_SUN_GI", 1.0f) * 0.31830989f;
+            memset(l, 0, RT_LF * 4);
+            l[0] = H.sun_dir[0]; l[1] = H.sun_dir[1]; l[2] = H.sun_dir[2]; l[3] = -rt_env("WT_RT_SUN_DIST", 1000.0f);
+            l[8] = H.sun_col[0] * g; l[9] = H.sun_col[1] * g; l[10] = H.sun_col[2] * g; l[15] = 0.0f;
+            up[0] += 1.0f;
+        }
         H.lb_n = RT_LIGHTS; H.lb_off = ring_raw(up, sizeof up);
         cmd_begin(); }
     pt_mark(1, 1, 0, 0x11e, 0, 0, 1);
@@ -1762,7 +1857,8 @@ static void rt_gi(VStage *fs) {
         fsr_img(&H.rfc, VK_FORMAT_R16G16B16A16_SFLOAT, vl->w, vl->h, 1, 1);
         for (int i = 0; i < 3; i++) fsr_img(&H.pt[i], VK_FORMAT_R16G16B16A16_SFLOAT, vl->w, vl->h, 1, 1);
     }
-    int reset = H.gi_last != F.frame - 1, pt = (rt_mode() & 16) && H.nl_frame == F.frame;
+    int reset = H.gi_last != F.frame - 1, pt = (rt_mode() & 16) && (GAME_RT_FORWARD || H.nl_frame == F.frame);      /* [witchtime] forward: path tracing = more bounces and the sky, lamps or not */
+    if (GAME_RT_FORWARD && !H.hist_ok) reset = 1;
     if (pt != H.pt_was) { reset = 1; H.pt_was = pt; }
     H.gi_last = F.frame;
     float k[32] = {m[16], m[21], m[18], m[22], m[26], m[27], (float)(F.frame % 64), rt_env("WT_RT_DEBUG", 0.0f), (float)H.gw, (float)H.gh, rt_env("WT_RT_GI_RAYS", 2.0f), rt_env("WT_RT_GI_HIDDEN", 1.0f),
@@ -1803,6 +1899,8 @@ static void rt_gi(VStage *fs) {
         }
     }
     pt_mark(1, 1, 0, 0x123, 0, 0, 1);
+    if (GAME_RT_FORWARD)                           /* the history was traced with last frame's camera (k_gi_trace used this frame's: the kept scene is this frame's) */
+        for (int r = 0; r < 4; r++) for (int c = 0; c < 4; c++) { double v = 0; for (int i = 0; i < 4; i++) v += (double)H.pvp_hist[r * 4 + i] * m[48 + i * 4 + c]; k[16 + c * 4 + r] = (float)v; }
     g_rt_ta = H.gi[0].all;
     rt_dispatch(4, dv, vd->layout, H.gi[old].all, VK_IMAGE_LAYOUT_GENERAL, gv, vg->layout, H.gi[cur].lvl[0], H.gw, H.gh, k, 128, NULL);
     {   float k14 = k[14];
@@ -1811,6 +1909,11 @@ static void rt_gi(VStage *fs) {
         g_rt_ta = H.gi[0].all; k[14] = 1.0f;
         rt_dispatch(5, dv, vd->layout, dv, vd->layout, gv, vg->layout, H.gi[3].lvl[0], H.gw, H.gh, k, 128, NULL);
         k[14] = k14; }
+    if (GAME_RT_FORWARD) {                         /* H.gi[3]: the blurred bounce light, composed by rt_forward */
+        g_rt_ta = VK_NULL_HANDLE; g_rt_s1 = VK_NULL_HANDLE; H.lb_n = 0;
+        if (H.gi_runs++ % 600 == 0) printf("nvn_vk_rt: bounce light run %lld: %dx%d traced (%s), %d colour textures; the camera is at %.2f %.2f %.2f\n", (long long)H.gi_runs, H.gw, H.gh, pt ? "path tracing" : "one bounce", H.mats_known, m[51], m[55], m[59]);
+        return;
+    }
     k[8] = (float)vl->w; k[9] = (float)vl->h; k[13] = rt_env("WT_RT_GI_STRENGTH", 1.0f);
     VkImageView base = lv; VkImageLayout basel = vl->layout;
     if (pt) {
@@ -1948,6 +2051,71 @@ static void rt_light(VStage *fs) {
     H.lights_frame++;
 }
 
+/* [witchtime] GAME_RT_FORWARD, at the draw that reads the finished opaque scene (game_rt_is_composite): occlusion (rt_run, no
+ * blit) and bounce light (rt_gi, from the scene kept a moment before, so no frame of lag) are composed into the scene colour
+ * H.scene with k_fwd_comp and copied back. Path tracing (bit 16) is the bounce light with WT_RT_PT_BOUNCES bounces, the sky
+ * and occlusion: a forward scene has no direct-light image to replace. */
+static void rt_forward(VStage *fs) {
+    int mode = rt_mode(), ao = (mode & 1) || (mode & 16), gi = (mode & 4) != 0;
+    VTex *vc = vt_get(H.scene), *vd = vt_get(H.depth);
+    if (H.built != F.frame || !vc || !vd || vc->w != vd->w || vc->h != vd->h || !fmt_supported(vc->fmt, VK_FORMAT_FEATURE_BLIT_DST_BIT)) return;
+    if (ao) rt_run();
+    if (gi) { rt_keep_scene(); rt_gi(fs); }
+    int have_gi = gi && H.gi_last == F.frame;
+    if (!(ao && H.runs) && !have_gi) return;
+    const float *m = H.cam.m;
+    pass_end(); cmd_begin();
+    pt_mark(1, 1, 0, 0x128, 0, 0, 1);              /* WT_VK_PASSTIME: 0x128 the composition */
+    if (!H.gic.vt || vc->w != H.cw || vc->h != H.ch) {
+        if (H.gic.vt) vt_garbage(H.gic.vt);
+        fsr_img(&H.gic, VK_FORMAT_R16G16B16A16_SFLOAT, vc->w, vc->h, 1, 1); H.cw = vc->w; H.ch = vc->h; H.gic_new = 1;
+    }
+    float k[32] = {m[16], m[21], m[18], m[22], m[26], m[27], (float)(F.frame % 64), rt_env("WT_RT_DEBUG", 0.0f), (float)vc->w, (float)vc->h, 0.0f, 0.0f,
+                   ao && H.ran == F.frame && H.w == vc->w && H.h == vc->h ? rt_env("WT_RT_AO_STRENGTH", 1.0f) : 0.0f, have_gi ? rt_env("WT_RT_GI_STRENGTH", 1.0f) : 0.0f, rt_env("WT_RT_FWD_ALBEDO", 0.0f), 0.0f};
+    VkImageView dv = rt_view(H.depth, vd), cv = rt_view(H.scene, vc);
+    vt_layout(vd, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL); vt_layout(vc, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    fsr_barrier(VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_SHADER_READ_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT);
+    g_rt_ta = have_gi ? H.gi[3].all : H.zero.all;
+    rt_dispatch(11, dv, vd->layout, cv, vc->layout, k[12] > 0.0f ? H.img[RT_B].all : H.white.all, VK_IMAGE_LAYOUT_GENERAL, H.gic.lvl[0], vc->w, vc->h, k, 128, NULL);
+    g_rt_ta = VK_NULL_HANDLE;
+    vt_layout(vc, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+    VkImageBlit b; memset(&b, 0, sizeof b);
+    b.srcSubresource.aspectMask = b.dstSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT; b.srcSubresource.layerCount = b.dstSubresource.layerCount = 1;
+    b.srcOffsets[1].x = b.dstOffsets[1].x = vc->w; b.srcOffsets[1].y = b.dstOffsets[1].y = vc->h; b.srcOffsets[1].z = b.dstOffsets[1].z = 1;
+    vkCmdBlitImage(R.cmd, H.gic.vt->img, VK_IMAGE_LAYOUT_GENERAL, vc->img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &b, VK_FILTER_NEAREST);
+    fsr_barrier(VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT);
+    if (H.fwd_runs++ % 600 == 0) printf("nvn_vk_rt: composed into the scene colour %dx%d (format %d): occlusion %s, bounce light %s, frame %lld\n", vc->w, vc->h, (int)vc->fmt,
+                                        k[12] > 0.0f ? "on" : "off", have_gi ? "on" : "off", (long long)F.frame);
+}
+
+/* [witchtime] GAME_RT_FORWARD: the sun's shadow traced into the game's screen-space mask (H.smask), after the game's receivers
+ * wrote it and before the materials read it (the first draw after them that is not one the GPU may cull) */
+static void rt_sun(void) {
+    H.sun_ran = F.frame;
+    VTex *vm = vt_get(H.smask), *vd = vt_get(H.depth);
+    if (H.built != F.frame || H.sun_ok != F.frame || !vm || !vd || !fmt_supported(vm->fmt, VK_FORMAT_FEATURE_BLIT_DST_BIT)) return;
+    const float *m = H.cam.m;
+    pass_end(); cmd_begin();
+    pt_mark(1, 1, 0, 0x129, 0, 0, 1);              /* WT_VK_PASSTIME: 0x129 the sun's shadow */
+    if (!H.sunimg.vt || vm->w != H.sw || vm->h != H.sh) { if (H.sunimg.vt) vt_garbage(H.sunimg.vt); fsr_img(&H.sunimg, VK_FORMAT_R16G16B16A16_SFLOAT, vm->w, vm->h, 1, 1); H.sw = vm->w; H.sh = vm->h; }
+    float k[32] = {m[16], m[21], m[18], m[22], m[26], m[27], (float)(F.frame % 64), rt_env("WT_RT_DEBUG", 0.0f), (float)vm->w, (float)vm->h, rt_env("WT_RT_SUN_RAYS", 2.0f), 0.0f,
+                   H.sun_dir[0], H.sun_dir[1], H.sun_dir[2], rt_env("WT_RT_SUN_SOFT", 0.02f), rt_env("WT_RT_SUN_DIST", 1000.0f), rt_env("WT_RT_SUN_MIX", 1.0f) == 0.0f ? 1.0f : 0.0f};
+    VkImageView dv = rt_view(H.depth, vd), mv = rt_view(H.smask, vm);
+    vt_layout(vd, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL); vt_layout(vm, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    fsr_barrier(VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+                VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
+    rt_dispatch(12, dv, vd->layout, mv, vm->layout, dv, vd->layout, H.sunimg.lvl[0], vm->w, vm->h, k, 128, NULL);
+    vt_layout(vm, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+    VkImageBlit b; memset(&b, 0, sizeof b);
+    b.srcSubresource.aspectMask = b.dstSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT; b.srcSubresource.layerCount = b.dstSubresource.layerCount = 1;
+    b.srcOffsets[1].x = b.dstOffsets[1].x = vm->w; b.srcOffsets[1].y = b.dstOffsets[1].y = vm->h; b.srcOffsets[1].z = b.dstOffsets[1].z = 1;
+    vkCmdBlitImage(R.cmd, H.sunimg.vt->img, VK_IMAGE_LAYOUT_GENERAL, vm->img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &b, VK_FILTER_NEAREST);
+    fsr_barrier(VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT);
+    if (H.sun_runs++ % 600 == 0) printf("nvn_vk_rt: sun shadow run %lld: mask %dx%d (format %d), towards the sun %.3f %.3f %.3f (world), colour %.3f %.3f %.3f; %lld frames whose materials read the mask first\n", (long long)H.sun_runs, vm->w, vm->h, (int)vm->fmt,
+                                        m[48] * H.sun_dir[0] + m[49] * H.sun_dir[1] + m[50] * H.sun_dir[2], m[52] * H.sun_dir[0] + m[53] * H.sun_dir[1] + m[54] * H.sun_dir[2], m[56] * H.sun_dir[0] + m[57] * H.sun_dir[1] + m[58] * H.sun_dir[2],
+                                        H.sun_col[0], H.sun_col[1], H.sun_col[2], (long long)H.sun_late);
+}
+
 static void rt_draw(VStage *fs, int potential) {
     g_rt_mask_view = VK_NULL_HANDLE; H.mat_pending = NULL;
     if (!rt_on()) return;
@@ -1955,11 +2123,34 @@ static void rt_draw(VStage *fs, int potential) {
     int shadow_map = !R.ncol && R.depth.tex && game_rt_is_shadow_map(R.depth.tex);
     if (H.cast.n && !potential && (H.cast_frame != F.frame || (!shadow_map && H.cast.n >= 64))) rt_cast_flush();
     if (shadow_map) {
-        RtLight *l = R.ubo[0][0].addr && R.ubo[0][0].size >= 64 ? rt_light_of(R.depth.tex, 1) : NULL;
-        if (l) { const void *srcp = P(R.ubo[0][0].addr); if (memcmp(l->vp, srcp, 64)) { memcpy(l->vp, srcp, 64); l->near_ok = 0; } }
+        RtLight *l = R.ubo[0][GAME_RT_CASTER_VP_UBO].addr && R.ubo[0][GAME_RT_CASTER_VP_UBO].size >= 64 ? rt_light_of(R.depth.tex, 1) : NULL;
+        if (l) { const void *srcp = P(R.ubo[0][GAME_RT_CASTER_VP_UBO].addr); if (memcmp(l->vp, srcp, 64)) { memcpy(l->vp, srcp, 64); l->near_ok = 0; } }
         return;
     }
     if (!fs) return;
+    if (GAME_RT_FORWARD) {                         /* [witchtime] no deferred passes: the scene colour is noted (also from draws the GPU may cull), the composition runs once before the resolve */
+        if (H.frame != F.frame || !H.depth || H.depth->dead) return;
+        int recv = c && R.ncol == 1 && game_rt_is_sun_receiver(fs);
+        if (recv && H.smask_frame != F.frame) {   /* the sun's mask and its direction from the receiver's cascades */
+            H.smask = c; H.smask_frame = F.frame;
+            if (game_rt_sun_dir(H.cam.m, H.sun_dir)) H.sun_ok = F.frame;
+        }
+        if (H.fwd_ran != F.frame && game_rt_is_scene_draw(c, H.depth)) {
+            H.scene = c; H.scene_frame = F.frame;
+            if (game_rt_is_material_draw(fs, c)) {
+                H.mat_pending = game_rt_material_albedo(fs);      /* recorded by rt_commit / rt_note_indirect */
+                if (H.smask_frame == F.frame && H.sun_ran != F.frame && (rt_mode() & 18)) { H.sun_late++; H.sun_ran = F.frame; }      /* the mask was read before rt_sun could run */
+                if (H.sun_colf != F.frame && game_rt_sun_colour(H.sun_col)) H.sun_colf = F.frame;
+            }
+        }
+        if (potential) return;
+        if (H.tried != F.frame && fsr_reads_vt(fs, H.depth, H.depth->vk)) { H.tried = F.frame; rt_frame(); }
+        if ((rt_mode() & 18) && H.smask_frame == F.frame && H.sun_ran != F.frame && !recv && c != H.smask) rt_sun();      /* forward: path tracing traces the sun too */
+        if (H.fwd_ran != F.frame && H.scene_frame == F.frame && H.scene && !H.scene->dead && H.scene->vk && c != H.scene && game_rt_is_composite(fs) && fsr_reads_vt(fs, H.scene, H.scene->vk)) {
+            H.fwd_ran = F.frame; rt_forward(fs);
+        }
+        return;
+    }
     if (R.ncol == 1 && !R.depth.tex && c) {
         Tex *src_t = NULL;
         if (game_rt_is_shadow_copy(fs, c, &src_t) && src_t) {
@@ -2060,10 +2251,10 @@ static void rt_present(void) {                     /* a frame ends (before fsr_p
     if (rt_on()) {
         static char name[96];
         rt_mode();
-        if (InterlockedExchange(&pcmenu_rt_key, 0)) g_rt_mode = g_rt_mode == 28 ? 15 : g_rt_mode == 15 ? 1 : g_rt_mode == 1 ? 2 : g_rt_mode == 2 ? 4 : g_rt_mode == 4 ? 12 : g_rt_mode == 12 ? 0 : 28;
+        if (InterlockedExchange(&pcmenu_rt_key, 0)) g_rt_mode = g_rt_mode == 28 ? 15 : g_rt_mode == 15 ? 1 : g_rt_mode == 1 ? 2 : g_rt_mode == 2 ? 4 : g_rt_mode == 4 ? (GAME_RT_FORWARD ? 0 : 12) : g_rt_mode == 12 ? 0 : 28;
         else if (name[0]) goto named;
         if (g_rt_mode & 16) snprintf(name, sizeof name, " - ray tracing: path tracing");
-        else snprintf(name, sizeof name, " - ray tracing:%s%s%s%s%s", g_rt_mode & 1 ? " occlusion" : "", g_rt_mode & 2 ? " shadows" : "", g_rt_mode & 4 ? " bounce light" : "", (g_rt_mode & 12) == 12 ? " reflections" : "", g_rt_mode & 7 ? "" : " OFF");
+        else snprintf(name, sizeof name, " - ray tracing:%s%s%s%s%s", g_rt_mode & 1 ? " occlusion" : "", g_rt_mode & 2 ? " shadows" : "", g_rt_mode & 4 ? " bounce light" : "", (g_rt_mode & 12) == 12 && !GAME_RT_FORWARD ? " reflections" : "", g_rt_mode & 7 ? "" : " OFF");      /* [witchtime] forward: no reflections (no roughness on the screen) */
         printf("nvn_vk_rt: frame %lld:%s\n", (long long)F.frame, name + 2); fflush(stdout);
         named: display_title_note = name;
         rt_edit();

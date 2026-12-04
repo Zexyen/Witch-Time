@@ -2711,6 +2711,59 @@ Open there:
   dumps, `WT_LPROF` and the per-thread CPU times of the frame-rate line are Linux only; converted BC7 textures
   (`wtbuild textures`) were not made or measured (the GPU has ASTC).
 
+## Ray tracing and path tracing (2026-12-04; experimental)
+
+`ray_tracing = off | hybrid | path_tracing` (graphics.ini, the PC Settings panel, the launcher; `WT_RAY_TRACING` wins; F6
+steps through the modes while the game runs). Vulkan hardware ray tracing: the device is made with
+`VK_KHR_acceleration_structure`, `VK_KHR_ray_query` and `VK_EXT_transform_feedback` only when the option is on.
+
+**Where it comes from**: Hotel Luigi's ray tracing (`feat/backport-rt-pt-affogato`, #140 / #141), as Affogato generalised
+it (`2590e8d`): `runtime/nvn_vk_rt.c` is that backend, `runtime/nvn_vk_game_rt.h` the game's hooks. Luigi's Mansion 3
+is deferred: the backend writes over its occlusion, diffuse light and specular light images. **B3 is forward**: depth
+pre-pass, the sun's cascades and its screen-space shadow, the opaque materials into colour A, one
+`FilterShaderResolveWithHalf` draw (`stage_fx` FX_RESOLVE) into colour B, then the transparents. So `GAME_RT_FORWARD`
+gives the backend a second path:
+- **Geometry**: every pre-pass draw (D24S8 0x35, no colour, a perspective c3) is drawn once more through its own vertex
+  stage with transform feedback (`rt_record` / `rt_capture`); static meshes are kept in world space across frames (their
+  signature hashes the c14 palette, not c3, `GAME_RT_SIG_C3 0`). The sun's casters (2048x2048 D16, both cascades, light
+  view-projection in c8: `GAME_RT_CASTER_VP_UBO 5`) are captured too, so shadow rays see what the camera does not.
+  Chapter 2 / Shinjuku: 170-650 draws, 175,000-365,000 triangles a frame, 0 stages that cannot be captured.
+- **Camera**: the pre-pass draw's c3 (`rt_cam_from_c3`), the block FSR reads. No `game.so` change.
+- **Normals**: rebuilt from the depth (`GAME_RT_DECODE_NORMAL_GLSL`, the smaller step on each axis, as issue 348's pass).
+- **Sun shadows** (`rt_sun`): the receivers (`shadowreceiver_lv0..4`, `_w`, `_bl`, `_inset`, `insetshadowreceiver.pso`:
+  `stage_fx` FX_SUNRECV) write the sun's visibility to `.x` of an RG8 image of the scene's size that every material
+  samples at unit 11. After them and before the first material, the traced visibility goes into that image: the darker of
+  the game's and ours (`WT_RT_SUN_MIX=0`: ours alone). The direction is row 2 of the receiver's first cascade matrix
+  (fragment c13 [132..147]); it matches the materials' own `c5[4..6]` (0.863 0.500 -0.075 in Shinjuku, world).
+- **Occlusion and bounce light** (`rt_forward`, at the resolve draw): the opaque scene is kept (half size, its mips) and
+  traced against at once, so hits on the screen take this frame's colour; occlusion at full size, bounce light at half size
+  with the temporal pass and the blur of the backend; `k_fwd_comp` puts both into A and A is written back. The bounce is
+  relative to the pixel's own light (`colour x g / (own light + g)`, the screen-space prototype's form): bounded, and free of
+  the scene's exposure (A is about 1 in menus, 6 to 180 in cutscenes).
+- **Path tracing**: there is no direct-light image to replace, so `path_tracing` is the bounce light over
+  `WT_RT_PT_BOUNCES` (3) bounces out to `WT_RT_PT_DIST` (80), the sun as a directional lamp at hidden hits (`c5[0..2]`, 350
+  in Shinjuku, / pi), the sky term (`WT_RT_PT_ENV`), plus occlusion and sun shadows. No reflections (no roughness on the
+  screen).
+- **Albedo**: the materials' unit 0 in an sRGB format, noted per mesh by its first index's byte address and index count
+  (`rt_ib_key`; the opaque pass is indirect draws, read in `rt_note_indirect`). Used for hits that are off the screen. Most
+  pre-pass stages output no UV, so such a hit gets its texture's average. The pixel's own albedo in the composition
+  (`WT_RT_FWD_ALBEDO=1`) is off: it painted Bayonetta's hair and suit green and yellow.
+
+**Measured** (RX 9070 XT, RADV, 1600x896, the Chapter 2 save of `~/.cache/wt-156`, `WT_VK_PASSTIME`): 60 fps held in all
+runs. Path tracing adds 8.7 ms of GPU a frame: capture 1.3, the casters 1.1, bottom levels 1.5, top level 0.2, the sun 0.6,
+occlusion 1.1 (4 rays; 3.2 with 8), bounce light 2.7 (3 bounces), the rest 0.2. Hybrid's one bounce took 1.1 ms (a run
+with 8 occlusion rays), so hybrid is about 7 ms. `WT_RT_DEBUG=2` shows the game's picture on the left half, ours on the
+right, in the same frame (separate runs drift apart in the cutscene).
+
+**Not run**: Windows, NVIDIA, Intel, the Steam Deck, scales other than 1.0, FSR / DLSS together with it, menus and the
+picture book, other chapters. **Known limits**: alpha-tested geometry (hair cards, foliage) is solid to rays; pre-pass draws
+the GPU counts are not captured (none seen in Chapter 2); a few draws a second are left out (`draws left out` in the log);
+the light editor (F7) and `config/rt_lights.txt` come with the backend but B3 has no deferred lamps for them to join.
+
+Test switches: `WT_RT_DEBUG` (2 split, 6 bounce only, 10 occlusion only), `WT_RT_AO_STRENGTH`, `WT_RT_GI_STRENGTH`,
+`WT_RT_RAYS`, `WT_RT_RADIUS`, `WT_RT_SUN_RAYS`, `WT_RT_SUN_SOFT`, `WT_RT_SUN_DIST`, `WT_RT_SUN_MIX`, `WT_RT_SUN_GI`,
+`WT_RT_LAMPLOG=1` (c5 every 600 frames), and the backend's own (header of `runtime/nvn_vk_rt.c`).
+
 ## Debug commands (2026-11-14; a test aid)
 
 The game has no debug menu (docs/RE_NOTES.md section 11), so the game library takes commands from a file: `WT_DEBUG=<file>`. The

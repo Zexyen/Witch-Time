@@ -108,9 +108,9 @@ static const char *const k_default_ini =
 #endif
 "\r\n"
 "; ray_tracing = off | path_tracing | hybrid      (Vulkan; experimental; applies at the next start)\r\n"
-";   Hardware ray tracing (needs a GPU with Vulkan ray queries, and the game's hooks in runtime/nvn_vk_game_rt.h).\r\n"
-";   path_tracing: ray-traced direct light, bounce global illumination and reflections.\r\n"
-";   hybrid: ray-traced ambient occlusion, shadows, bounce global illumination and reflections over the game's lighting.\r\n"
+";   Hardware ray tracing over the game's own lighting (needs a GPU with Vulkan ray queries: AMD RX 6000, NVIDIA RTX 20 or newer).\r\n"
+";   path_tracing: ray-traced ambient occlusion and sun shadows, and bounce light traced over several bounces with the sun and sky.\r\n"
+";   hybrid: ray-traced ambient occlusion and sun shadows, and one bounce of light. Costs less than path_tracing.\r\n"
 ";   Press F6 while running to cycle modes live. The environment variable WT_RAY_TRACING overrides this key.\r\n"
 "ray_tracing = off\r\n"
 "\r\n"
