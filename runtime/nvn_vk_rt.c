@@ -825,6 +825,7 @@ static VkPipeline rt_pipe(VStage *vs, int now, int uvonly) {
         fsr_put(&s, out.glsl, (size_t)(m - out.glsl)); fsr_put(&s, "void mx_body() {\n", 17); fsr_put(&s, m + 14, strlen(m + 14));
         /* [witchtime] rt_uv.w: 0 no texture coordinates, 1 the stage's own, 2 its mesh's in the materials' pool (rt_uvb, from rt_vst on),
          * 3 its own and alpha-tested (rt_cut) */
+        if (uvonly && uv_expr[0] != 'o') { free(s.p); free(out.glsl); return NULL; }      /* no texture coordinates there: nothing to capture (state -1) */
         if (uvonly) { if (uv_expr[0] == 'o') snprintf(tail, sizeof tail, "layout(location = %d, xfb_buffer = 0, xfb_offset = 0, xfb_stride = 8) out vec2 rt_t;\nvoid main() {\n mx_body();\n rt_t = %s;\n}\n", loc, uv_expr); else tail[0] = 0; }
         else if (loc2 < 32) snprintf(tail, sizeof tail, "layout(std430, set = 0, binding = 60) readonly buffer RTU { mat4 rt_ip; float rt_cull; float rt_mat; float rt_uvb; float rt_vst; float rt_cut; };\n"
                  "layout(location = %d, xfb_buffer = 0, xfb_offset = 0, xfb_stride = 32) out vec4 rt_pos;\n"
@@ -1094,9 +1095,12 @@ static void rt_uv_queue(const RtDraw *tmpl, uint64_t key, int indexed, VkBuffer 
     if (!count || !nv || nv > RT_UVP_VERTS / 8 || (indexed && ib != R.ring && !ikept) || H.uvl_frame != F.frame) return;
     RtUv *u = rt_uv_at(key, 1);
     if (!u || u->state == 2 || (u->state == 1 && u->frame == F.frame)) return;
-    if (H.uvp_used + nv > RT_UVP_VERTS) { rt_uv_reset(); if (!(u = rt_uv_at(key, 1))) return; }
-    u->key = key; u->off = H.uvp_used; u->n = count; u->inst = inst; u->state = 1; u->frame = F.frame;
-    H.uvp_used += (uint32_t)nv;
+    if (u->key == key && u->n == count && u->inst == inst && u->off + nv <= H.uvp_used) { u->state = 1; u->frame = F.frame; }      /* queued before and never flushed: its place again */
+    else {
+        if (H.uvp_used + nv > RT_UVP_VERTS) { rt_uv_reset(); if (!(u = rt_uv_at(key, 1))) return; }
+        u->key = key; u->off = H.uvp_used; u->n = count; u->inst = inst; u->state = 1; u->frame = F.frame;
+        H.uvp_used += (uint32_t)nv;
+    }
     RtList *ls = &H.uvl;
     if (ls->n + 1 >= ls->cap) { ls->cap = ls->cap ? ls->cap * 2 : 256; ls->d = realloc(ls->d, (size_t)ls->cap * sizeof *ls->d); }
     RtDraw *rd = &ls->d[ls->n++];
@@ -1167,7 +1171,7 @@ static void rt_note_indirect(const uint8_t *rec, unsigned n, unsigned stride, un
         uint64_t key = rt_ib_key(ib + ((uint64_t)d[2] << t), d[0], (int32_t)d[3]);
         RtMat *m = rt_mat_at(key, 1);
         if (m) { m->key = key; m->t = tex; m->frame = F.frame; }
-        if (open && d[2] >= lo) rt_uv_queue(&tmpl, key, 1, ibuf, iboff, it, d[0], d[1], d[2] - lo, (int32_t)d[3], d[4], ikept);      /* (the index buffer is bound from the records' lowest index) */
+        if (open && d[1] && d[2] >= lo) rt_uv_queue(&tmpl, key, 1, ibuf, iboff, it, d[0], d[1], d[2] - lo, (int32_t)d[3], d[4], ikept);      /* (the index buffer is bound from the records' lowest index) */
     }
 }
 static void rt_commit(int indexed, VkBuffer ib, VkDeviceSize iboff, VkIndexType it, uint32_t count, uint32_t inst, uint32_t first, int32_t base, uint32_t first_inst, VRes *ikept, uint64_t ib_addr) {

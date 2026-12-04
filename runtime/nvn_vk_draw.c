@@ -5865,8 +5865,8 @@ static void exec(const Cmd *m, int depth) {
         int tmd = !(g_tm_draw++ & 7); LONG64 t0 = tmd ? tk() : 0; int ok = draw_prepare((unsigned)a[0]); if (tmd) g_tm[8] += (tk() - t0) * 8;
         g_dp_potential = 0;
         if (!ok) { R.frame_skipped += n; nvn_front_count(1, n); break; }
-        rt_note_indirect(rec, n, stride, sz, elements, a[2], t, elements ? ib.buf : NULL, elements ? ib.off : 0, (uint32_t)lo, ikept);      /* [witchtime] ray_tracing: a material draw's colour texture and texture coordinates by its records' meshes */
         if (ikept) ikept->busy = R.serial + 1;
+        rt_note_indirect(rec, n, stride, sz, elements, a[2], t, elements ? ib.buf : NULL, elements ? ib.off : 0, (uint32_t)lo, ikept);      /* [witchtime] ray_tracing: a material draw's colour texture and texture coordinates by its records' meshes (after the line above: it may keep the index buffer longer) */
         if (elements) {
             VkIndexType it = t == 0 ? VK_INDEX_TYPE_UINT8_EXT : t == 1 ? VK_INDEX_TYPE_UINT16 : VK_INDEX_TYPE_UINT32;
             if (!dsh_on() || !g_dsh_ib_ok || g_dsh_ib != ib.buf || g_dsh_iboff != ib.off || g_dsh_it != it) {
