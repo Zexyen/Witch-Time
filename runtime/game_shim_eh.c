@@ -939,9 +939,27 @@ void h_frame_clock(Ctx *c) {
  * shortcut: checked on the title screen and 4 minutes of Shibuya (movies, menus and a real ultrawide monitor not yet). */
 B3_FN void f_710070a740(Ctx *c);
 B3_FN void f_710070a760(Ctx *c);
-static float aspect_want(void) { static float v = -1; if (v < 0) { const char *e = getenv("RECOMPS_ASPECT"); v = e ? (float)atof(e) : 0.0f; if (!(v >= 0.25f && v <= 8.0f)) v = 0.0f; } return v; }
+/* [witchtime] A live shape (Android foldables: folded, unfolded). RECOMPS_ASPECT_MAX (the app sets it on a phone with a
+ * hinge) makes the window textures and the render-target heap for the widest shape up to it at the start; the game only crops
+ * inside them (0x7100cfd9f4: on a docked / handheld change it waits 3 frames, then asks the screen getter, crops the window
+ * to the answer, stores it as the window's size at graphics + 0x10cc, makes its scene targets again and gives the cameras
+ * that follow the window the new aspect). The runtime asks for a new shape in game_aspect_want (display.c); h_ui_element
+ * starts that change by the game's own latch (0x7104f1b9f0) and countdown (0x710224b6e0), and the shape the overrides
+ * use (game_aspect) becomes the new one when the getter is asked, the moment the game crops. */
+__declspec(dllexport) volatile float game_aspect = -1.0f, game_aspect_want;      /* the shape in use (width / height; 0: the game's 16:9); the one asked for */
+static float aspect_want(void) {
+    if (game_aspect < 0.0f) { const char *e = getenv("RECOMPS_ASPECT"); float v = e ? (float)atof(e) : 0.0f; game_aspect = v >= 0.25f && v <= 8.0f ? v : 0.0f; }
+    return game_aspect;
+}
+static float aspect_max(void) {      /* the widest shape the window and the heap are made for: the start's, or RECOMPS_ASPECT_MAX when wider */
+    static float m = -1.0f;
+    if (m < 0.0f) { const char *e = getenv("RECOMPS_ASPECT_MAX"); float v = e ? (float)atof(e) : 0.0f, a = aspect_want(); m = v >= 0.25f && v <= 8.0f && v > (a > 0.0f ? a : 16.0f / 9.0f) ? v : a; }
+    return m;
+}
 static void screen_size_aspect(Ctx *c) {
     float a = aspect_want();
+    if (c->x[30] == 0x7100d0c994ull) a = aspect_max();      /* the window textures' size (the window set-up, 0x7100d0c914) */
+    else if ((c->x[30] == 0x7100cfdbdcull || c->x[30] == 0x7100cfdc54ull) && game_aspect_want > 0.0f) a = game_aspect = game_aspect_want;      /* the game crops to the new shape now */
     if (a <= 0.0f) return;
     int32_t w, h; memcpy(&w, (void *)(uintptr_t)c->x[0], 4); memcpy(&h, (void *)(uintptr_t)c->x[1], 4);
     w = 2 * (int32_t)((float)h * a / 2.0f + 0.5f);
@@ -989,6 +1007,7 @@ B3_FN void f_7100d02d90(Ctx *c);
 void h_target_w(Ctx *c) {
     f_7100d02d90(c);
     float a = aspect_want();
+    if (c->x[30] == 0x7100c1e044ull || c->x[30] == 0x7100c1e110ull) g_clip_off = 0.0f;      /* not wider any more (a live shape) */
     if (a > 16.0f / 9.0f && (c->x[30] == 0x7100c1e044ull || c->x[30] == 0x7100c1e110ull)) {
         double ui = (double)(2 * (int32_t)(720.0f * a / 2.0f + 0.5f)), w = (double)(uint32_t)c->x[0];
         g_clip_off = (float)((ui - 1280.0) / 2.0 * w / ui); g_clip_w = (float)w;
@@ -999,6 +1018,7 @@ B3_FN void f_7100d02db0(Ctx *c);
 void h_target_h(Ctx *c) {
     f_7100d02db0(c);
     float a = aspect_want();
+    if (c->x[30] == 0x7100c1e04cull || c->x[30] == 0x7100c1e118ull) g_clip_y = 0.0f;
     if (a > 0.0f && a < 16.0f / 9.0f && (c->x[30] == 0x7100c1e04cull || c->x[30] == 0x7100c1e118ull)) {
         double ui = 1280.0 / (double)a, h = (double)(uint32_t)c->x[0];
         g_clip_y = (float)((ui - 720.0) / 2.0 * h / ui); g_clip_h = (float)h;
@@ -1022,9 +1042,12 @@ void h_clip_cmd(Ctx *c) {
  * 0 to 1280 and 0 to 720 whatever the screen: the chapter select and the menus were stretched with it. It gets the space
  * the UI's camera shows in a fight (h_camera_perspective): the 1280 x 720 in the middle, unstretched, and more around it. */
 static float ui_x0, ui_y0, ui_k = 1.0f;      /* a point of the screen in 720 high units (the viewport's) -> the UI's: x * ui_k + ui_x0, y * ui_k + ui_y0 */
+static float ui_ortho_for = -1.0f;           /* the shape the projection was made for: the game makes it once (graphics set-up 0x7100640120) */
 B3_FN void f_7100d07610(Ctx *c);
 void h_ui_ortho(Ctx *c) {
     float a = aspect_want();
+    ui_ortho_for = a;
+    ui_x0 = ui_y0 = 0.0f; ui_k = 1.0f;      /* a live shape can go from wider to narrower */
     if (a > 16.0f / 9.0f) { ui_x0 = (1280.0f - (float)(2 * (int32_t)(720.0f * a / 2.0f + 0.5f))) / 2.0f; c->v[0].f[0] += ui_x0; c->v[1].f[0] -= ui_x0; }
     else if (a > 0.0f) { ui_k = 1280.0f / (720.0f * a); ui_y0 = (720.0f - 720.0f * ui_k) / 2.0f; c->v[2].f[0] += ui_y0; c->v[3].f[0] -= ui_y0; }
     f_7100d07610(c);
@@ -1099,7 +1122,7 @@ void h_aim_pos(Ctx *c) {
  * the 84th render target, 1600x896, did not fit. */
 B3_FN void f_7100d01380(Ctx *c);
 void h_gfx_setup(Ctx *c) {
-    float a = aspect_want();
+    float a = aspect_max();
     if (a > 16.0f / 9.0f) {
         uint64_t sz; memcpy(&sz, (void *)(uintptr_t)(c->x[0] + 0x90), 8);
         uint64_t extra = ((uint64_t)((double)sz * (a * 9.0 / 16.0 - 1.0)) + 0x1fffff) & ~0x1fffffull;      /* same as r2_imports.c */
@@ -1126,6 +1149,58 @@ void h_camera_perspective(Ctx *c) {
         if (a < 16.0f / 9.0f) c->v[0].f[0] = vert_plus(c->v[0].f[0], a);
     }
     f_7100cba90c(c);
+}
+/* f_7100cba384(camera x0, eye x1, target x2, up x3: 16-byte vectors, w4, w5): a camera's view. It also makes the projection
+ * (0x7100cb9920, while +0x3f4 says the perspective changed) and, with w5, the frustum it culls with (0x7100cb8b30, of the angle
+ * and the aspect). Most cameras get it every frame; the UI's camera of the fights' HUD once, at its set-up (0x7100c04b20): after
+ * a live shape (cameras_reshape) its projection and frustum stayed the old shape's, the HUD's icons culled and out of place.
+ * The last view of each camera is kept to make them again. */
+static struct { uint64_t cam; uint8_t v[48]; uint32_t w4, w5; } g_camv[64];
+static int g_ncamv;
+B3_FN void f_7100cba384(Ctx *c);
+void h_camera_view(Ctx *c) {
+    int i;
+    for (i = 0; i < g_ncamv && g_camv[i].cam != c->x[0]; i++) ;
+    if (i < 64) {
+        if (i == g_ncamv) g_ncamv++;
+        g_camv[i].cam = c->x[0]; g_camv[i].w4 = (uint32_t)c->x[4]; g_camv[i].w5 = (uint32_t)c->x[5];
+        for (int k = 0; k < 3; k++) memcpy(g_camv[i].v + 16 * k, (void *)(uintptr_t)c->x[1 + k], 16);
+    }
+    f_7100cba384(c);
+}
+/* A live shape (aspect_max above): the cameras h_camera_perspective gave the old shape get the new one. The pool *0x71024ac350
+ * (records of 0x410 from +0, the count at +0x10) is the one the game itself walks on a docked / handheld change (0x7100cbb6a0),
+ * where it moves only the cameras that follow the window (+0x3ec set; in use: +0x3f8): aspect +0x3d8, vertical angle +0x3dc,
+ * size +0x3c8 / +0x3cc, +0x3f4 = changed. The UI's camera of the fights' HUD is one of the others. */
+static void cameras_reshape(Ctx *c, float from, float to) {
+    const float w169 = 16.0f / 9.0f;
+    float f = from > 0.0f ? from : w169, t = to > 0.0f ? to : w169;
+    uint64_t pool, base; int32_t n;
+    memcpy(&pool, (void *)(uintptr_t)0x71024ac350ull, 8);
+    if (!pool) return;
+    memcpy(&base, (void *)(uintptr_t)pool, 8); memcpy(&n, (void *)(uintptr_t)(pool + 0x10), 4);
+    for (int32_t i = 0; base && i < n && i < 4096; i++) {
+        uint64_t r = base + (uint64_t)i * 0x410;
+        int32_t used, own, h, one = 1; float ca, fov;
+        memcpy(&used, (void *)(uintptr_t)(r + 0x3f8), 4); memcpy(&own, (void *)(uintptr_t)(r + 0x3ec), 4); memcpy(&ca, (void *)(uintptr_t)(r + 0x3d8), 4);
+        if (!used || own || !(ca > f * 0.999f && ca < f * 1.001f)) continue;
+        memcpy(&fov, (void *)(uintptr_t)(r + 0x3dc), 4); memcpy(&h, (void *)(uintptr_t)(r + 0x3cc), 4);
+        if (f < w169) fov = 2.0f * atanf(tanf(fov * 0.5f) * f / w169);      /* the game's angle again (vert_plus undone) */
+        if (t < w169) fov = vert_plus(fov, t);
+        int32_t w = (int32_t)((float)h * t + 0.5f);
+        memcpy((void *)(uintptr_t)(r + 0x3d8), &t, 4); memcpy((void *)(uintptr_t)(r + 0x3dc), &fov, 4); memcpy((void *)(uintptr_t)(r + 0x3c8), &w, 4); memcpy((void *)(uintptr_t)(r + 0x3f4), &one, 4);
+        for (int k = 0; k < g_ncamv; k++) {      /* its view again: the projection and the frustum of the new shape (h_camera_view) */
+            uint64_t rec; memcpy(&rec, (void *)(uintptr_t)g_camv[k].cam, 8);
+            if (rec != r) continue;
+            uint64_t sx[32]; V128 sv[8];
+            memcpy(sx, c->x, sizeof sx); memcpy(sv, c->v, sizeof sv);
+            c->x[31] = (c->x[31] - 0x40) & ~0xfull;      /* the vectors on the guest's stack, below what the callee saves */
+            memcpy((void *)(uintptr_t)c->x[31], g_camv[k].v, 48);
+            c->x[0] = g_camv[k].cam; c->x[1] = c->x[31]; c->x[2] = c->x[31] + 16; c->x[3] = c->x[31] + 32; c->x[4] = g_camv[k].w4; c->x[5] = g_camv[k].w5;
+            f_7100cba384(c);
+            memcpy(c->x, sx, sizeof sx); memcpy(c->v, sv, sizeof sv);
+        }
+    }
 }
 /* f_7100cba97c(camera x0, fov s0): the vertical angle alone (3 callers: the scenes' cameras move it every frame). On a camera
  * whose aspect is the screen's (set above), narrower than 16:9, it grows as above. */
@@ -1273,7 +1348,24 @@ static float ui_rule(uint64_t lay, uint32_t el) {
 void h_ui_element(Ctx *c) {
     uint64_t lay = c->x[0], out = c->x[1]; uint32_t el = (uint32_t)c->x[2];
     f_7100c0ef04(c);
-    float a = aspect_want();
+    float a = aspect_want(), want = game_aspect_want;
+    static float shape_done = -1.0f;
+    if (shape_done < 0.0f) shape_done = a;
+    else if (shape_done != a) {      /* the shape changed (a foldable): what the game set up once for the old one */
+        cameras_reshape(c, shape_done, a);
+        shape_done = a;
+        if (ui_ortho_for >= 0.0f) {      /* the UI's flat projection, as the set-up made it (slot 0, 1280 x 720, far 65535) */
+            uint64_t sx[31]; V128 sv[8];
+            memcpy(sx, c->x, sizeof sx); memcpy(sv, c->v, sizeof sv);
+            c->x[0] = 0; c->v[0].f[0] = 0.0f; c->v[1].f[0] = 1280.0f; c->v[2].f[0] = 0.0f; c->v[3].f[0] = 720.0f; c->v[4].f[0] = 0.0f; c->v[5].f[0] = 65535.0f;
+            h_ui_ortho(c);
+            memcpy(c->x, sx, sizeof sx); memcpy(c->v, sv, sizeof sv);
+        }
+    }
+    if (want > 0.0f && want != a) {      /* a new shape asked for (game_aspect above): the game's docked / handheld change, its mode unchanged */
+        uint8_t latch; memcpy(&latch, (void *)(uintptr_t)0x7104f1b9f0ull, 1);
+        if (!latch) { int32_t n = 3; memcpy((void *)(uintptr_t)0x710224b6e0ull, &n, 4); latch = 1; memcpy((void *)(uintptr_t)0x7104f1b9f0ull, &latch, 1); }
+    }
     if (game_hud_centre < 0) { const char *e = getenv("RECOMPS_HUD_CENTRE"); game_hud_centre = e && atoi(e); }
     if (a <= 0.0f || !(uint32_t)c->x[0]) return;      /* x0 = 0: no such element */
     uint32_t f, kind, ty, d, mode = 0; float ex[2], sc[2], rot, sz[2] = {0, 0}, v[2];

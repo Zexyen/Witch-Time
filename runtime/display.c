@@ -740,10 +740,37 @@ static SDL_Window *window_open(void) {
     { const char *ks = getenv("WT_KBM_SCRIPT"); if (ks && ks[0]) { g_kbm_test = 1; CreateThread(NULL, 0, kbm_script_thread, (LPVOID)ks, 0, NULL); } }
     return w;
 }
+#ifdef __ANDROID__
+/* [witchtime] A foldable folded or unfolded: the window's new shape goes to the game (game_shim_eh.c game_aspect_want), which
+ * crops to it and makes its scene targets again. Once the size has held for 400 ms (a fold sends several; the system bars hide
+ * after the window is made), when it differs from the shape asked for last by 1 % or more and fits the window textures made at
+ * the start (RECOMPS_ASPECT_MAX, the app's for a phone with a hinge; wider stays letterboxed). */
+__declspec(dllimport) extern volatile float game_aspect, game_aspect_want;
+static volatile int g_shape_w, g_shape_h;
+static ULONGLONG g_shape_t;
+static void shape_poll(void) {
+    static float amax = -1.0f;
+    const char *e = getenv("RECOMPS_ASPECT");
+    float start = e && atof(e) > 0.0 ? (float)atof(e) : 16.0f / 9.0f;
+    if (amax < 0.0f) { const char *m = getenv("RECOMPS_ASPECT_MAX"); amax = m && atof(m) > 0.0 ? (atof(m) > start ? (float)atof(m) : start) : 0.0f; }
+    if (amax == 0.0f || !g_shape_w || !g_shape_h || GetTickCount64() - g_shape_t < 400) return;
+    float a = (float)g_shape_w / (float)g_shape_h, cur = game_aspect_want > 0.0f ? game_aspect_want : game_aspect > 0.0f ? game_aspect : start;
+    int w = g_shape_w, h = g_shape_h;
+    g_shape_w = 0;
+    if (fabsf(a / cur - 1.0f) < 0.01f) return;
+    if (a > amax * 1.001f) { printf("display: the window is %dx%d, wider than the game's window was made for (%.3f): letterboxed\n", w, h, amax); return; }
+    if (fabsf(a / (16.0f / 9.0f) - 1.0f) < 0.01f) a = 16.0f / 9.0f;
+    game_aspect_want = a;
+    printf("display: the window is %dx%d: the game's screen becomes %.4f (width / height)\n", w, h, a);
+}
+#endif
 static void window_event(SDL_Window *w, const SDL_Event *ev) {
     static float fx, fy;
     SDL_Event e = *ev;
     {
+#ifdef __ANDROID__
+        if (e.type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED && e.window.data1 > 0 && e.window.data2 > 0) { g_shape_w = e.window.data1; g_shape_h = e.window.data2; g_shape_t = GetTickCount64(); }
+#endif
         if ((e.type == SDL_EVENT_KEY_DOWN || e.type == SDL_EVENT_KEY_UP) && e.key.scancode < SDL_SCANCODE_COUNT) g_keys[e.key.scancode] = e.key.down;
         if (e.type == SDL_EVENT_MOUSE_BUTTON_DOWN) __atomic_fetch_or(&g_mbtn, SDL_BUTTON_MASK(e.button.button), __ATOMIC_SEQ_CST);
         if (e.type == SDL_EVENT_MOUSE_BUTTON_UP) __atomic_fetch_and(&g_mbtn, ~SDL_BUTTON_MASK(e.button.button), __ATOMIC_SEQ_CST);
@@ -798,6 +825,9 @@ static DWORD WINAPI window_thread(LPVOID arg) {
         int got = SDL_WaitEventTimeout(&e, 20);
         sdl_mouse_update(w);                         /* also when display_mouse_want changed (nnhid.c, any thread) */
         if (got) window_event(w, &e);
+#ifdef __ANDROID__
+        shape_poll();
+#endif
     }
     return 0;
 }

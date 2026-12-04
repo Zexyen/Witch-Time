@@ -2507,9 +2507,8 @@ work had run there. Simulated on the Thor with `adb shell wm size` (natural orie
   the columns it had (it drew 1.5 times what it showed). GPU 15.2-16.9 -> 14.6-15.9 ms at the same draws, the picture's
   detail the same. The screen filters' viewport grows in y instead of x there (the taller camera); the Verse opening's wipe
   was seen whole, the Clouds of Erasure's tint not.
-- Folding or unfolding during play (`wm size` between the two shapes, 2 changes): the game goes on, swapchain made again,
-  the old shape letterboxed. The shape is read once at the start. `density` is in the activity's `configChanges` now: a
-  density change would have made the activity again, which SDL takes as quitting.
+- Folding or unfolding during play: the game takes the new shape (below, "The shape while the game runs"). `density` is in
+  the activity's `configChanges`: a density change would have made the activity again, which SDL takes as quitting.
 - Touch controls: scaled by min(1, height / 400 dp, width / 700 dp), at least 0.6, and offset by the cutout's safe insets.
   On a 904x2316 screen at 420 dpi (a Galaxy Z Fold cover screen) they are 0.86 and do not overlap. A black strip of the
   status bar's height stayed at the top in that simulation (the window is made 55 px short of the screen in every `wm size`
@@ -2535,6 +2534,35 @@ Tried and dropped (GPU 13.83 ms on the route throughout):
 - `WT_VK_SPLIT` 60: as 20; 0: p99 25.4 ms, 1 % low 41 fps.
 - The two passes without attachments (programs #5548, #1693: 1280x720 fragments writing 640x360 storage images) are
   2.0 ms of the 12.3 ms in a fight; they stay at the game's size (`g_rs_keep`).
+
+**The shape while the game runs** (2026-12-04): on a phone with a hinge (`android.hardware.sensor.hinge_angle`) the app sets
+`RECOMPS_ASPECT_MAX=2.75` (the widest cover screen, a Galaxy Z Fold3's 2268x832, is 2.73). The game's three window textures
+and the render-target heap are made for that width at the start (`h_screen_docked` at `0x7100d0c994`, `h_gfx_setup`,
+`aspect_extra`); the game only ever crops inside them. Its own docked / handheld change (`0x7100cfd9f4`: a latch at
+`0x7104f1b9f0`, a 3-frame countdown at `0x710224b6e0`, then the screen getter, `nvnWindowSetCrop`, the window size at
+graphics + `0x10cc`, its scene targets made again, the cameras that follow the window) does the rest, started without a mode
+change:
+- `display.c` `shape_poll`: `SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED`, held 400 ms, 1 % from the shape asked for last, not wider
+  than the window textures -> `game_aspect_want`.
+- `h_ui_element` (the game's main thread, every frame) sets the latch and the countdown; the getter called at `0x7100cfdbdc` /
+  `0x7100cfdc54` switches `game_aspect`, the shape every override reads, at the moment the game crops.
+- What the game set up once for the old shape: the cameras `h_camera_perspective` gave it (pool `*0x71024ac350`, records of
+  0x410: aspect +0x3d8, angle +0x3dc, size +0x3c8, changed +0x3f4) get the new one and their view again (`h_camera_view`,
+  an override of `0x7100cba384`, keeps each camera's last view: the projection and the culling frustum are made there, and the
+  fights' HUD camera gets its view once, at `0x7100c04b20`: its icons were culled); the UI's flat projection (slot 0) again.
+- The renderer (`rs_aspect` reads `game_aspect`): images whose stretch or class changed are made again between two frames
+  (`rs_apply`, 5 images per change); targets of the window's shape are found by the picture's shape, not the window texture's.
+- Movies are centred in the game's window crop (the draw's viewport), not the whole window texture (handheld: a 720-high crop
+  of a 900-high texture).
+Tested on the Thor with `wm size` (16:9 -> 2.45:1 -> 1.2:1 -> 16:9 in a Shibuya fight, and the opening movie 2.45:1 -> 1.2:1):
+the picture fills the screen about a second after each change, the HUD at the new corners, 60 fps. A start at 16:9 with the
+wider textures: GPU 13.83 ms on the route, as without. Not run on a real foldable.
+
+**Back from the background** (2026-12-04): Home and back left a black screen with the game running behind it (every present
+failed, the swapchain never made again). Android gives the app another window, and the surface of the old one is lost:
+`surface_current` (`nvn_vk_draw.c`) skips the present while there is no window and makes the surface and swapchain again
+from a new one (or after `VK_ERROR_SURFACE_LOST_KHR`); `swapchain_create` no longer ends the game on a lost surface there.
+The game keeps running while the app is away (as on the PC when minimised).
 
 ## HDR: Linux, and the scene's lights above white (2026-11-11; issue 180)
 

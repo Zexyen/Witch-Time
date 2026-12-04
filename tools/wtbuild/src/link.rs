@@ -185,6 +185,8 @@ const GAME_EXPORTS: (&[&str], &[&str]) = (
         "game_mouse_spin",
         "game_presence",
         "game_hud_centre",
+        "game_aspect",
+        "game_aspect_want",
         "game_opt_five",
         "game_training_inf_hp",
         "game_fsr_w",

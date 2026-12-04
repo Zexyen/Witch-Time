@@ -1,6 +1,8 @@
 package com.zexyen.witchtime;
 
 import android.os.Bundle;
+import android.system.ErrnoException;
+import android.system.Os;
 import android.view.ViewGroup;
 
 import java.io.File;
@@ -24,6 +26,10 @@ public class WitchTimeActivity extends SDLActivity {
 
     @Override
     protected void onCreate(Bundle state) {
+        // a phone with a hinge changes shape while the game runs: the game's window is made for the widest shape a cover
+        // screen has (Galaxy Z Fold3: 2268x832, 2.73) and crops to the shape in use (runtime/game_shim_eh.c aspect_max)
+        if (getPackageManager().hasSystemFeature("android.hardware.sensor.hinge_angle"))
+            try { Os.setenv("RECOMPS_ASPECT_MAX", "2.75", false); } catch (ErrnoException e) { /* the shape stays the start's */ }
         super.onCreate(state);
         ViewGroup layout = (ViewGroup) getContentView();
         if (layout == null) return;      // the libraries did not load: SDL shows its error

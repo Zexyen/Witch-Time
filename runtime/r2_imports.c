@@ -42,8 +42,9 @@ static uint64_t used_memory(void) { return IMAGE_SIZE + 0x100000ull; }   /* prog
 /* [witchtime] RECOMPS_ASPECT wider than 16:9 (game_shim_eh.c h_gfx_setup): the render-target heap, 0x10400000, grows with the
  * width; the game is told it has as much more memory (it sizes its heap from this; the blocks it takes are fixed) */
 static uint64_t aspect_extra(void) {
-    const char *e = getenv("RECOMPS_ASPECT");
+    const char *e = getenv("RECOMPS_ASPECT"), *m = getenv("RECOMPS_ASPECT_MAX");      /* [witchtime] a live shape: the widest (game_shim_eh.c aspect_max) */
     double a = e ? atof(e) : 0.0;
+    if (m && atof(m) > a && atof(m) <= 8.0) a = atof(m);
     return a > 16.0 / 9.0 && a <= 8.0 ? ((uint64_t)(0x10400000 * (a * 9.0 / 16.0 - 1.0)) + 0x1fffff) & ~0x1fffffull : 0;
 }
 
