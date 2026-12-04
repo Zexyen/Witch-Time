@@ -21,7 +21,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define GAME_RT_PATCH_VER 1      /* part of the stage hash: bump on every change of the emitted text (the SPIR-V cache is on disk) */
+#define GAME_RT_PATCH_VER 2      /* part of the stage hash: bump on every change of the emitted text (the SPIR-V cache is on disk) */
 
 typedef struct { const char *s; int len, d0, nd, s0, ns; char pred; } RpLine;      /* a line, the registers it writes (d) and reads (s) */
 typedef struct { RpLine *L; int nl, nreg, *pool; } RpCtx;
@@ -124,7 +124,7 @@ static int rp_tv_lab(const RpCtx *c, int i, unsigned char *lab) {
         int b = k; while (b > 0 && isdigit((unsigned char)l->s[b - 1])) b--;
         if (b == k || b == 0 || l->s[b - 1] != 'r') continue;
         int ch = l->s[k + 8] - '0', r = atoi(l->s + b);
-        if (ch >= 3 || r >= c->nreg) continue;
+        if (ch >= 3 || r < 0 || r >= c->nreg) continue;      /* (a number too long for an int: atoi overflows) */
         n += !lab[r]; lab[r] = (unsigned char)(1u << ch);
     }
     return n;
@@ -328,7 +328,10 @@ static int game_rt_material_patch(char **glsl, unsigned tex_base, int *mode) {
                             "  vec4 s = textureLod(rt_ps, gl_FragCoord.xy / vec2(textureSize(rt_ps, 0)), 0.0);\n");
                 rp_puts(&o, strstr(t, "mx_t5_samplerCube") ? "  float sky = e.a * textureLod(mx_t5_samplerCube, vec3(0.0, 1.0, 0.0), float(textureQueryLevels(mx_t5_samplerCube) - 1))[c] * F(c5[7u]) * 0.31830989;\n"
                                                            : "  float sky = 0.0;\n");
-                rp_puts(&o, "  return (e[c] + s[c] + sky) / max(rt_sv(), 1.0 / 256.0); }\n");
+                /* s.a 0 (default): the game's lightmap stays, darkened by our sky visibility, plus our bounce: replacing it took its sky
+                 * from the level's IBL cube straight up, which these surfaces were never lit by (Shibuya's crossing came out green);
+                 * s.a 1 (WT_RT_PT_BAKE=1): our light replaces it */
+                rp_puts(&o, "  return s.a > 0.5 ? (e[c] + s[c] + sky) / max(rt_sv(), 1.0 / 256.0) : g * e.a + e[c] / max(rt_sv(), 1.0 / 256.0); }\n");
             }
         }
         int ch = i == am.j[0] ? 0 : i == am.j[1] ? 1 : i == am.j[2] ? 2 : -1, done = 0;

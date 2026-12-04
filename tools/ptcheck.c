@@ -68,8 +68,8 @@ static void sig_of(const char *g, int mode, char *out, size_t n) {
         if (strstr(t, "float sky = 0.0;")) sky = 0;
         const char *w = m >= 0 && k > m ? strstr(t, mode == 1 ? "(rt_eD(" : "(rt_eB(") : NULL;
         if (w) {
-            int c = w[7] - '0', xr = -1, f[2] = {-1, -1}, nf = 0;
-            sscanf(w + 8, "u, F(r%d)", &xr);
+            int c = w[7] ? w[7] - '0' : -1, xr = -1, f[2] = {-1, -1}, nf = 0;      /* (a line cut right after "(rt_eD(": nothing past the end) */
+            if (c >= 0) sscanf(w + 8, "u, F(r%d)", &xr);
             for (const char *q = t; (q = strstr(q, "F(r")); q += 3) if (nf < 2) f[nf++] = atoi(q + 3);
             if (c >= 0 && c < 3) { line[c] = k - (m - h0) + 1; x[c] = xr; p[c] = f[0] == xr ? f[1] : f[0]; }
         }

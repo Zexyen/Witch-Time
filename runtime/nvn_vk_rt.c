@@ -618,13 +618,13 @@ static const char k_sun[] =
  * light at each pixel. Pass 0 -> E (unit 31): rgb = bounce light (ta, upsampled) + the hand-placed lights (lamps sz.z ..
  * sz.z + sz.w - 1, shadowed), a = the sky's visibility (gb: the long-radius occlusion); a < 0: no data, the material keeps the
  * game's value. Pass 1 (k.w) -> S (unit 30, lightmapped materials): the sun, N.L x the traced mask (gao .x) x colour / pi
- * (pm[0].xyz) towards k.xyz (view). WT_RT_DEBUG 14: no sky (a = 0), 15: sky only (rgb = 0). */
+ * (pm[0].xyz) towards k.xyz (view); S.a = pm[0].w, 1: our light replaces the lightmap, 0: it stays under our sky visibility. WT_RT_DEBUG 14: no sky (a = 0), 15: sky only (rgb = 0). */
 static const char k_pt_e[] =
     "  float d = textureLod(dep, uv, 0.0).r;\n  int mode = int(u.ab.w);\n"
     "  if (d >= 1.0 || (mode == 2 && uv.x < 0.5)) { imageStore(o0, p, vec4(0.0, 0.0, 0.0, -1.0)); return; }\n"
     "  float L = u.ab.y / (u.ab.x + d);\n"
     "  vec3 P = vec3((uv.x * 2.0 - 1.0 + u.pr.z) / u.pr.x, (1.0 - uv.y * 2.0 + u.pr.w) / u.pr.y, -1.0) * L, n = rt_decode_normal(uv);\n"
-    "  if (u.k.w > 0.5) { float s = max(dot(n, normalize(u.k.xyz)), 0.0) * clamp(textureLod(gao, uv, 0.0).x, 0.0, 1.0); imageStore(o0, p, vec4(u.pm[0].xyz * s, 1.0)); return; }\n"
+    "  if (u.k.w > 0.5) { float s = max(dot(n, normalize(u.k.xyz)), 0.0) * clamp(textureLod(gao, uv, 0.0).x, 0.0, 1.0); imageStore(o0, p, vec4(u.pm[0].xyz * s, u.pm[0].w)); return; }\n"
     "  vec3 g = rt_up(uv, L), h = u.sz.w > 0.5 ? lamps_range(P + n * (0.004 * L + 0.003), n, int(u.sz.z), int(u.sz.z + u.sz.w)) : vec3(0.0);\n"
     "  float vis = clamp(textureLod(gb, uv, 0.0).r, 0.0, 1.0);\n"
     "  if (mode == 14) vis = 0.0;\n  if (mode == 15) { g = vec3(0.0); h = vec3(0.0); }\n"
@@ -2401,7 +2401,7 @@ static void rt_pt_e(VStage *fs, int pass) {
     }
     const float *m = H.cam.m;
     float k[32] = {m[16], m[21], m[18], m[22], m[26], m[27], (float)(F.frame % 64), rt_env("WT_RT_DEBUG", 0.0f), (float)w, (float)h, (float)H.n_hand_at, (float)H.n_hand,
-                   H.sun_dir[0], H.sun_dir[1], H.sun_dir[2], (float)pass, H.sun_col[0] * 0.31830989f, H.sun_col[1] * 0.31830989f, H.sun_col[2] * 0.31830989f, 0.0f};
+                   H.sun_dir[0], H.sun_dir[1], H.sun_dir[2], (float)pass, H.sun_col[0] * 0.31830989f, H.sun_col[1] * 0.31830989f, H.sun_col[2] * 0.31830989f, rt_env("WT_RT_PT_BAKE", 0.0f)};      /* pm[0].w: 1 our light replaces the lightmaps (S.a, the patch's rt_eB) */
     VkImageView dv = rt_view(H.depth, vd), mv = vm ? rt_view(H.smask, vm) : H.white.all;
     vt_layout(vd, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     if (vm) vt_layout(vm, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
@@ -2413,8 +2413,8 @@ static void rt_pt_e(VStage *fs, int pass) {
     fsr_barrier(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT);
     if (pass) { H.es_frame = F.frame; return; }
     H.e_frame = F.frame;
-    if (H.e_runs++ % 600 == 0) printf("nvn_vk_rt: path tracing through the materials, run %lld: our light %dx%d (sky visibility %s, bounce %s, %d hand-placed lights); stages marked %d, frames with E late %lld\n",
-                                      (long long)H.e_runs, w, h, vis_ok ? "traced" : "none", gi_ok ? "traced" : "none", H.n_hand, H.marked, (long long)H.e_late);
+    if (H.e_runs++ % 600 == 0) printf("nvn_vk_rt: path tracing through the materials, run %lld: our light %dx%d (sky visibility %s, bounce %s, %d hand-placed lights); stages marked %d, translated with our light %ld, frames with E late %lld\n",
+                                      (long long)H.e_runs, w, h, vis_ok ? "traced" : "none", gi_ok ? "traced" : "none", H.n_hand, H.marked, (long)g_rt_patched, (long long)H.e_late);
 }
 
 static void rt_draw(VStage *fs, int potential) {
