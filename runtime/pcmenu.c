@@ -62,6 +62,8 @@ __declspec(dllimport) extern volatile int game_model_lod;      /* game_shim_eh.c
 void nnhid_menu_read(uint64_t *buttons, int *lx, int *ly, int swap_ab);       /* nnhid.c */
 __declspec(dllimport) extern volatile int game_hud_centre;        /* [witchtime] game_shim_eh.c h_ui_element */
 int nnhid_menu_key(int vk);
+volatile LONG pcmenu_rt_key;                       /* [witchtime] F6 presses not yet taken by nvn_vk_rt.c (rt_present) */
+volatile LONG pcmenu_rt_edit;                      /* [witchtime] the light editor's keys held (nvn_vk_rt.c rt_edit: RTE_*, in pcmenu_gate's order) */
 int nnhid_menu_any_vk(void);                              /* the first key or mouse button down that can be bound (not F1, Esc) */
 uint32_t nnhid_menu_pad(void);
 int nvn_front_post_pcmenu(void);                           /* nvn_gl.c: 0 = not the Vulkan renderer */
@@ -133,6 +135,8 @@ static const Row k_rows[] = {
      {"fsr", "dlss"}, {"FSR", "DLSS"}},
     {"frame_generation_hud", "Frame generation: HUD", "On: the generator also gets each frame without the HUD, so health bars, the combo counter and prompts stay sharp on generated pictures. Off: the finished frame only (the HUD can smear). Try Off if the HUD flickers.", "WT_FG_HUD", "on", A_LIVE, 0,
      {"on", "off"}, {"On", "Off"}},      /* [witchtime] issue 119 (nvn_vk_fg.c fg_draw) */
+    {"ray_tracing", "Ray tracing (experimental)", "Experimental: Vulkan hardware ray tracing. Path tracing replaces the direct light with ray-traced light, bounce light and reflections; Hybrid adds ray-traced occlusion, shadows, bounce light and reflections to the game's lighting. F6 switches modes while playing. Applies at the next start.", "WT_RAY_TRACING", "off", A_RESTART, 0,
+     {"off", "path_tracing", "hybrid"}, {"Off", "Path tracing", "Hybrid"}},      /* [witchtime] nvn_vk_rt.c */
     {"hdr", "HDR", "Auto: HDR output while the desktop's HDR is on for this monitor. The scene's lights go above white, up to HDR peak; menus and the HUD stay at white.", NULL, "auto", A_LIVE, 0,
      {"auto", "off", "on"}, {"Auto", "Off", "On"}},
     {"hdr_paper_white", "HDR white", "How bright the game's white is with HDR on. Auto: the desktop's brightness of SDR programs.", NULL, "auto", A_LIVE, 0,
@@ -303,7 +307,7 @@ static void menu_init(void) {                              /* the first opening:
         g_shown[i] = (!r->optional || have) && !pcmenu_key_hidden(r->key);
         if ((g_cur[i] = find_val(i, v)) < 0) snprintf(g_raw[i], sizeof g_raw[i], "%s", v);
         g_start[i] = g_cur[i];
-        g_lock_why[i] = g_env_set[i] ? 1 : o->profile == 1 && (!strcmp(r->key, "vsync") || !strcmp(r->key, "resolution_scale")) ? 2 : r->apply == A_SIZE && g_cur[i - 1] ? 3 : 0;   /* 3: not windowed (the window row is the one above) */
+        g_lock_why[i] = g_env_set[i] ? 1 : o->profile == 1 && (!strcmp(r->key, "vsync") || !strcmp(r->key, "resolution_scale") || !strcmp(r->key, "ray_tracing")) ? 2 : r->apply == A_SIZE && g_cur[i - 1] ? 3 : 0;   /* 3: not windowed (the window row is the one above) */
     }
     if (!g_shown[g_sel]) g_sel = 0;
     g_inited = 1;
@@ -1142,22 +1146,66 @@ static void draw_perf(int W, int H) {
     text(&g_f_head, (float)pad, (int)(h * 0.72f), g_perf, px, C_LILAC, 0);
 }
 
-/* render thread (nvn_vk_pcmenu.c): the panel (or the hint / performance overlay) for this window size, drawn again when something changed */
+/* [witchtime] A list shown over the running game (kind 2, as the hint; shown instead of the hint and the performance
+ * overlay while it is on), for the ray tracing light editor (nvn_vk_rt.c): a title, the rows around the chosen one, and a
+ * hint line. At the top left; the game is not held and takes its own input. n < 0 hides it. Drawn again only when what it
+ * shows changed. */
+#define DBG_ROWS 18
+static struct { int on, n, sel; char title[64], foot[160], row[DBG_ROWS][72]; } g_dbg;
+void pcmenu_debug_list(const char *title, const char *const *rows, int n, int sel, const char *foot) {
+    static typeof(g_dbg) d;                                /* static (under the lock): every byte compared */
+    AcquireSRWLockExclusive(&g_lock);
+    memset(&d, 0, sizeof d);
+    if (n >= 0) {
+        int first = sel - DBG_ROWS / 2 < 0 || n <= DBG_ROWS ? 0 : sel - DBG_ROWS / 2 > n - DBG_ROWS ? n - DBG_ROWS : sel - DBG_ROWS / 2;
+        d.on = 1; d.n = n < DBG_ROWS ? n : DBG_ROWS; d.sel = sel - first;
+        snprintf(d.title, sizeof d.title, "%s", title ? title : ""); snprintf(d.foot, sizeof d.foot, "%s", foot ? foot : "");
+        for (int i = 0; i < d.n; i++) snprintf(d.row[i], sizeof d.row[i], "%s", rows[first + i]);
+    }
+    if (d.on && !draw_ready()) d.on = 0;
+    if (memcmp(&d, &g_dbg, sizeof d)) { g_dbg = d; g_ver++; }
+    ReleaseSRWLockExclusive(&g_lock);
+}
+static void draw_debug(int W, int H) {
+    float s = scale_of(W, H), px = 17 * s;
+    int rh = (int)(26 * s), pad = (int)(12 * s), w = (int)(470 * s), h = rh * (g_dbg.n + 2) + 2 * pad, bt = (int)(s + 0.5f);
+    if (bt < 1) bt = 1;
+    for (int i = -2; i < g_dbg.n; i++) {                   /* as wide as its widest line */
+        int tw = (int)text_w(i == -2 ? &g_f_uib : &g_f_ui, i == -2 ? g_dbg.title : i == -1 ? g_dbg.foot : g_dbg.row[i], i == -1 ? 14 * s : px, 0) + 2 * pad;
+        if (tw > w) w = tw < W - 2 * pad ? tw : W - 2 * pad;
+    }
+    if (h > H - 2 * pad) h = H - 2 * pad;
+    alloc_panel(w, h);
+    if (!g_px) return;
+    g_rect[0] = pad; g_rect[1] = pad; g_rect[2] = w; g_rect[3] = h;
+    rect(0, 0, w, h, C_BAND, 1);                           /* copied over the game opaque */
+    rect(0, 0, w, bt, C_LAV, 1); rect(0, h - bt, w, bt, C_LAV, 1);
+    rect(0, 0, bt, h, C_LAV, 1); rect(w - bt, 0, bt, h, C_LAV, 1);
+    text(&g_f_uib, (float)pad, pad + (int)(rh * 0.72f), g_dbg.title, px, C_LILAC, 0);
+    for (int i = 0; i < g_dbg.n; i++) {
+        int y = pad + rh * (i + 1);
+        if (i == g_dbg.sel) rect(bt, y, w - 2 * bt, rh, C_INDIGO2, 1);
+        text(&g_f_ui, (float)pad, y + (int)(rh * 0.72f), g_dbg.row[i], px, C_WHITE, 0);
+    }
+    text(&g_f_ui, (float)pad, pad + rh * (g_dbg.n + 1) + (int)(rh * 0.72f), g_dbg.foot, 14 * s, C_LAV, 0);
+}
+
+/* render thread (nvn_vk_pcmenu.c): the panel (or the hint / performance overlay / debug list) for this window size, drawn again when something changed */
 int pcmenu_is_open(void) { return g_open != 0; }
-int pcmenu_kind(void) { return g_open ? 1 : g_prep.on ? 3 : hint_on() || perf_on() ? 2 : 0; }      /* what is shown: the menu, the first-start screen, the hint or performance overlay */
+int pcmenu_kind(void) { return g_open ? 1 : g_prep.on ? 3 : g_dbg.on || hint_on() || perf_on() ? 2 : 0; }      /* what is shown: the menu, the first-start screen, the debug list, the hint or performance overlay */
 int pcmenu_settled(void) { return pcmenu_kind() != 1 || (!g_close_at && GetTickCount64() - g_open_at >= 1000); }    /* the menu done opening (its slide, its rows): WT_PCMENU_SHOT waits for it */
 int pcmenu_visible(void) { return pcmenu_kind() != 0; }
 int pcmenu_panel_size(int W, int H, int r[4], unsigned *gen) {
     static int drawn_kind = -1;
     static ULONGLONG drawn_at;
     AcquireSRWLockExclusive(&g_lock);
-    int kind = pcmenu_kind(), draw_k = kind == 2 && !hint_on() ? 4 : kind;      /* 4: the performance overlay (renderer's kind 2, its own drawing) */
+    int kind = pcmenu_kind(), draw_k = kind == 2 && g_dbg.on ? 5 : kind == 2 && !hint_on() ? 4 : kind;      /* 4: the performance overlay, 5: the debug list (renderer's kind 2, their own drawing) */
     if (!kind) { ReleaseSRWLockExclusive(&g_lock); return 0; }
     static ULONGLONG took = 33;
     ULONGLONG now = GetTickCount64();
     int turn = !g_gpu && (draw_k == 1 || draw_k == 3) && now - drawn_at >= (took > 33 ? took : 33);     /* the wheel turns: up to 30 frames a second, never more than half a core (the GPU path turns it every frame) */
     if (g_drawn_ver != g_ver || g_for_w != W || g_for_h != H || drawn_kind != draw_k || turn) {
-        if (draw_k == 1) draw_panel(W, H); else if (draw_k == 3) draw_prep(W, H); else if (draw_k == 4) draw_perf(W, H); else draw_hint(W, H);
+        if (draw_k == 1) draw_panel(W, H); else if (draw_k == 3) draw_prep(W, H); else if (draw_k == 4) draw_perf(W, H); else if (draw_k == 5) draw_debug(W, H); else draw_hint(W, H);
         g_drawn_ver = g_ver; g_for_w = W; g_for_h = H; drawn_kind = draw_k; g_gen++; drawn_at = now;
         took = GetTickCount64() - now;
     }
@@ -1550,6 +1598,13 @@ int pcmenu_gate(uint32_t id, uint64_t buttons) {
     if (g_open) return 1;
     if (id == 0) {
         int f1 = nnhid_menu_key(VK_F1), combo = (buttons & 0xc00) == 0xc00;      /* Start + Select (the game uses L3 and R3) */
+        {   static int p6 = 1; int f6 = nnhid_menu_key(VK_F1 + 5);      /* [witchtime] F6: nvn_vk_rt.c's mode switch */
+            if (f6 && !p6) InterlockedIncrement(&pcmenu_rt_key);
+            p6 = f6; }
+        {   static const int ek[] = {VK_F1 + 6, 0x68, 0x62, 0x64, 0x66, 0x69, 0x63, 0x6B, 0x6D, 0x6A, 0x6F, 0x60, 0x6E, 0x65, 0x67, 0x61, 0x21, 0x22};      /* [witchtime] F7, numpad 8 2 4 6 9 3 + - * / 0 . 5 7 1, PgUp, PgDn */
+            LONG held = 0;
+            for (int i = 0; i < (int)(sizeof ek / sizeof ek[0]); i++) if (nnhid_menu_key(ek[i])) held |= 1L << i;
+            pcmenu_rt_edit = held; }
         if (test < 0) { const char *e = getenv("WT_PCMENU_OPEN"); test = e ? atoi(e) : 0; t0 = GetTickCount64(); }
         if (test > 0 && GetTickCount64() - t0 >= (ULONGLONG)test * 1000) { test = 0; menu_open("WT_PCMENU_OPEN", 0, 0); return 1; }
         if ((f1 || combo) && !prev && !(g_release & 1)) { prev = 1; menu_open(f1 ? "F1" : "Start + Select", 0, 0); return 1; }

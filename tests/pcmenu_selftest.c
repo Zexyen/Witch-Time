@@ -60,7 +60,7 @@ uint32_t nnhid_menu_pad(void) { return g_pad; }
 int display_mouse_pixels(int *x, int *y) { *x = *y = -1; return 0; }
 SHORT GetAsyncKeyState(int vk) { (void)vk; return 0; }
 
-static char *slurp(const char *path) { FILE *f = fopen(path, "rb"); static char b[16384]; size_t n = fread(b, 1, sizeof b - 1, f); fclose(f); b[n] = 0; return strdup(b); }
+static char *slurp(const char *path) { FILE *f = fopen(path, "rb"); static char b[65536]; size_t n = fread(b, 1, sizeof b - 1, f); fclose(f); b[n] = 0; return strdup(b); }
 static void spit(const char *path, const char *s) { FILE *f = fopen(path, "wb"); fputs(s, f); fclose(f); }
 static void save_bmp(const char *path, const uint8_t *px, int w, int h) {
     FILE *f = fopen(path, "wb");
@@ -196,6 +196,24 @@ int main(int argc, char **argv) {
     panel(dir, "pcmenu_3840x2160", 3840, 2160);
     g_sel = 2; g_ver++;
     panel(dir, "pcmenu_1920x1080", 1920, 1080);
+    {   /* ray_tracing (nvn_vk_rt.c): Off / Path tracing / Hybrid, marked experimental, every glyph in the fonts, at the next start */
+        int rtr = row_of("ray_tracing");
+        assert(rtr >= 0 && row_count(rtr) == 3 && k_rows[rtr].apply == A_RESTART && strstr(k_rows[rtr].label, "experimental"));
+        for (const char *c = k_rows[rtr].label; *c; ) { int cp = utf8(&c); assert(cp == ' ' || stbtt_FindGlyphIndex(&g_f_uib, cp)); }
+        for (int k = 0; k < row_count(rtr); k++)
+            for (const char *c = k_rows[rtr].name[k]; *c; ) { int cp = utf8(&c); assert(cp == ' ' || stbtt_FindGlyphIndex(&g_f_uib, cp)); }
+        for (const char *c = k_rows[rtr].help; *c; ) { int cp = utf8(&c); assert(cp == ' ' || stbtt_FindGlyphIndex(&g_f_ui, cp)); }
+        assert(g_cur[rtr] == 0 && !gfx_options()->ray_tracing && !row_restart(rtr));
+        change(rtr, 1, 0);
+        assert(!strcmp(k_rows[rtr].val[g_cur[rtr]], "path_tracing") && row_restart(rtr));
+        assert(gfx_ini_get("ray_tracing", buf, sizeof buf) && !strcmp(buf, "path_tracing"));
+        change(rtr, 1, 0);
+        assert(!strcmp(k_rows[rtr].val[g_cur[rtr]], "hybrid") && row_restart(rtr));
+        assert(gfx_ini_get("ray_tracing", buf, sizeof buf) && !strcmp(buf, "hybrid"));
+        set_value(rtr, 0);
+        assert(!strcmp(k_rows[rtr].val[g_cur[rtr]], "off") && !row_restart(rtr));
+        assert(gfx_ini_get("ray_tracing", buf, sizeof buf) && !strcmp(buf, "off"));
+    }
     /* Quit to desktop (issues 212, 277): the first press asks, a move away forgets it, the second press quits; left / right do nothing */
     /* issue 351: audio_output (next start) and volume (live, 0 .. 200 %) */
     assert(!gfx_options()->surround && gfx_options()->volume == 1.0f);
@@ -335,6 +353,25 @@ int main(int argc, char **argv) {
         free(px); free(px2);
         assert(gfx_option_set("frame_time_overlay", "off") && gfx_options()->overlay == 0);
         assert(pcmenu_kind() == 0 && !pcmenu_panel_size(1920, 1080, r2, &g5));
+    }
+    {   /* the debug list (kind 2, nvn_vk_rt.c's F7 light editor): opaque at the top left, over the performance overlay, gone at n < 0 */
+        static const char *const rows[] = {"1 point  0.0 1.0 2.0   colour 2.00 1.70 1.30   reach 10", "2 spot  4.0 1.0 2.0   colour 1.00 1.00 1.00   reach 6"};
+        int r[4], r2[4]; unsigned gen = 0, gen2 = 0;
+        pcmenu_debug_list("Light editor: room1", rows, 2, 1, "F7 save");
+        assert(pcmenu_kind() == 2 && pcmenu_visible() && pcmenu_panel_size(1280, 720, r, &gen) == 2 && r[0] > 0 && r[1] > 0 && r[0] + r[2] < 1280 && r[3] > 0);
+        uint8_t *px = malloc((size_t)r[2] * r[3] * 4);
+        assert(px != NULL);
+        pcmenu_panel_read(px, r[2], r[3]);
+        for (int i = 0; i < r[2] * r[3]; i++) assert(px[i * 4 + 3] == 255);
+        { char ppath[300]; snprintf(ppath, sizeof ppath, "%s/pcmenu_debug_1280x720.bmp", dir); save_bmp(ppath, px, r[2], r[3]); }
+        free(px);
+        pcmenu_debug_list("Light editor: room1", rows, 2, 1, "F7 save");      /* the same: not drawn again */
+        assert(pcmenu_panel_size(1280, 720, r2, &gen2) == 2 && gen2 == gen);
+        pcmenu_perf(60, 16.67);
+        assert(gfx_option_set("frame_time_overlay", "on") && pcmenu_kind() == 2 && pcmenu_panel_size(1280, 720, r2, &gen2) == 2 && r2[0] == r[0]);      /* the list wins */
+        pcmenu_debug_list("", NULL, -1, 0, NULL);
+        assert(pcmenu_kind() == 2 && pcmenu_panel_size(1280, 720, r2, &gen2) == 2 && r2[0] > r[0]);      /* the overlay again */
+        assert(gfx_option_set("frame_time_overlay", "off") && pcmenu_kind() == 0 && !pcmenu_visible());
     }
     /* the game's Options rows (options_row.c): by key, through the same change path */
     int pending;

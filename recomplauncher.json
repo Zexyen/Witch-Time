@@ -187,6 +187,16 @@
       "defaults": { "film_grain": "on" }
     },
     {
+      "id": "ray_tracing", "label": "Ray tracing", "group": "Graphics",
+      "help": "Experimental: Vulkan hardware ray tracing, on a GPU with ray queries. F6 switches modes while playing. Applies at the next start.",
+      "choices": [
+        { "label": "Off", "set": { "ray_tracing": "off" } },
+        { "label": "Path tracing", "set": { "ray_tracing": "path_tracing" } },
+        { "label": "Hybrid", "set": { "ray_tracing": "hybrid" } }
+      ],
+      "defaults": { "ray_tracing": "off" }
+    },
+    {
       "id": "hdr", "label": "HDR", "group": "Graphics",
       "help": "Auto follows the desktop's HDR, and the scene's lights go above white.",
       "choices": [
