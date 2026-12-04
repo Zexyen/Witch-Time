@@ -109,10 +109,11 @@ static LONG64 g_ps_phase[10];                          /* where in the refresh t
  * off = high quality of service) and the threads that make a frame (the game's main thread, the render thread, the
  * refresh clock) are restricted to the CPU sets of the highest efficiency class. WT_PCORES=0: as before.
  * The report says on which class of core the game's thread was seen at each present. */
-static ULONG g_pc_ids[128];
 static int g_pc_n = -1, g_pc_on = 1;
 static uint8_t g_cpu_class[256], g_class_max;
 static volatile LONG64 g_pc_frames, g_pc_frames_slow;
+#ifndef __ANDROID__
+static ULONG g_pc_ids[128];
 static void pcore_init(void) {
     ULONG len = 0;
     const char *e = getenv("WT_PCORES");
@@ -149,6 +150,39 @@ void display_perf_thread(void) {
     if (g_pc_n < 0) pcore_init();
     if (g_pc_on && g_pc_n > 0) SetThreadSelectedCpuSets(GetCurrentThread(), g_pc_ids, (ULONG)g_pc_n);
 }
+#else
+/* Android: the same for a phone's big and little cores. A core's class is its cpu_capacity (the scheduler's own measure,
+ * 1024 for the fastest), else its highest clock; the threads that make a frame keep every core but the slowest class (on a
+ * Snapdragon 8 Gen 2 the three Cortex-A510), which the scheduler gave them now and then: a frame there is late. */
+#include <sched.h>
+static cpu_set_t g_pc_set;
+static void pcore_init_android(void) {
+    long v[CPU_SETSIZE] = {0}, lo = -1;
+    int ncpu = 0, nfast = 0;
+    const char *e = getenv("WT_PCORES");
+    g_pc_n = 0;
+    if (e && !atoi(e)) g_pc_on = 0;
+    for (int i = 0; i < CPU_SETSIZE; i++) {
+        char path[96]; FILE *f;
+        snprintf(path, sizeof path, "/sys/devices/system/cpu/cpu%d/cpu_capacity", i);
+        if (!(f = fopen(path, "r"))) { snprintf(path, sizeof path, "/sys/devices/system/cpu/cpu%d/cpufreq/cpuinfo_max_freq", i); f = fopen(path, "r"); }
+        if (!f) { if (i >= 8) break; continue; }      /* cpus may be offline between online ones */
+        if (fscanf(f, "%ld", &v[i]) != 1) v[i] = 0;
+        fclose(f);
+        if (v[i] > 0) { ncpu++; if (lo < 0 || v[i] < lo) lo = v[i]; }
+    }
+    CPU_ZERO(&g_pc_set);
+    for (int i = 0; i < CPU_SETSIZE; i++) if (v[i] > lo) { CPU_SET(i, &g_pc_set); nfast++; if (i < 256) g_cpu_class[i] = 1; }
+    g_class_max = 1;      /* the report at exit: presents made on a slowest-class core */
+    if (!nfast) { printf("display: CPU: %d cores of one class: nothing to choose%c", ncpu, 10); return; }
+    g_pc_n = nfast;
+    printf("display: CPU: %d cores, %d above the slowest class: %s%c", ncpu, nfast, g_pc_on ? "the game's threads, the render thread and the refresh clock run on those (WT_PCORES=0: left to the system)" : "left to the system (WT_PCORES=0)", 10);
+}
+void display_perf_thread(void) {
+    if (g_pc_n < 0) pcore_init_android();
+    if (g_pc_on && g_pc_n > 0) sched_setaffinity(0, sizeof g_pc_set, &g_pc_set);
+}
+#endif
 static void precise_wait_until(LONGLONG target, HANDLE timer) {
 #ifdef __linux__
     /* On Linux QueryPerformanceCounter is CLOCK_MONOTONIC in nanoseconds (plat.h). Sleeping to an absolute

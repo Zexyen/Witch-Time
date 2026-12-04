@@ -22,6 +22,8 @@
         android:appCategory="game">
         <!-- touches are the touch controls' (TouchControls.java), never mouse clicks: the mouse is bound to punch and the camera -->
         <meta-data android:name="SDL_ENV.SDL_TOUCH_MOUSE_EVENTS" android:value="0" />
+        <!-- simpleperf over adb may sample the release app (no debugging, nothing else is opened up) -->
+        <profileable android:shell="true" />
         <!-- the first screen: the game made ready from the player's dump, then WitchTimeActivity -->
         <activity android:name=".SetupActivity"
             android:label="@string/app_name"
@@ -33,12 +35,14 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <!-- configChanges: the game keeps running through every change it can, density too (a foldable's two screens can
+             differ in it: the activity made again would end the game, as SDL takes its end for quitting) -->
         <activity android:name=".WitchTimeActivity"
             android:label="@string/app_name"
             android:alwaysRetainTaskState="true"
             android:launchMode="singleInstance"
             android:screenOrientation="sensorLandscape"
-            android:configChanges="layoutDirection|locale|grammaticalGender|fontScale|fontWeightAdjustment|orientation|uiMode|screenLayout|screenSize|smallestScreenSize|keyboard|keyboardHidden|navigation"
+            android:configChanges="layoutDirection|locale|grammaticalGender|fontScale|fontWeightAdjustment|orientation|uiMode|screenLayout|screenSize|smallestScreenSize|density|keyboard|keyboardHidden|navigation"
             android:preferMinimalPostProcessing="true"
             android:exported="true">
             <intent-filter>

@@ -2492,6 +2492,50 @@ What it takes (found by reading main with `llvm-objdump` and by gdb watchpoints 
 
 Next: a run on a 21:9 monitor.
 
+## Phones and foldables: other shapes and the Thor's CPU (2026-12-04)
+
+Android takes the screen's shape (aspect_ratio forced to auto, `gfx_options.c`); the Thor is 16:9, so none of the aspect
+work had run there. Simulated on the Thor with `adb shell wm size` (natural orientation: `968x2376` = a 2.45:1 cover screen,
+`1812x2176` = a 1.2:1 inner screen; `wm size reset` after), the game run in place (`build/game.tbl`):
+- 2.45:1 (`aspect_ratio auto: the window is 2376x968`): title, Practice loading, Shibuya with the HUD at the edges,
+  subtitles centred, 60 fps. Every edit of the aspect work reaches `game.tbl` (an edit with no native form stops the table step).
+- **Narrower than 16:9 the HUD stayed in the middle 16:9 band** (health a sixth of the way down at 1.2:1). `h_ui_element`
+  now moves a `hud*` root in a corner (200 or more from the centre both ways) by `ui_y0`, as wider it moves by the extra
+  width; `hud_area = 16:9` keeps it in the middle, and the HUD Layout row is shown on Android again. The ride's cutscene
+  bars (`huda02a`, 1280 across at y = +-360) go to a taller screen's top and bottom as `event0020`'s shutter does (not seen).
+- **Scene targets narrower than 16:9**: `rs_xstretch` is the ratio * 9/16 there too, so a 1.2:1 scene is drawn at 0.675 of
+  the columns it had (it drew 1.5 times what it showed). GPU 15.2-16.9 -> 14.6-15.9 ms at the same draws, the picture's
+  detail the same. The screen filters' viewport grows in y instead of x there (the taller camera); the Verse opening's wipe
+  was seen whole, the Clouds of Erasure's tint not.
+- Folding or unfolding during play (`wm size` between the two shapes, 2 changes): the game goes on, swapchain made again,
+  the old shape letterboxed. The shape is read once at the start. `density` is in the activity's `configChanges` now: a
+  density change would have made the activity again, which SDL takes as quitting.
+- Touch controls: scaled by min(1, height / 400 dp, width / 700 dp), at least 0.6, and offset by the cutout's safe insets.
+  On a 904x2316 screen at 420 dpi (a Galaxy Z Fold cover screen) they are 0.86 and do not overlap. A black strip of the
+  status bar's height stayed at the top in that simulation (the window is made 55 px short of the screen in every `wm size`
+  run, at 968 high it went away): not seen on a real foldable.
+
+**CPU** (Thor, Shibuya route of `mid.sh`, scale 0.8; the route is the same frame for frame, so frame windows match
+between runs; the numbers are means over 23 windows of 300 frames):
+- simpleperf on the release build (`profileable` in the manifest): the render thread is 0.66 of a core, memcpy of the
+  ring 9 %, replay 7 %, draw preparation 7 %, clock reads 3 % (58 ns a `clock_gettime`, 37 ns the raw counter: left as is),
+  `vlay_number` 5 % (a memset, a 400-byte compare and two thread-local lookups a draw; the lock and a 400-byte FNV when
+  layouts take turns). It now keeps each thread's last 16 layouts by a hash of the words in use: replay 10.6 against 11.0 ms.
+- **Core placement** (`display_perf_thread`, a no-op on Linux / Android before): the game's threads, the render thread and
+  the refresh clock on every core above the slowest class (`cpu_capacity`): p99 frame time 23.2 -> 21.1-21.9 ms, 1 % low
+  43.9 -> 47.0-48.3 fps, CPU 26.7 -> 24.4 ms a frame; the render thread's replay is 0.5 ms longer (5 cores for all of
+  them). Only the render thread pinned: no gain (p99 23.0). `WT_PCORES=0`: left to the system.
+- Thread priorities are nice values on Android (`SetThreadPriority`, also for a thread created suspended). Alone: no change
+  on this route; they keep the pipeline workers below the game while shaders are prepared.
+
+Tried and dropped (GPU 13.83 ms on the route throughout):
+- Depth clears as the pass's load op (Turnip logs "Disabling LRZ because 'CmdClearAttachments' at draw 0" about 2,500 times
+  in a 95 s run with `TU_DEBUG=perf`): +0.19 ms of GPU. Most of the scene's draws skip LRZ anyway ("Skipping LRZ due to FS").
+- A view format list for the compressed textures (mutable without a list, Turnip makes them linear): no change measured.
+- `WT_VK_SPLIT` 60: as 20; 0: p99 25.4 ms, 1 % low 41 fps.
+- The two passes without attachments (programs #5548, #1693: 1280x720 fragments writing 640x360 storage images) are
+  2.0 ms of the 12.3 ms in a fight; they stay at the game's size (`g_rs_keep`).
+
 ## HDR: Linux, and the scene's lights above white (2026-11-11; issue 180)
 
 The HDR output of finding 147 (an HDR10 or scRGB swapchain, the game's 8-bit picture turned into light by one pass,

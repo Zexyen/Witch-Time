@@ -1214,7 +1214,8 @@ void h_palette_upload(Ctx *c) {
  * h_ui_ortho). What is 1280 across (not turned, in the middle: dims, strips, the cutscene bars) gets the screen's width
  * here, some named below. Of the HUD: a root (element 0) of a layout of the HUD's files (a .uid named hud*: ui_hud.dat, ui_hud_bayo1.dat) placed 200 or more from the centre in
  * the file (health -492, 269; the gauges -572, -316; the score 260, 297 ...) moves out by half the extra width, to the
- * screen's edge as at 16:9. Centred layouts (prompts, subtitles, the boss's bar) stay. hud_area = 16:9 (graphics.ini;
+ * screen's edge as at 16:9; narrower, a root in a corner (200 or more from the centre both ways) moves to the screen's top or
+ * bottom. Centred layouts (prompts, subtitles, the boss's bar) stay. hud_area = 16:9 (graphics.ini;
  * RECOMPS_HUD_CENTRE=1; "Centered" in the PC menu and the Options screen, at once: game_hud_centre) keeps them in the middle. */
 B3_FN void f_7100c0ef04(Ctx *c);
 /* The name of the layout at lay, an entry of a DAT archive in memory, or "". The archive ("DAT\0", file count, offset table at
@@ -1290,6 +1291,9 @@ void h_ui_element(Ctx *c) {
             if (a > 16.0f / 9.0f ? 1 : full && !shot) v[0] *= k;
             if (a > 16.0f / 9.0f ? full && !shot : full) v[1] *= k;
             memcpy((void *)(uintptr_t)(out + 0x50), v, 8);
+            if (a < 16.0f / 9.0f && !full && (ex[1] >= 300.0f || ex[1] <= -300.0f) && !strncmp(ui_name(lay), "huda02a", 7)) {      /* the ride's cutscene bars at the 720's top and bottom: to a taller screen's, as event0020's shutter below */
+                float y; memcpy(&y, (void *)(uintptr_t)(out + 0x14), 4); y += ex[1] < 0.0f ? ui_y0 : -ui_y0; memcpy((void *)(uintptr_t)(out + 0x14), &y, 4);
+            }
         }
     } else if (a > 16.0f / 9.0f && kind == 2 && ht >= 1240.0f && ex[0] >= -30.0f && ex[0] <= 30.0f && (fabsf_(rot - 1.5708f) < 0.02f || fabsf_(rot + 1.5708f) < 0.02f)) {      /* the same turned a quarter (the vignettes): their length is y; no children, no scale tracks */
         v[1] *= a * 9.0f / 16.0f; memcpy((void *)(uintptr_t)(out + 0x50), v, 8);
@@ -1359,6 +1363,11 @@ void h_ui_element(Ctx *c) {
         } else if (a < 16.0f / 9.0f && (el == 3 || el == 4)) {
             v[1] *= 16.0f / (a * 9.0f); memcpy((void *)(uintptr_t)(out + 0x50), v, 8);
         }
+    }
+    if (a < 16.0f / 9.0f) {      /* narrower (a foldable's inner screen): the HUD's corners, a hud* root 200 or more from the centre both ways, go to the screen's top and bottom as wider they go to its sides */
+        if (el != 0 || game_hud_centre || !(ex[0] >= 200.0f || ex[0] <= -200.0f) || !(ex[1] >= 200.0f || ex[1] <= -200.0f) || strncmp(ui_name(lay), "hud", 3)) return;
+        float y; memcpy(&y, (void *)(uintptr_t)(out + 0x14), 4); y += ex[1] < 0.0f ? ui_y0 : -ui_y0; memcpy((void *)(uintptr_t)(out + 0x14), &y, 4);
+        return;
     }
     if (!(a > 16.0f / 9.0f)) return;
     float rule = kind == 2 ? ui_rule(lay, el) : kind == 6 ? ui_rule(lay, el + 1) : 0.0f;

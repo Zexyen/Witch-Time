@@ -62,6 +62,21 @@ controller of their own to the game ("Witch Time touch controls"), so `controlle
 
 Uninstalling asks whether to keep the app's data: keep it, or the folder above, with the game data, is deleted.
 
+## Screens of other shapes
+
+The game takes the screen's shape when it starts: a 20:9 phone or a foldable's cover screen shows more at the sides, a
+foldable's inner screen more above and below, with health, gauges and score at the screen's corners (Options, PC Settings,
+HUD Layout: Centered keeps them in a 16:9 area). The shape is read once: after folding or unfolding the game goes on in the
+old shape with black bars until it is started again. The touch controls stay clear of a camera cutout and get smaller on a
+screen shorter than 400 dp or narrower than 700 dp.
+
+## Performance
+
+The threads that make a frame (the game's own, the render thread, the refresh clock) run on every core but the slowest
+class, and Windows thread priorities are nice values (`WT_PCORES=0`: left to the system). On the Thor in a Shibuya fight at
+720p that took the 1 % lows from about 44 to 47-48 fps and the CPU time per frame from 26.7 to 24.5 ms. The app is
+`profileable`, so `simpleperf record --app com.zexyen.witchtime` works on the release build.
+
 ## The GPU driver
 
 On an Adreno GPU the app runs on the Mesa Turnip driver it carries, not the phone's. On the Adreno 740 of the AYN Thor the stock

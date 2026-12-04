@@ -13,6 +13,7 @@
 #include <fcntl.h>
 #include <fnmatch.h>
 #include <sys/stat.h>
+#include <sys/resource.h>
 #ifdef __APPLE__
 /* [witchtime] macOS (Apple silicon). What differs from Linux, each at its place below: thread ids, timed waits (no
  * CLOCK_MONOTONIC condition variables), fibers (a context switch of our own: ucontext is deprecated there), 16 KB pages
@@ -82,6 +83,7 @@ typedef struct PH {
     void *arg;
     DWORD code;
     volatile pid_t tid;
+    int nice;                          /* [witchtime] Android: SetThreadPriority's nice value + 100 (0: none), for a thread not running yet */
     int fd;                            /* file, mapping: the descriptor */
     DIR *dir;                          /* find: the folder being listed and the name pattern */
     char *dir_path, *pattern;
@@ -127,6 +129,9 @@ static void *thread_entry(void *p) {
     pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);   /* the performance cores: every runtime thread serves the frame */
 #endif
     pthread_mutex_lock(&h->m);
+#ifdef __ANDROID__
+    if (h->nice) setpriority(PRIO_PROCESS, 0, h->nice - 100);       /* asked for before the thread had its id (SetThreadPriority) */
+#endif
     while (h->suspended) pthread_cond_wait(&h->cv, &h->m);
     pthread_mutex_unlock(&h->m);
     DWORD code = h->fn(h->arg);
@@ -175,8 +180,25 @@ DWORD ResumeThread(HANDLE h) {
 }
 /* shortcut: a running thread cannot be suspended (the samplers and watchdogs that do it skip the thread); port with signals if they matter */
 DWORD SuspendThread(HANDLE h) { (void)h; errno = ENOTSUP; return (DWORD)-1; }
-/* shortcut: priorities are not applied (needs CAP_SYS_NICE or rtkit for anything above normal) */
-BOOL SetThreadPriority(HANDLE h, int prio) { (void)h; (void)prio; return TRUE; }
+/* Android: a thread's nice value, as Android's own THREAD_PRIORITY_* (an app may go to -20 and back: init's RLIMIT_NICE is 40),
+ * so the pipeline and texture workers stay below the game's threads in a fight (nvn_vk_m4.c) and the game's own priorities hold.
+ * shortcut: elsewhere priorities are not applied (needs CAP_SYS_NICE or rtkit for anything above normal, and a worker lowered
+ * could not come back) */
+BOOL SetThreadPriority(HANDLE h, int prio) {
+#ifdef __ANDROID__
+    int n = prio >= THREAD_PRIORITY_TIME_CRITICAL ? -8 : prio >= THREAD_PRIORITY_HIGHEST ? -4 : prio == THREAD_PRIORITY_ABOVE_NORMAL ? -2 : prio == THREAD_PRIORITY_NORMAL ? 0 : prio == THREAD_PRIORITY_BELOW_NORMAL ? 5 : prio >= THREAD_PRIORITY_LOWEST ? 10 : 19;
+    if (h == PSEUDO_THREAD) return setpriority(PRIO_PROCESS, 0, n) == 0;
+    PH *p = h;
+    if (!p || p->kind != H_THREAD) return FALSE;
+    pthread_mutex_lock(&p->m);
+    p->nice = n + 100;
+    pid_t tid = p->tid;
+    pthread_mutex_unlock(&p->m);
+    return !tid || setpriority(PRIO_PROCESS, (id_t)tid, n) == 0;
+#else
+    (void)h; (void)prio; return TRUE;
+#endif
+}
 int GetThreadPriority(HANDLE h) { (void)h; return THREAD_PRIORITY_NORMAL; }
 BOOL GetExitCodeThread(HANDLE h, DWORD *code) {
     PH *p = h;
