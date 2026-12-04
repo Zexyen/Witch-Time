@@ -2759,7 +2759,28 @@ gives the backend a second path:
   with the temporal pass and the blur of the backend; `k_fwd_comp` puts both into A and A is written back. The bounce is
   relative to the pixel's own light (`colour x g / (own light + g)`, the screen-space prototype's form): bounded, and free of
   the scene's exposure (A is about 1 in menus, 6 to 180 in cutscenes).
-- **Path tracing**: there is no direct-light image to replace, so `path_tracing` is the bounce light over
+- **Path tracing through the materials** (`path_tracing`, `GAME_RT_MATERIAL_PATCH`, `WT_RT_PT_PATCH=0` turns it off): the
+  game's diffuse ambient is replaced the way Hotel Luigi replaced LM3's diffuse light image. Each opaque material stage that
+  is drawn is translated once more (`rt_shadow_text` kind 3, `runtime/nvn_vk_game_rt_patch.h`, version in the stage hash): the
+  light operand of its three albedo multiplies is wrapped. Mode D (1,696 IBL-lit variants): the game's sky term x our sky
+  visibility + our light. Mode B (639 lightmapped variants): the game's lightmap x our sky visibility + our light
+  (`WT_RT_PT_BAKE=1`: our light, sun and sky replace the lightmap; its sky from the level's IBL cube straight up turned
+  Shibuya's crossing green, so not the default). Kept: the sun (shadowed by our traced mask), the game's lamps on visible
+  surfaces, specular, emission, fog. Not patched (423 variants: water, most glass, Lava00, Vanish, eyes) and anything drawn
+  blended or outside the scene keep the game's value. Our light is made before the materials draw (`rt_pt_e`, right after the
+  structure is built): **E** (unit 31, RGBA16F at the depth's size) = bounce light traced against last frame's kept scene +
+  the hand-placed lights (shadowed), `.a` = sky visibility (12-unit rays, `WT_RT_PT_SKY_RADIUS`), `.a < 0` = no data (the game's
+  value); **S** (unit 30, after `rt_sun`) = the traced sun for `WT_RT_PT_BAKE=1`. Offline check: `tools/ptcheck.c` (above):
+  2,335 of 2,758 patched in all four translator option sets, 0 glslang failures. Live (Shibuya, Shinjuku): 39 stages marked,
+  54 variants translated, 60 fps. `WT_RT_DEBUG` 14: no sky, 15: sky only.
+- **The game's own lights**: fragment c5 of an opaque material holds c5[67] records of 64 bytes from byte 0x190 (at most 32),
+  world space, fp16 colours in the sun's units (the materials multiply by 1/pi). `game_rt_lamps` decodes them (sphere, spot,
+  capsule, box, projector; falloffs as the game's, `b3_lamp` in `k_rt_head`) into lamps for the bounce light, shadowed.
+  Checked live (`WT_RT_LAMPLOG=1`): the count, types and positions (0 to 1 lights in these scenes; a sphere of 8 m in Shibuya).
+  The cutscenes' directional lights (character key / fill, 250 and 100) are left out (`WT_RT_DIRLAMPS=1`).
+- **Glow**: occlusion darkens only the opaque scene's share of a pixel (the kept scene, before blended effects) and at most an
+  ambient-sized amount (`WT_RT_AO_CAP` x the scene's mean, 2.5): lava, screens and fire keep their light (training room).
+- **Path tracing (fallback, `WT_RT_PT_PATCH=0` or hybrid)**: there is no direct-light image to replace, so `path_tracing` is the bounce light over
   `WT_RT_PT_BOUNCES` (3) bounces out to `WT_RT_PT_DIST` (80), the sun as a directional lamp at hidden hits (`c5[0..2]`, 350
   in Shinjuku, 300 in Shibuya, / pi), the sky term (`WT_RT_PT_ENV`), plus occlusion and sun shadows. A hidden hit gives at most
   2x the scene's average (`WT_RT_GI_CLAMP`, 8 for deferred games): the sun's full colour lit them far above an overcast
@@ -2789,8 +2810,20 @@ with 8 occlusion rays), so hybrid is about 7 ms. `WT_RT_DEBUG=2` shows the game'
 right, in the same frame (separate runs drift apart in the cutscene).
 
 **Not run**: Windows, NVIDIA, Intel, the Steam Deck, DLSS together with it, menus and the picture book. **Known limits**:
-pre-pass draws the GPU counts are not captured (none seen in Chapter 2); a few draws a second are left out (`draws left out` in the log);
-the light editor (F7) and `config/rt_lights.txt` come with the backend but B3 has no deferred lamps for them to join.
+pre-pass draws the GPU counts are not captured (none seen in Chapter 2); a few draws a second are left out (`draws left out` in the log).
+
+**Light authoring** (hand-placed lights for path tracing, Hotel Luigi's `rt_lights.txt` extended): `config/rt_lights.txt` (or
+`WT_RT_LIGHTS`), `room <name> none|<anchors> [area=<sub-phase>|0x<hash>|p<phase>] [box=x0,y0,z0,x1,y1,z1]`, then `point`,
+`spot`, `probe` (unshadowed soft fill, `wrap=`) and `ambient` (an axis-aligned box of constant light, `fade=`) lines with
+`soft= start= name=` options; world space, Y up, the sun's colour units (a point light of C gives C x N.L / (d^2 + 1)).
+Areas are the game's phase / sub-phase (`WT_ADDR_PHASE`, crc32 of the name). The file reloads when it changes (every 30
+frames, never over unsaved F7 edits). **F8** (or `WT_RT_CMD` `snap [dir]`) writes a snapshot to `<data>/rt_snap/` (or
+`WT_RT_SNAP_DIR`): the picture, the depth, the camera, the sun, the game's c5 and the active rooms (`snap_<frame>.json`, last).
+`tools/rt-light-editor/index.html` opens a snapshot (Chromium: File System Access, or file pickers and Download), shows the
+lights over the picture and in top and side views of the depth's points, adds / moves / tunes them and saves the file; the
+game picks it up live. F7 is still the in-game editor. Tests: `tests/rt_lights_test.c` (parser, areas, CRC; in CI) and
+`node tools/rt-light-editor/test.mjs`. Checked live in Shibuya: a snapshot written complete; a hand-placed point light shows
+in path tracing (`room test none` + `point`).
 
 Before / after pictures one frame apart: `WT_RT_ALT=120 WT_RT_PAIRS=<dir>` (every `WT_RT_PAIRS_EVERY` = 10 blocks, the last
 frame with ray tracing and the first without). Test switches: `WT_RT_DEBUG` (2 split, 6 bounce only, 10 occlusion only, 11 albedo), `WT_RT_AO_STRENGTH`, `WT_RT_GI_STRENGTH`,
