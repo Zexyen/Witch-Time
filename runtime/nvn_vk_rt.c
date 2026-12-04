@@ -257,7 +257,8 @@ static const char k_rt_head[] =
     "layout(set = 0, binding = 4) uniform accelerationStructureEXT tlas;\nlayout(std430, set = 0, binding = 5) readonly buffer VB { vec4 vb[]; };\nlayout(set = 0, binding = 6) uniform " GAME_RT_GBUF_SAMPLER_TYPE " gb;\nlayout(set = 1, binding = 0) uniform sampler2D mats[256];\n"
     "layout(std430, set = 0, binding = 7) readonly buffer LB { vec4 lhdr; vec4 lt[]; };\n"      /* lhdr.x: how many; ten vec4 a light (rt_light_note) */
     "layout(std430, set = 0, binding = 8) buffer EM { uint em_cnt, em_p0, em_p1, em_p2; vec4 em[]; };\n"      /* compacted active emissive tiles from k_em */
-    "layout(std430, set = 0, binding = 9) readonly buffer UVP { vec2 uvp[]; };\n"      /* [witchtime] the materials' texture coordinates (RtUv) */
+    "layout(std430, set = 0, binding = 9) readonly buffer UVP { vec2 uvp[]; };\n"
+    "layout(set = 0, binding = 10) uniform sampler2D pv;\n"      /* [witchtime] the kept opaque scene (rt_keep_scene), half size with mips (k_fwd_comp) */      /* [witchtime] the materials' texture coordinates (RtUv) */
     /* [witchtime] a captured triangle's texture coordinates at barycentrics w: its vertices' own (vb .w 1, 3), or its mesh's from the
      * materials' pool (.w 2: .x the mesh's first vertex there, .y this draw's first vertex in vb). f < 0: k_rt_split swapped b and c. */
     "vec2 rt_tc(int prim, vec2 w, float f) {\n  int i = prim * 6;\n  vec4 a = vb[i + 1];\n  vec2 t0 = a.xy, t1 = vb[i + 3].xy, t2 = vb[i + 5].xy;\n"
@@ -546,7 +547,11 @@ static const char k_fwd_comp[] =
     "      if (int(vb[hp * 6 + 1].z) > 0 && vb[hp * 6 + 1].w > 0.5 && hp < int(u.k.w)) { vec3 al = albedo(hp, rayQueryGetIntersectionBarycentricsEXT(q, true), vb[hp * 6].w); bounce = al * tint * lg;\n"
     "        if (mode == 11) { imageStore(o0, p, vec4(al / max(dot(al, vec3(0.3, 0.6, 0.1)), 1e-3) * la, a.a)); return; } } }\n"
     "    if (mode == 11) { imageStore(o0, p, vec4(vec3(la) * vec3(1.0, 0.0, 1.0), a.a)); return; }\n  }\n"
-    "  vec3 outc = c * ao + u.k.y * bounce;\n"
+    /* glow: occlusion darkens only the opaque scene's share of the pixel (the kept scene, before blended effects) and at most an
+     * ambient-sized amount (u.sz.z x the scene's mean): emitters (lava, screens, fire), hot speculars and effects keep their light */
+    "  vec3 opq = c; float cap = 1e30;\n"
+    "  if (u.sz.w > 0.5) { opq = min(max(textureLod(pv, uv, 0.0).rgb, vec3(0.0)), c); cap = u.sz.z * dot(textureLod(pv, vec2(0.5), 20.0).rgb, vec3(0.3, 0.6, 0.1)); }\n"
+    "  vec3 outc = c - (1.0 - ao) * min(opq, vec3(cap)) + u.k.y * bounce;\n"
     "  if (mode == 6) outc = g;\n  else if (mode == 10) outc = vec3(la * ao);\n"
     "  if (any(isnan(outc)) || any(isinf(outc))) outc = c;\n"
     "  imageStore(o0, p, vec4(outc, a.a));\n}\n";
@@ -708,12 +713,13 @@ static int rt_setup(void) {                        /* render thread, once */
         pli.setLayoutCount = 1; pli.pSetLayouts = &H.cap_dl; pli.pushConstantRangeCount = 1; pli.pPushConstantRanges = &pr;
         VKC(vkCreatePipelineLayout(V.device, &pli, NULL, &H.cap_pl));
     }
-    {   static const VkDescriptorType ty[10] = {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
-                                               VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER};
-        VkDescriptorSetLayoutBinding lb[10];
-        for (uint32_t i = 0; i < 10; i++) { VkDescriptorSetLayoutBinding b = {i, ty[i], 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL}; lb[i] = b; }
+    {   static const VkDescriptorType ty[11] = {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
+                                               VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+                                                VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER};
+        VkDescriptorSetLayoutBinding lb[11];
+        for (uint32_t i = 0; i < 11; i++) { VkDescriptorSetLayoutBinding b = {i, ty[i], 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL}; lb[i] = b; }
         VkDescriptorSetLayoutCreateInfo li = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
-        li.flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR; li.bindingCount = 10; li.pBindings = lb;
+        li.flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR; li.bindingCount = 11; li.pBindings = lb;
         VKC(vkCreateDescriptorSetLayout(V.device, &li, NULL, &H.dl));
         VkPushConstantRange pc = {VK_SHADER_STAGE_COMPUTE_BIT, 0, 128};
         VkDescriptorSetLayoutBinding mb = {0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, RT_MATS, VK_SHADER_STAGE_COMPUTE_BIT, NULL};
@@ -1576,9 +1582,10 @@ static void rt_cast_flush(void) {
     H.cast.n = 0; H.cast.verts = 0;
 }
 
-static VkImageView g_rt_ta; static VkSampler g_rt_s1;
+static VkImageView g_rt_ta, g_rt_pv; static VkSampler g_rt_s1;      /* g_rt_pv: [witchtime] binding 10 (k_fwd_comp), else a stand-in */
 static void rt_dispatch(int p, VkImageView dep, VkImageLayout dl, VkImageView gao, VkImageLayout gl, VkImageView gb, VkImageLayout gbl, VkImageView out, int ow, int oh, const float *k, uint32_t kn, const uint32_t *rect) {
-    VkWriteDescriptorSet w[10];
+    VkWriteDescriptorSet w[11];
+    VkDescriptorImageInfo pi = {H.lin, g_rt_pv ? g_rt_pv : H.white.vt ? H.white.all : out, VK_IMAGE_LAYOUT_GENERAL};
     VkDescriptorBufferInfo ui = {H.uvp.buf ? H.uvp.buf : H.geo.vb.buf, 0, VK_WHOLE_SIZE};
     VkDescriptorBufferInfo li = {H.lb_n ? R.ring : H.geo.vb.buf, H.lb_n ? H.lb_off : 0, H.lb_n ? 16 + (uint64_t)H.lb_n * RT_LF * 4 : 16};
     VkImageView ta = g_rt_ta ? g_rt_ta : H.img[RT_A].vt ? H.img[RT_A].all : out;
@@ -1587,14 +1594,14 @@ static void rt_dispatch(int p, VkImageView dep, VkImageLayout dl, VkImageView ga
     VkWriteDescriptorSetAccelerationStructureKHR as = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET_ACCELERATION_STRUCTURE_KHR};
     as.accelerationStructureCount = 1; as.pAccelerationStructures = &H.tlas;
     memset(w, 0, sizeof w);
-    for (uint32_t i = 0; i < 10; i++) {
+    for (uint32_t i = 0; i < 11; i++) {
         w[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET; w[i].dstBinding = i; w[i].descriptorCount = 1;
         w[i].descriptorType = i < 3 || i == 6 ? VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER : i == 3 ? VK_DESCRIPTOR_TYPE_STORAGE_IMAGE : i == 4 ? VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR : VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-        if (i < 4) w[i].pImageInfo = &ii[i]; else if (i == 4) w[i].pNext = &as; else if (i == 5) w[i].pBufferInfo = &bi; else if (i == 6) w[i].pImageInfo = &ii[4]; else if (i == 7) w[i].pBufferInfo = &li; else if (i == 8) w[i].pBufferInfo = &ei; else w[i].pBufferInfo = &ui;
+        if (i < 4) w[i].pImageInfo = &ii[i]; else if (i == 4) w[i].pNext = &as; else if (i == 5) w[i].pBufferInfo = &bi; else if (i == 6) w[i].pImageInfo = &ii[4]; else if (i == 7) w[i].pBufferInfo = &li; else if (i == 8) w[i].pBufferInfo = &ei; else if (i == 9) w[i].pBufferInfo = &ui; else { w[i].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER; w[i].pImageInfo = &pi; }
     }
     if (p == 1) { ii[0] = ii[2]; ii[1] = ii[2]; }
     vkCmdBindPipeline(R.cmd, VK_PIPELINE_BIND_POINT_COMPUTE, H.pipe[p]);
-    vkCmdPushDescriptorSetKHR(R.cmd, VK_PIPELINE_BIND_POINT_COMPUTE, H.pl, 0, 10, w);
+    vkCmdPushDescriptorSetKHR(R.cmd, VK_PIPELINE_BIND_POINT_COMPUTE, H.pl, 0, 11, w);
     if (H.mset_cur) vkCmdBindDescriptorSets(R.cmd, VK_PIPELINE_BIND_POINT_COMPUTE, H.pl, 1, 1, &H.mset_cur, 0, NULL);
     vkCmdPushConstants(R.cmd, H.pl, VK_SHADER_STAGE_COMPUTE_BIT, 0, kn, k);
     if (rect) { rc_flush(); rt_DispatchBase(R.cmd, rect[0], rect[1], 0, rect[2], rect[3], 1); }
@@ -2222,7 +2229,8 @@ static void rt_forward(VStage *fs) {
     if (H.built != F.frame || !vc || !vd || vc->w != vd->w || vc->h != vd->h || !fmt_supported(vc->fmt, VK_FORMAT_FEATURE_BLIT_DST_BIT)) return;
     rt_uv_flush();                                 /* this frame's new meshes' texture coordinates (their material draws are done) */
     if (ao) rt_run();
-    if (gi) { if (H.prev_frame != F.frame) rt_keep_scene(); rt_gi(fs); }
+    if ((gi || ao) && H.prev_frame != F.frame) rt_keep_scene();      /* (the occlusion's glow rule reads it too) */
+    if (gi) rt_gi(fs);
     int have_gi = gi && H.gi_last == F.frame;
     if (!(ao && H.runs) && !have_gi) return;
     const float *m = H.cam.m;
@@ -2239,8 +2247,10 @@ static void rt_forward(VStage *fs) {
     fsr_barrier(VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_SHADER_READ_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT);
     if (!H.mset_cur) rt_mats_set();               /* k_fwd_comp uses set 1 (albedo()): bound even before the first bounce light run */
     g_rt_ta = have_gi ? H.gi[3].all : H.zero.all;
+    int kept = H.prev_frame == F.frame && H.prev.vt;      /* the opaque scene of this frame (rt_keep_scene): the glow rule of k_fwd_comp */
+    k[10] = rt_env("WT_RT_AO_CAP", 2.5f); k[11] = kept ? 1.0f : 0.0f; g_rt_pv = kept ? H.prev.all : VK_NULL_HANDLE;
     rt_dispatch(11, dv, vd->layout, cv, vc->layout, k[12] > 0.0f ? H.img[RT_B].all : H.white.all, VK_IMAGE_LAYOUT_GENERAL, H.gic.lvl[0], vc->w, vc->h, k, 128, NULL);
-    g_rt_ta = VK_NULL_HANDLE;
+    g_rt_ta = VK_NULL_HANDLE; g_rt_pv = VK_NULL_HANDLE;
     vt_layout(vc, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
     VkImageBlit b; memset(&b, 0, sizeof b);
     b.srcSubresource.aspectMask = b.dstSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT; b.srcSubresource.layerCount = b.dstSubresource.layerCount = 1;
@@ -2315,7 +2325,7 @@ static void rt_draw(VStage *fs, int potential) {
         }
         if (potential) return;
         if (H.tried != F.frame && fsr_reads_vt(fs, H.depth, H.depth->vk)) { H.tried = F.frame; rt_frame(); }
-        if ((rt_mode() & 20) && R.blend_on && c == H.scene && H.mat_frame == F.frame && H.prev_frame != F.frame && H.fwd_ran != F.frame && H.built == F.frame)
+        if ((rt_mode() & 21) && R.blend_on && c == H.scene && H.mat_frame == F.frame && H.prev_frame != F.frame && H.fwd_ran != F.frame && H.built == F.frame)
             rt_keep_scene();                       /* the first blended draw into the scene after its materials: the bounce light sees opaque surfaces only (Chapter 2's red smoke tinted everything) */
         if ((rt_mode() & 18) && H.smask_frame == F.frame && H.sun_ran != F.frame && !recv && c != H.smask) rt_sun();      /* forward: path tracing traces the sun too */
         if (H.fwd_ran != F.frame && H.scene_frame == F.frame && H.scene && !H.scene->dead && H.scene->vk && c != H.scene && game_rt_is_composite(fs) && fsr_reads_vt(fs, H.scene, H.scene->vk)) {
