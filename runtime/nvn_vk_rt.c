@@ -626,7 +626,7 @@ static const char k_sun[] =
 
 /* [witchtime] GAME_RT_FORWARD path tracing through the materials (game_rt_material_patch): before the materials draw, our
  * light at each pixel. Pass 0 -> E (unit 31): rgb = bounce light (ta, upsampled) + the hand-placed lights (lamps sz.z ..
- * sz.z + sz.w - 1, shadowed), a = the sky's visibility (gb: the long-radius occlusion); a < 0: no data, the material keeps the
+ * sz.z + sz.w - 1, shadowed), a = the sky's visibility (pv: the long-radius occlusion); a < 0: no data, the material keeps the
  * game's value. Pass 1 (k.w) -> S (unit 30, lightmapped materials): the sun, N.L x the traced mask (gao .x) x colour / pi
  * (pm[0].xyz) towards k.xyz (view); S.a = pm[0].w, 1: our light replaces the lightmap, 0: it stays under our sky visibility. WT_RT_DEBUG 14: no sky (a = 0), 15: sky only (rgb = 0). */
 static const char k_pt_e[] =
@@ -636,7 +636,7 @@ static const char k_pt_e[] =
     "  vec3 P = vec3((uv.x * 2.0 - 1.0 + u.pr.z) / u.pr.x, (1.0 - uv.y * 2.0 + u.pr.w) / u.pr.y, -1.0) * L, n = rt_decode_normal(uv);\n"
     "  if (u.k.w > 0.5) { float s = max(dot(n, normalize(u.k.xyz)), 0.0) * clamp(textureLod(gao, uv, 0.0).x, 0.0, 1.0); imageStore(o0, p, vec4(u.pm[0].xyz * s, u.pm[0].w)); return; }\n"
     "  vec3 g = rt_up(uv, L), h = u.sz.w > 0.5 ? lamps_range(P + n * (0.004 * L + 0.003), n, int(u.sz.z), int(u.sz.z + u.sz.w)) : vec3(0.0);\n"
-    "  float vis = clamp(textureLod(gb, uv, 0.0).r, 0.0, 1.0);\n"
+    "  float vis = clamp(textureLod(pv, uv, 0.0).r, 0.0, 1.0);\n"
     "  if (mode == 14) vis = 0.0;\n  if (mode == 15) { g = vec3(0.0); h = vec3(0.0); }\n"
     "  vec3 e = max(g + h, vec3(0.0));\n  if (any(isnan(e)) || any(isinf(e))) e = vec3(0.0);\n"
     "  imageStore(o0, p, vec4(e, vis));\n}\n";
@@ -2102,7 +2102,7 @@ static void rt_lamps_upload(void) {
         H.n_hand_at = H.nl;
         rt_rooms_add(H.cam.m);
         H.n_hand = H.nl - H.n_hand_at;
-        float hdr[4] = {(float)H.nl, (rt_mode() & 16) ? rt_env("WT_RT_PT_ENV", 0.12f) * (GAME_RT_FORWARD ? 1.0f : 1.0f - (rt_bake() < 1.0f ? rt_bake() : 1.0f)) : 0.0f, rt_env("WT_RT_EMIT", 1.0f), rt_pt_patch() ? 1.0f : 0.0f};      /* [witchtime] forward: no baked light to give way to, the sky term is the scene's average */
+        float hdr[4] = {(float)H.nl, (rt_mode() & 16) ? rt_env("WT_RT_PT_ENV", 0.12f) * (GAME_RT_FORWARD ? 1.0f : 1.0f - (rt_bake() < 1.0f ? rt_bake() : 1.0f)) : 0.0f, rt_env("WT_RT_EMIT", 1.0f), rt_pt_patch() && H.e_bound >= F.frame - 1 ? 1.0f : 0.0f};      /* [witchtime] forward: no baked light to give way to, the sky term is the scene's average */
         memcpy(up, hdr, 16); memcpy(up + 4, H.lamp, sizeof H.lamp);
         { int only = (int)rt_env("WT_RT_LIGHT_ONLY", -1.0f); if (only >= 0 && only < H.nl) { up[0] = 1.0f; memcpy(up + 4, H.lamp[only], RT_LF * 4); } }
         if (GAME_RT_FORWARD && H.sun_ok == F.frame && H.sun_colf >= F.frame - 2 && up[0] < RT_LIGHTS && rt_env("WT_RT_SUN_GI", 1.0f) > 0.0f) {      /* [witchtime] the sun: a directional lamp (lamp_eval); its colour (350 in Shinjuku) / pi: Lambert */
@@ -2348,7 +2348,7 @@ static void rt_forward(VStage *fs) {
     }
     if (ao) rt_run(0.0f);
     if ((gi || ao) && H.prev_frame != F.frame) rt_keep_scene();      /* (the occlusion's glow rule reads it too) */
-    if (gi) rt_gi(fs, 0);
+    if (gi && H.gi_last != F.frame) rt_gi(fs, 0);      /* (rt_pt_e's early run already traced this frame's bounce) */
     int have_gi = gi && H.gi_last == F.frame;
     if (!(ao && H.runs) && !have_gi) return;
     const float *m = H.cam.m;
@@ -2439,8 +2439,9 @@ static void rt_pt_e(VStage *fs, int pass) {
     fsr_barrier(VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT,
                 VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
     g_rt_ta = gi_ok ? H.gi[3].all : H.zero.all;
-    rt_dispatch(13, dv, vd->layout, mv, vm ? vm->layout : VK_IMAGE_LAYOUT_GENERAL, vis_ok ? H.img[RT_B].all : H.white.all, VK_IMAGE_LAYOUT_GENERAL, pass ? H.es.lvl[0] : H.e.lvl[0], w, h, k, 128, NULL);
-    g_rt_ta = VK_NULL_HANDLE; H.lb_n = 0;
+    g_rt_pv = vis_ok ? H.img[RT_B].all : H.white.all;      /* the sky's visibility at binding 10: gb is the depth the normals come from */
+    rt_dispatch(13, dv, vd->layout, mv, vm ? vm->layout : VK_IMAGE_LAYOUT_GENERAL, dv, vd->layout, pass ? H.es.lvl[0] : H.e.lvl[0], w, h, k, 128, NULL);
+    g_rt_ta = VK_NULL_HANDLE; g_rt_pv = VK_NULL_HANDLE; H.lb_n = 0;
     fsr_barrier(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT);
     if (pass) { H.es_frame = F.frame; return; }
     H.e_frame = F.frame;
@@ -2461,8 +2462,10 @@ static void rt_draw(VStage *fs, int potential) {
     }
     if (!fs) return;
     if (GAME_RT_FORWARD) {                         /* [witchtime] no deferred passes: the scene colour is noted (also from draws the GPU may cull), the composition runs once before the resolve */
-        if (R.prog[1] && R.prog[1]->st[1].rtsh == 3 && H.nodata.vt) {      /* a patched material: our light (E, S) or "no data" (the game's value) */
-            int live = rt_pt_patch() && H.e.vt && H.e_frame >= F.frame - 1 && !R.blend_on && H.fwd_ran != F.frame && H.frame == F.frame && game_rt_is_scene_draw(c, H.depth) && H.ew == c->b.width && H.eh == c->b.height;
+        int took = 0;                              /* the drawn variant carries our unit 31 (a refused patch leaves the game's units alone) */
+        if (fs && !(fs->tex_units >> 30 & 3)) for (int i = 0; i < fs->nsmp; i++) if (fs->smp[i].unit == 31) { took = 1; break; }
+        if (took && R.prog[1] && R.prog[1]->st[1].rtsh == 3 && H.nodata.vt) {      /* a patched material: our light (E, S) or "no data" (the game's value) */
+            int live = rt_pt_patch() && H.e.vt && H.e_frame >= F.frame - 1 && !R.blend_on && H.fwd_ran != F.frame && H.frame == F.frame && game_rt_is_scene_draw(c, H.depth) && H.ew == ((VTex *)c->vk)->w && H.eh == ((VTex *)c->vk)->h;      /* (image pixels: the scale) */
             g_rt_mask_view = live ? H.e.all : H.nodata.all; g_rt_aux_view = live && H.es_frame >= F.frame - 1 ? H.es.all : H.nodata.all; g_rt_mask_smp = H.smp;
             if (live) { if (H.e_bound != F.frame && H.e_frame != F.frame) H.e_late++; H.e_bound = F.frame; }
         }

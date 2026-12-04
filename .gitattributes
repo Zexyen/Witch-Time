@@ -4,3 +4,5 @@ tools/wtbuild/testdata/** -text
 # the game writes both with the defaults when they are missing (runtime/gfx_options.c, runtime/nnpad_sdl.c)
 config/graphics.ini export-ignore
 config/controllers.ini export-ignore
+# the player's hand-placed ray tracing lights: none when the file is missing (runtime/nvn_vk_rt.c rt_rooms_load)
+config/rt_lights.txt export-ignore
