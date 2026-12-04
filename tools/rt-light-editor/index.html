@@ -1,0 +1,821 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RT Light Editor</title>
+<style>
+:root { --bg: #15171b; --panel: #1d2026; --line: #2d313a; --text: #e4e6ea; --mute: #9097a3; --accent: #f0b44c; --sel: #ffffff; --bad: #ff6b6b; --ok: #6bd18a; }
+@media (prefers-color-scheme: light) { :root:not([data-theme="dark"]) { --bg: #f4f5f7; --panel: #ffffff; --line: #d6d9df; --text: #1b1e24; --mute: #5d6470; --accent: #b86e00; --sel: #000000; } }
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--text); font: 13px/1.35 system-ui, sans-serif; height: 100vh; display: grid; grid-template-rows: auto 1fr auto; }
+header { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; padding: 6px 10px; border-bottom: 1px solid var(--line); background: var(--panel); }
+header h1 { font-size: 14px; margin: 0 10px 0 0; }
+button, select, input { font: inherit; color: var(--text); background: var(--bg); border: 1px solid var(--line); border-radius: 4px; padding: 3px 7px; }
+button:hover { border-color: var(--accent); }
+button.primary { border-color: var(--accent); }
+input[type=number] { width: 74px; }
+input[type=color] { padding: 0; width: 34px; height: 24px; }
+label { color: var(--mute); }
+main { display: grid; grid-template-columns: minmax(0, 1fr) 330px; min-height: 0; }
+#views { display: grid; grid-template-columns: 2fr 1fr; grid-template-rows: 1fr 1fr; gap: 4px; padding: 4px; min-height: 0; }
+.view { position: relative; background: #000; border: 1px solid var(--line); min-height: 0; overflow: hidden; }
+.view.cam { grid-row: 1 / 3; }
+.view canvas { width: 100%; height: 100%; display: block; touch-action: none; }
+.view .tag { position: absolute; left: 6px; top: 4px; color: #ccc; font-size: 11px; pointer-events: none; text-shadow: 0 1px 2px #000; }
+aside { border-left: 1px solid var(--line); background: var(--panel); overflow-y: auto; padding: 8px 10px; }
+aside h2 { font-size: 12px; text-transform: uppercase; letter-spacing: .05em; color: var(--mute); margin: 12px 0 6px; }
+.row { display: flex; gap: 4px; align-items: center; margin: 3px 0; flex-wrap: wrap; }
+.row > label:first-child { width: 58px; }
+#lightlist div { padding: 2px 4px; border-radius: 3px; cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#lightlist div.sel { background: var(--line); }
+.sw { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 5px; vertical-align: -1px; }
+#info { color: var(--mute); font-size: 12px; white-space: pre-wrap; }
+#warn { color: var(--bad); font-size: 12px; white-space: pre-wrap; }
+footer { padding: 4px 10px; border-top: 1px solid var(--line); background: var(--panel); color: var(--mute); display: flex; gap: 12px; }
+#status.bad { color: var(--bad); } #status.ok { color: var(--ok); }
+.hidden { display: none !important; }
+@media (max-width: 900px) { main { grid-template-columns: 1fr; } #views { grid-template-columns: 1fr; grid-template-rows: 300px 200px 200px; } .view.cam { grid-row: auto; } aside { border-left: 0; } }
+</style>
+</head>
+<body>
+<header>
+  <h1>RT Light Editor</h1>
+  <button id="open" class="primary" title="The game's data folder (with config/ and rt_snap/), or any folder holding rt_lights.txt and snap_*.json">Open folder</button>
+  <label class="hidden" id="pickwrap">or files <input type="file" id="pick" multiple></label>
+  <select id="snaps" title="Snapshots in the folder"></select>
+  <label><input type="checkbox" id="follow" checked> follow new snapshots</label>
+  <button id="save" title="Ctrl+S">Save</button>
+  <button id="download">Download</button>
+  <label><input type="checkbox" id="glow" checked> light preview</label>
+  <label>exposure <input type="range" id="expo" min="-6" max="6" step="0.25" value="0" style="width:90px"></label>
+  <label><input type="checkbox" id="allrooms"> all rooms</label>
+</header>
+<main>
+  <div id="views">
+    <div class="view cam"><canvas id="cv-cam"></canvas><div class="tag">Camera: double-click adds a light on the surface, drag moves it, wheel pushes it away</div></div>
+    <div class="view"><canvas id="cv-top"></canvas><div class="tag">Top (camera forward is up)</div></div>
+    <div class="view"><canvas id="cv-side"></canvas><div class="tag">Side (camera forward is right)</div></div>
+  </div>
+  <aside>
+    <h2>Snapshot</h2>
+    <div id="info">No snapshot yet. Press F8 in the game (or WT_RT_CMD "snap"), then open the game's data folder.</div>
+    <h2>Room</h2>
+    <div class="row"><select id="room" style="flex:1"></select><button id="newroom" title="A room for this snapshot's area">New</button><button id="delroom">Delete</button></div>
+    <div class="row"><label>name</label><input id="r-name" style="flex:1"></div>
+    <div class="row"><label>area</label><input id="r-area" style="flex:1" placeholder="sub-phase name, 0x hash, p120 or empty"><button id="r-here" title="This snapshot's sub-phase">here</button></div>
+    <div class="row"><label>box</label><input id="r-box" style="flex:1" placeholder="x0,y0,z0,x1,y1,z1 (camera inside)"></div>
+    <div class="row" id="r-anch"></div>
+    <h2>Lights</h2>
+    <div id="lightlist"></div>
+    <div class="row"><button id="add">Add</button><button id="dup">Duplicate</button><button id="del">Delete</button></div>
+    <div id="props">
+      <div class="row"><label>kind</label><select id="p-kind"><option>point</option><option>spot</option><option>probe</option><option>ambient</option></select></div>
+      <div class="row nb"><label>position</label><input type="number" step="0.1" id="p-x"><input type="number" step="0.1" id="p-y"><input type="number" step="0.1" id="p-z"></div>
+      <div class="row"><label>colour</label><input type="color" id="p-col"><label>intensity</label><input type="number" step="any" id="p-int"></div>
+      <div class="row nb"><label>reach</label><input type="number" step="0.5" min="0.1" id="p-reach"></div>
+      <div class="row sp"><label>aim at</label><input type="number" step="0.1" id="p-ax"><input type="number" step="0.1" id="p-ay"><input type="number" step="0.1" id="p-az"></div>
+      <div class="row sp"><label>cone</label><input type="number" step="1" min="1" max="89" id="p-half"><label>half angle, degrees</label></div>
+      <div class="row ab"><label>box min</label><input type="number" step="0.1" id="p-b0"><input type="number" step="0.1" id="p-b1"><input type="number" step="0.1" id="p-b2"></div>
+      <div class="row ab"><label>box max</label><input type="number" step="0.1" id="p-b3"><input type="number" step="0.1" id="p-b4"><input type="number" step="0.1" id="p-b5"></div>
+      <div class="row ab"><label>fade</label><input type="number" step="0.1" min="0" id="p-fade"><label>metres</label></div>
+      <div class="row pr"><label>wrap</label><input type="number" step="0.05" min="0" max="1" id="p-wrap"></div>
+      <div class="row st"><label>start</label><input type="number" step="0.1" min="0" id="p-start"><label>metres before the falloff</label></div>
+      <div class="row sh"><label>soft</label><input type="number" step="0.01" min="0" id="p-soft"><label>source radius, m</label></div>
+      <div class="row"><label>label</label><input id="p-name" style="flex:1" placeholder="optional"></div>
+    </div>
+    <div id="warn"></div>
+  </aside>
+</main>
+<footer><span id="status">Ready.</span><span id="dirty"></span></footer>
+
+<script id="core">
+/* Core: the file format, the camera and the light model, no DOM. test.mjs runs this block in node. */
+var Core = (() => {
+'use strict';
+const KIND_NUMS = { point: 7, spot: 11, probe: 7, ambient: 9 };
+const LIMITS = { roomLights: 16, rooms: 256, name: 31, line: 255 };
+
+const fmt = v => { if (!Number.isFinite(v)) return '0'; const s = v.toFixed(3).replace(/\.?0+$/, ''); return s === '-0' ? '0' : s; };
+const isNum = s => s !== '' && Number.isFinite(Number(s));
+
+/* "a b c k=v # note" -> words, options in their order, the comment */
+function splitLine(line) {
+  const h = line.indexOf('#'), body = h >= 0 ? line.slice(0, h) : line, comment = h >= 0 ? line.slice(h) : '';
+  const words = [], opts = [];
+  for (const t of body.trim().split(/\s+/).filter(Boolean)) {
+    const e = t.indexOf('=');
+    if (e > 0) opts.push([t.slice(0, e), t.slice(e + 1)]); else if (opts.length) opts.push([t, null]); else words.push(t);
+  }
+  return { words, opts, comment };
+}
+const getOpt = (o, k) => { const e = o.opts.find(x => x[0] === k); return e ? e[1] : undefined; };
+function setOpt(o, k, v) { const i = o.opts.findIndex(x => x[0] === k); if (v === undefined || v === null || v === '') { if (i >= 0) o.opts.splice(i, 1); } else if (i >= 0) o.opts[i][1] = String(v); else o.opts.push([k, String(v)]); }
+
+function parseLight(line) {
+  const { words, opts, comment } = splitLine(line), kind = words[0], n = KIND_NUMS[kind];
+  if (!n || words.length < n + 1) return null;
+  const v = words.slice(1, n + 1).map(Number);
+  if (v.some(x => !Number.isFinite(x)) || words.length > n + 1) return null;     /* stray words: not ours, kept as text */
+  const L = { kind, opts, comment, src: line, dirty: false };
+  if (kind === 'spot') { L.p = v.slice(0, 3); L.aim = v.slice(3, 6); L.half = v[6]; L.col = v.slice(7, 10); L.reach = v[10]; }
+  else if (kind === 'ambient') { L.box = v.slice(0, 6); L.col = v.slice(6, 9); }
+  else { L.p = v.slice(0, 3); L.col = v.slice(3, 6); L.reach = v[6]; }
+  return L;
+}
+function lightLine(L) {
+  const j = a => a.map(fmt).join(' ');
+  let s = L.kind === 'spot' ? `spot ${j(L.p)}  ${j(L.aim)}  ${fmt(L.half)}  ${j(L.col)}  ${fmt(L.reach)}`
+    : L.kind === 'ambient' ? `ambient ${j(boxNorm(L.box))}  ${j(L.col)}`
+    : `${L.kind} ${j(L.p)}  ${j(L.col)}  ${fmt(L.reach)}`;
+  if (L.opts.length) s += '  ' + L.opts.map(([k, v]) => v === null ? k : `${k}=${v}`).join(' ');
+  return L.comment ? s + '  ' + L.comment : s;
+}
+const boxNorm = b => [Math.min(b[0], b[3]), Math.min(b[1], b[4]), Math.min(b[2], b[5]), Math.max(b[0], b[3]), Math.max(b[1], b[4]), Math.max(b[2], b[5])];
+
+/* room <name> none|<x y z>{1,4} [area=..] [box=..]: Hotel Luigi's line, options after it (HL's sscanf stops before them) */
+function parseRoom(line) {
+  const { words, opts, comment } = splitLine(line);
+  if (words[0] !== 'room' || words.length < 2) return null;
+  const R = { name: words[1], none: false, anchors: [], opts, comment, src: line, dirty: false, pre: [], items: [] };
+  const rest = words.slice(2);
+  if (rest[0] === 'none') { R.none = true; rest.shift(); }
+  while (rest.length >= 3 && R.anchors.length < 4 && rest.slice(0, 3).every(isNum)) R.anchors.push(rest.splice(0, 3).map(Number));
+  if (rest.length) return null;
+  if (!R.none && !R.anchors.length && !getOpt(R, 'area') && !getOpt(R, 'box')) return null;   /* HL would not take it for a room either */
+  return R;
+}
+function roomLine(R) {
+  let s = `room ${R.name}`;
+  if (!R.anchors.length) s += ' none';
+  for (const a of R.anchors) s += '  ' + a.map(v => v.toFixed(2)).join(' ');
+  if (R.opts.length) s += '  ' + R.opts.map(([k, v]) => v === null ? k : `${k}=${v}`).join(' ');
+  return R.comment ? s + '  ' + R.comment : s;
+}
+
+/* The whole file. Unchanged lines are written back as they were read, so a save changes only what was edited. */
+function parse(text) {
+  const eol = text.includes('\r\n') ? '\r\n' : '\n', lines = text.split(/\r?\n/), finalNL = lines.length > 1 && lines[lines.length - 1] === '';
+  if (finalNL) lines.pop();
+  const M = { eol, finalNL, head: [], rooms: [] };
+  let cur = null;
+  for (const line of lines) {
+    const R = /^\s*room\s/.test(line) ? parseRoom(line) : null;
+    if (R) {
+      if (cur) { let k = cur.items.length; while (k > 0 && cur.items[k - 1].line !== undefined) k--; R.pre = cur.items.splice(k).map(i => i.line); }
+      M.rooms.push(cur = R); continue;
+    }
+    const L = cur && /^\s*(point|spot|probe|ambient)\s/.test(line) ? parseLight(line) : null;
+    if (L) cur.items.push({ light: L });
+    else if (cur) cur.items.push({ line });
+    else M.head.push(line);
+  }
+  return M;
+}
+function serialize(M) {
+  const out = [...M.head];
+  for (const R of M.rooms) {
+    out.push(...R.pre, R.dirty ? roomLine(R) : R.src);
+    for (const it of R.items) out.push(it.line !== undefined ? it.line : it.light.dirty ? lightLine(it.light) : it.light.src);
+  }
+  return out.join(M.eol) + (M.finalNL ? M.eol : '');
+}
+const lightsOf = R => R.items.filter(i => i.light).map(i => i.light);
+function validate(M) {
+  const w = [];
+  if (M.rooms.length > LIMITS.rooms) w.push(`${M.rooms.length} rooms: the game reads the first ${LIMITS.rooms}`);
+  const names = new Set();
+  for (const R of M.rooms) {
+    const n = lightsOf(R).length;
+    if (n > LIMITS.roomLights) w.push(`${R.name}: ${n} lights, the game reads the first ${LIMITS.roomLights} (split it into two rooms with the same area)`);
+    if (R.name.length > LIMITS.name || /\s|#|=/.test(R.name)) w.push(`${R.name}: a name is 1-31 characters without spaces, # or =`);
+    if (names.has(R.name)) w.push(`${R.name}: two rooms share this name`); names.add(R.name);
+    const box = getOpt(R, 'box'); if (box !== undefined && parseBox(box) === null) w.push(`${R.name}: box needs six numbers x0,y0,z0,x1,y1,z1`);
+    const ak = getOpt(R, 'area') && areaKey(getOpt(R, 'area')); if (ak && ak.kind === 2 && ak.v > 0x7fffffff) w.push(`${R.name}: a sub-phase hash is at most 0x7fffffff, this area never matches`);
+    for (const L of lightsOf(R)) {
+      const t = L.dirty ? lightLine(L) : L.src;
+      if (t.length > LIMITS.line) w.push(`${R.name}: a line is longer than ${LIMITS.line} characters (the game cuts it)`);
+      if (L.kind !== 'ambient' && !(L.reach > 0 && L.reach < 1e4)) w.push(`${R.name}: reach must be between 0 and 10000`);
+      if (L.col.some(c => !(c >= 0))) w.push(`${R.name}: colours are not negative`);
+    }
+    if ((R.dirty ? roomLine(R) : R.src).length > LIMITS.line) w.push(`${R.name}: the room line is longer than ${LIMITS.line} characters`);
+  }
+  return w;
+}
+const parseBox = s => { const v = String(s).split(',').map(Number); return v.length === 6 && v.every(Number.isFinite) ? boxNorm(v) : null; };
+
+/* areas: the game's sub-phase hash is crc32(name) & 0x7fffffff (training_mod.h: "p9a0_training" -> 0x58722612) */
+/* bitwise CRC-32 (poly 0xedb88320, zlib's), the same loop as the runtime's rt_crc32; names are ASCII */
+function crc32(s) { let c = 0xffffffff; for (let i = 0; i < s.length; i++) { c ^= s.charCodeAt(i) & 0xff; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; } return (c ^ 0xffffffff) >>> 0; }
+const subphaseHash = s => (crc32(s) & 0x7fffffff) >>> 0;
+/* area= as the runtime reads it: p<hex> is a phase (kind 1, "p120" = 0x120), 0x<hex> a sub-phase hash (kind 2), anything else a
+ * sub-phase name, stored as its hash (kind 2). The game never gives the runtime the name, so the hash is what is compared. */
+function areaKey(s) {
+  let m = /^p([0-9a-f]{1,8})$/i.exec(s); if (m) return { kind: 1, v: parseInt(m[1], 16) };
+  m = /^0x([0-9a-f]{1,8})$/i.exec(s); if (m) return { kind: 2, v: parseInt(m[1], 16) >>> 0 };
+  return { kind: 2, v: subphaseHash(s) };
+}
+const areaText = k => (k.kind === 1 ? 'phase 0x' : 'sub-phase 0x') + k.v.toString(16);
+/* the runtime's rule: every condition the room states holds (area, box, anchors); a "none" room with none of them is always lit */
+function roomActive(R, snap, gameLights) {
+  const area = getOpt(R, 'area'), box = getOpt(R, 'box');
+  if (area) {
+    if (!snap) return false;
+    const k = areaKey(area);
+    if (k.v !== (k.kind === 1 ? snap.phase : snap.subphase_hash) >>> 0) return false;
+  }
+  if (box) { const b = parseBox(box), c = snap && camOf(snap.camera).pos; if (!b || !c || c.some((v, i) => v < b[i] || v > b[i + 3])) return false; }
+  if (R.anchors.length) return !!(gameLights || []).some(g => R.anchors.some(a => (g.pos[0] - a[0]) ** 2 + (g.pos[1] - a[1]) ** 2 + (g.pos[2] - a[2]) ** 2 < 0.25));
+  return true;
+}
+
+/* RtCam: 64 floats, row-major with column vectors: [0..15] view, [16..31] projection (jittered), [32..47] view-projection, [48..63] inverse view.
+ * Projection and unprojection are the RT shaders' (nvn_vk_rt.c: pr = m16 m21 m18 m22, ab = m26 m27, view depth = m27 / (m26 + d)). */
+const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+const add = (a, b) => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
+const scale = (a, s) => [a[0] * s, a[1] * s, a[2] * s];
+const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+const normz = a => { const l = Math.hypot(a[0], a[1], a[2]); return l > 1e-12 ? scale(a, 1 / l) : [0, 0, 0]; };
+function camOf(m) { return { m, pos: [m[51], m[55], m[59]], fwd: normz([-m[50], -m[54], -m[58]]), right: normz([m[48], m[52], m[56]]) }; }
+const toView = (m, p) => [0, 1, 2].map(j => m[j * 4] * p[0] + m[j * 4 + 1] * p[1] + m[j * 4 + 2] * p[2] + m[j * 4 + 3]);
+const toWorld = (m, v) => [0, 1, 2].map(j => m[48 + j * 4] * v[0] + m[49 + j * 4] * v[1] + m[50 + j * 4] * v[2] + m[51 + j * 4]);
+function project(m, p, w, h) {
+  const v = toView(m, p), z = -v[2];
+  if (!(z > 1e-4)) return null;
+  return { x: ((m[16] * v[0] / z - m[18]) * 0.5 + 0.5) * w, y: (0.5 - (m[21] * v[1] / z - m[22]) * 0.5) * h, z };
+}
+/* uv in [0,1] over the image (pixel centres at (i + 0.5) / w), L = view depth (distance along -z) */
+function unproject(m, u, v, L) {
+  return toWorld(m, [(u * 2 - 1 + m[18]) / m[16] * L, (1 - v * 2 + m[22]) / m[21] * L, -L]);
+}
+const viewDepth = (m, d) => m[27] / (m[26] + d);
+function decodeDepth(buf, format) {
+  if (format === 'f32') return new Float32Array(buf);
+  const u = new Uint32Array(buf), d = new Float32Array(u.length);
+  for (let i = 0; i < u.length; i++) d[i] = (u[i] & 0xffffff) / 16777215;     /* D24S8's depth aspect copy: X8_D24, the top byte is not depth */
+  return d;
+}
+/* a grid of world points every `step` pixels, their normals (the smaller step on each axis, as GAME_RT_DECODE_NORMAL_GLSL) */
+function depthGrid(d, w, h, m, step) {
+  const gw = Math.floor(w / step), gh = Math.floor(h / step), pos = new Float32Array(gw * gh * 3), ok = new Uint8Array(gw * gh), nrm = new Float32Array(gw * gh * 3);
+  for (let j = 0; j < gh; j++) for (let i = 0; i < gw; i++) {
+    const x = i * step + (step >> 1), y = j * step + (step >> 1), dv = d[y * w + x], k = j * gw + i;
+    if (!(dv < 1) || !(dv >= 0)) continue;
+    const p = unproject(m, (x + 0.5) / w, (y + 0.5) / h, viewDepth(m, dv));
+    if (!p.every(Number.isFinite)) continue;
+    pos.set(p, k * 3); ok[k] = 1;
+  }
+  const cp = camOf(m).pos, P = k => [pos[k * 3], pos[k * 3 + 1], pos[k * 3 + 2]];
+  for (let j = 0; j < gh; j++) for (let i = 0; i < gw; i++) {
+    const k = j * gw + i; if (!ok[k]) continue;
+    const c = P(k), pick = (a, b) => { const A = a >= 0 && ok[a] ? sub(c, P(a)) : null, B = b >= 0 && ok[b] ? sub(P(b), c) : null; return !A ? B : !B ? A : (Math.hypot(...A) < Math.hypot(...B) ? A : B); };
+    const dx = pick(i > 0 ? k - 1 : -1, i < gw - 1 ? k + 1 : -1), dy = pick(j > 0 ? k - gw : -1, j < gh - 1 ? k + gw : -1);
+    if (!dx || !dy) continue;
+    let n = normz(cross(dx, dy)); if (dot(n, sub(cp, c)) < 0) n = scale(n, -1);
+    nrm.set(n, k * 3);
+  }
+  return { gw, gh, step, pos, nrm, ok };
+}
+
+/* lamp_eval of runtime/nvn_vk_rt.c (k_rt_head) on the record rt_rooms_add makes, in world space and without shadows: the preview.
+ * The view transform is a rotation plus a translation, so distances and dot products are the same as in the shader's view space.
+ * probe = kind 3 (wrapped N.L, no shadow ray), ambient = kind 4 (the box form); test.mjs checks this against a port of the shader. */
+function lampEval(L, P, n, up) {
+  if (L.kind === 'ambient') {
+    const b = boxNorm(L.box), fade = Number(getOpt(L, 'fade') ?? 1);
+    let e = Infinity;
+    for (let i = 0; i < 3; i++) e = Math.min(e, P[i] - b[i], b[i + 3] - P[i]);
+    if (e <= 0) return 0;
+    return (fade > 0 ? Math.min(e / fade, 1) : 1) * (0.5 + 0.5 * dot(n, up));
+  }
+  const v = sub(L.p, P), d2 = dot(v, v), r = L.reach;
+  if (d2 >= r * r || d2 <= 0) return 0;
+  const d = Math.sqrt(d2);
+  let ndv = dot(n, v) / d;
+  if (L.kind === 'probe') { const w = Number(getOpt(L, 'wrap') ?? 0.5); ndv = (ndv + w) / (1 + w); }
+  if (ndv <= 0) return 0;
+  const start = Number(getOpt(L, 'start') ?? 0), x = Math.max(d - start, 0), t = Math.min(x / Math.max(r - start, 1e-4), 1), t4 = t * t * t * t;
+  let a = ndv * (1 - t4) * (1 - t4) / (x * x + 1);
+  if (L.kind === 'spot') {
+    const ld = normz(sub(L.p, L.aim)), c = dot(scale(v, 1 / d), ld), co = Math.cos(L.half * Math.PI / 180), ci = 0.5 * (1 + co);
+    if (c < co) return 0;
+    const A = Math.max(ci - c, 0), B = (co - c) / (co - ci), k = Math.min(Math.max(0.5 * (A + B), 0), 1);   /* the shader's lm.x/lm.z/lc.w form, da = 1 */
+    a *= k * k;
+  }
+  return a;
+}
+const centre = L => L.kind === 'ambient' ? (b => [(b[0] + b[3]) / 2, (b[1] + b[4]) / 2, (b[2] + b[5]) / 2])(boxNorm(L.box)) : L.p;
+function moveLight(L, dv) {
+  if (L.kind === 'ambient') L.box = L.box.map((v, i) => v + dv[i % 3]);
+  else { L.p = add(L.p, dv); if (L.aim) L.aim = add(L.aim, dv); }        /* the aim moves with it, as the F7 editor's */
+  L.dirty = true;
+}
+/* the kind changes, keeping what still applies */
+function setKind(L, kind) {
+  if (kind === L.kind) return;
+  const c = centre(L);
+  if (kind === 'ambient') { const r = Math.max(1, (L.reach || 4) / 2); L.box = [c[0] - r, c[1] - r, c[2] - r, c[0] + r, c[1] + r, c[2] + r]; }
+  else { L.p = c; L.reach = L.reach || 10; }
+  if (kind === 'spot') { L.aim = L.aim || [c[0], c[1] - 3, c[2]]; L.half = L.half || 45; }
+  L.kind = kind; L.dirty = true;
+}
+
+/* the materials' c5 (0xa00 bytes, fragment ubo 2): sun colour [0..2] (lightmapped scenes: [72..74]), towards the sun [4..6], the light
+ * count as a u32 at [67], 64-byte light records at byte 0x190 + 64 i (only i < count; 32 at most, no terminator). Record words, .lo/.hi
+ * the u32's low/high half float: w0 colour R + type in bits 16..19, w1 G, w2 B + channel mask in .hi, w3 falloff start (.lo),
+ * w4..w6 world position (f32), w7 f32 (sphere/capsule range, spot cos outer), w8..w10 .hi spot/directional axis (pointing at the light),
+ * w8.lo spot range, capsule range at the end. Read from the translated materials, not yet checked against a live dump. */
+const C5_TYPES = ['sphere', 'spot', 'capsule', 'box', 'projector', 'directional', 'off'];
+function half(h) { const s = h & 0x8000 ? -1 : 1, e = (h >> 10) & 31, f = h & 1023; return e === 0 ? s * f * 2 ** -24 : e === 31 ? (f ? NaN : s * Infinity) : s * (1 + f / 1024) * 2 ** (e - 15); }
+function decodeC5(buf) {
+  const dv = new DataView(buf), n = buf.byteLength >> 2, u = k => dv.getUint32(k * 4, true), f = k => dv.getFloat32(k * 4, true);
+  const out = { sun: null, count: 0, lights: [], directional: [] };
+  if (n >= 7) {
+    let c = [0, 1, 2].map(f); if (!(c[0] + c[1] + c[2] > 0) && n >= 75) c = [72, 73, 74].map(f);
+    if (c[0] + c[1] + c[2] > 0) out.sun = { colour: c, dir: [4, 5, 6].map(f) };
+  }
+  if (n < 68) return out;
+  out.count = Math.min(u(67), 32, Math.max(0, (n - 100) >> 4));
+  for (let i = 0; i < out.count; i++) {
+    const w = k => u(100 + 16 * i + k), lo = k => half(w(k) & 0xffff), hi = k => half(w(k) >>> 16), type = (w(0) >>> 16) & 15;
+    const L = { i, type, typeName: C5_TYPES[type] || 'sphere', colour: [lo(0), lo(1), lo(2)], channels: w(2) >>> 16, start: lo(3) };
+    if (type === 6 || !(L.colour[0] + L.colour[1] + L.colour[2] > 0)) continue;          /* off, or black */
+    if (type === 5) { L.dir = [hi(8), hi(9), hi(10)]; out.directional.push(L); continue; }
+    L.pos = [4, 5, 6].map(k => f(100 + 16 * i + k));
+    if (!L.pos.every(v => Math.abs(v) < 1e6)) continue;
+    const w7 = f(100 + 16 * i + 7);
+    if (type === 1) { L.dir = [hi(8), hi(9), hi(10)]; L.cosOuter = w7; L.range = lo(8); }
+    else if (type === 2) { L.seg = [hi(8), hi(9), hi(10)]; L.range = Math.max(w7, lo(8)); }
+    else if (type !== 3 && type !== 4) L.range = w7;                                       /* box and projector: no simple range */
+    out.lights.push(L);
+  }
+  return out;
+}
+function checkSnapshot(s) {
+  const bad = [];
+  if (!s || s.version !== 1) bad.push('version is not 1');
+  if (!Array.isArray(s?.camera) || s.camera.length !== 64 || !s.camera.every(Number.isFinite)) bad.push('camera needs 64 numbers');
+  if (s?.depth && !(s.depth.w > 0 && s.depth.h > 0 && /^(d24|f32)$/.test(s.depth.format))) bad.push('depth needs w, h and format d24 or f32');
+  return bad;
+}
+return { fmt, parse, serialize, parseLight, lightLine, parseRoom, roomLine, lightsOf, validate, getOpt, setOpt, parseBox, boxNorm,
+  crc32, subphaseHash, areaKey, areaText, roomActive, camOf, toView, toWorld, project, unproject, viewDepth, decodeDepth, depthGrid,
+  lampEval, centre, moveLight, setKind, decodeC5, half, C5_TYPES, checkSnapshot, dot, sub, add, scale, cross, normz, LIMITS };
+})();
+</script>
+
+<script>
+/* UI. Everything is drawn in device pixels. */
+'use strict';
+const C = Core, $ = id => document.getElementById(id), dpr = () => window.devicePixelRatio || 1;
+const S = {
+  model: null, orig: null, lightsHandle: null, lightsDir: null, lightsMtime: 0, dirty: false, bakDone: false, fileName: 'rt_lights.txt',
+  dir: null, snapDir: null, snapList: [], snap: null, room: null, light: null, top: null, side: null, drag: null, files: null,
+};
+
+function status(msg, kind) { const e = $('status'); e.textContent = msg; e.className = kind || ''; }
+function markDirty(on = true) { S.dirty = on; $('dirty').textContent = on ? 'Unsaved changes' : ''; $('warn').textContent = S.model ? C.validate(S.model).join('\n') : ''; }
+
+/* ---- loading: a folder (File System Access), plain files, or ?snap=<url>&lights=<url> over http */
+async function findIn(dir, name) { try { return await dir.getFileHandle(name); } catch { return null; } }
+async function subdir(dir, name) { try { return await dir.getDirectoryHandle(name); } catch { return null; } }
+async function openFolder() {
+  if (!window.showDirectoryPicker) { $('pickwrap').classList.remove('hidden'); $('pick').click(); return; }
+  let dir; try { dir = await showDirectoryPicker({ mode: 'readwrite', id: 'wt-rt' }); } catch { return; }
+  S.dir = dir;
+  const cfg = await subdir(dir, 'config');
+  S.lightsDir = (cfg && await findIn(cfg, 'rt_lights.txt')) ? cfg : (await findIn(dir, 'rt_lights.txt')) ? dir : cfg || dir;
+  S.lightsHandle = await findIn(S.lightsDir, 'rt_lights.txt');
+  S.snapDir = await subdir(dir, 'rt_snap') || dir;
+  await loadLights(); await scanSnaps(true);
+}
+async function loadLights() {
+  if (!S.lightsHandle) { setModel(''); status('No rt_lights.txt yet: Save makes ' + (S.lightsDir === S.dir ? '' : 'config/') + 'rt_lights.txt'); return; }
+  const f = await S.lightsHandle.getFile(); S.lightsMtime = f.lastModified; setModel(await f.text());
+}
+function setModel(text) {
+  S.orig = text; S.model = C.parse(text); S.light = null;
+  S.room = S.model.rooms.find(R => C.roomActive(R, S.snap?.json, S.snap?.game)) || S.model.rooms[0] || null;
+  markDirty(false); refreshPanel(); render();
+}
+async function scanSnaps(loadNewest) {
+  if (!S.snapDir) return;
+  const list = [];
+  for await (const [name, h] of S.snapDir.entries()) if (h.kind === 'file' && /^snap_.*\.json$/.test(name)) list.push({ name, h, t: (await h.getFile()).lastModified });
+  list.sort((a, b) => b.t - a.t);
+  const newer = list[0] && (!S.snapList[0] || list[0].t > S.snapList[0].t || list[0].name !== S.snapList[0].name);
+  if (list.map(s => s.name).join() !== S.snapList.map(s => s.name).join()) $('snaps').innerHTML = list.map((s, i) => `<option value="${i}">${s.name.replace(/\.json$/, '')}</option>`).join('');
+  S.snapList = list;
+  if (list.length && (loadNewest || (newer && $('follow').checked))) await loadSnapFrom(list[0].name, n => findIn(S.snapDir, n).then(h => h && h.getFile()));
+  const i = list.findIndex(s => s.name === S.snapName); if (i >= 0) $('snaps').value = String(i);
+}
+async function loadSnapFrom(jsonName, getFile) {
+  try {
+    const json = JSON.parse(await (await getFile(jsonName)).text()), bad = C.checkSnapshot(json);
+    if (bad.length) throw new Error(bad.join(', '));
+    const snap = { json, cam: C.camOf(json.camera), img: null, d: null, grid: null, game: [], colours: null };
+    if (json.screen?.file) { const f = await getFile(json.screen.file); if (f) snap.img = await createImageBitmap(f); }
+    if (json.depth?.file) {
+      const f = await getFile(json.depth.file);
+      if (f) { const b = await f.arrayBuffer(); if (b.byteLength === json.depth.w * json.depth.h * 4) snap.d = C.decodeDepth(b, json.depth.format); else status('depth file has the wrong size', 'bad'); }
+    }
+    if (json.c5) { const f = await getFile(json.c5); if (f) { const c = C.decodeC5(await f.arrayBuffer()); snap.c5 = c; snap.game = c.lights; if (!json.sun && c.sun) json.sun = c.sun; } }
+    if (snap.d) {
+      const step = Math.max(2, Math.round(Math.sqrt(json.depth.w * json.depth.h / 60000)));
+      snap.grid = C.depthGrid(snap.d, json.depth.w, json.depth.h, json.camera, step);
+      if (snap.img) {                                        /* each grid point's colour from the screenshot, for the point cloud */
+        const g = snap.grid, oc = new OffscreenCanvas(g.gw, g.gh), x = oc.getContext('2d');
+        x.drawImage(snap.img, 0, 0, g.gw, g.gh); snap.colours = x.getImageData(0, 0, g.gw, g.gh).data;
+      }
+    }
+    S.snap = snap; S.snapName = jsonName; S.top = S.side = null;
+    const act = S.model && S.model.rooms.find(R => C.roomActive(R, json, snap.game));
+    if (act && !S.dirty) { S.room = act; S.light = null; }
+    refreshPanel(); render(); status(`Loaded ${jsonName}`, 'ok');
+  } catch (e) { status(`${jsonName}: ${e.message}`, 'bad'); }
+}
+async function loadPicked(files) {
+  const by = new Map([...files].map(f => [f.name, f]));
+  const lt = [...files].find(f => /rt_lights.*\.txt$/.test(f.name));
+  if (lt) { S.fileName = lt.name; setModel(await lt.text()); }
+  const js = [...files].filter(f => /\.json$/.test(f.name)).sort((a, b) => b.lastModified - a.lastModified)[0];
+  if (js) await loadSnapFrom(js.name, async n => by.get(n) || null);
+}
+async function loadFromUrl(q) {
+  const base = new URL(q.get('snap'), location.href), get = async n => { const r = await fetch(new URL(n, base)); return r.ok ? r.blob() : null; };
+  if (q.get('lights')) { const r = await fetch(q.get('lights')); setModel(r.ok ? await r.text() : ''); }
+  await loadSnapFrom(base.pathname.split('/').pop(), get);
+}
+
+/* ---- saving */
+async function save() {
+  if (!S.model) return;
+  const text = C.serialize(S.model);
+  if (!S.lightsDir || !window.showDirectoryPicker) { download(text); return; }
+  try {
+    if (!S.bakDone && S.lightsHandle && S.orig) {           /* the file as it was before this session's first save, as the F7 editor keeps */
+      const b = await (await S.lightsDir.getFileHandle('rt_lights.txt.bak', { create: true })).createWritable(); await b.write(S.orig); await b.close(); S.bakDone = true;
+    }
+    S.lightsHandle = S.lightsHandle || await S.lightsDir.getFileHandle('rt_lights.txt', { create: true });
+    const w = await S.lightsHandle.createWritable(); await w.write(text); await w.close();      /* written to a swap file, then moved into place: the game never reads half a file */
+    S.lightsMtime = (await S.lightsHandle.getFile()).lastModified; S.orig = text;
+    for (const R of S.model.rooms) { if (R.dirty) { R.src = C.roomLine(R); R.dirty = false; } for (const L of C.lightsOf(R)) if (L.dirty) { L.src = C.lightLine(L); L.dirty = false; } }
+    markDirty(false); status('Saved: the game reloads it within a second', 'ok');
+  } catch (e) { status('Save failed: ' + e.message, 'bad'); }
+}
+function download(text) {
+  const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([text], { type: 'text/plain' })); a.download = 'rt_lights.txt'; a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000); status('Downloaded rt_lights.txt: put it in the game\'s config folder');
+}
+async function poll() {
+  try {
+    if (S.lightsHandle) {
+      const f = await S.lightsHandle.getFile();
+      if (f.lastModified !== S.lightsMtime) {
+        if (S.dirty) status('rt_lights.txt changed on disk (the F7 editor?): Save overwrites it, reload the page to take it', 'bad');
+        else { S.lightsMtime = f.lastModified; const keep = S.room?.name; setModel(await f.text()); S.room = S.model.rooms.find(R => R.name === keep) || S.room; refreshPanel(); status('rt_lights.txt changed on disk: reloaded'); }
+      }
+    }
+    if (S.snapDir) await scanSnaps(false);
+  } catch { /* the folder went away or permission lapsed: try again next time */ }
+}
+
+/* ---- views */
+const up = () => S.snap?.json.up === 'z' ? [0, 0, 1] : [0, 1, 0];
+function flat(v) { const u = up(), f = C.sub(v, C.scale(u, C.dot(v, u))); return C.normz(f); }
+function basis(kind) {
+  const cam = S.snap?.cam, f = cam ? flat(cam.fwd) : [0, 0, -1], r = cam ? flat(cam.right) : [1, 0, 0];
+  return kind === 'top' ? { u: r, v: C.scale(f, -1) } : { u: f, v: C.scale(up(), -1) };
+}
+function fitView(kind, cv) {
+  const b = basis(kind), pts = [];
+  const g = S.snap?.grid;
+  if (g) for (let k = 0; k < g.ok.length; k += 7) if (g.ok[k]) pts.push([g.pos[k * 3], g.pos[k * 3 + 1], g.pos[k * 3 + 2]]);
+  for (const L of visibleLights()) pts.push(C.centre(L));
+  if (S.snap) pts.push(S.snap.cam.pos);
+  if (!pts.length) pts.push([0, 0, 0]);
+  const us = pts.map(p => C.dot(p, b.u)).sort((a, c) => a - c), vs = pts.map(p => C.dot(p, b.v)).sort((a, c) => a - c);
+  const q = (a, t) => a[Math.min(a.length - 1, Math.floor(t * a.length))];
+  const u0 = q(us, 0.02), u1 = q(us, 0.98), v0 = q(vs, 0.02), v1 = q(vs, 0.98);
+  const sc = Math.min(cv.width / Math.max(u1 - u0, 1), cv.height / Math.max(v1 - v0, 1)) * 0.85;
+  const cu = (u0 + u1) / 2, cvv = (v0 + v1) / 2;
+  return { ...b, o: C.add(C.scale(b.u, cu), C.scale(b.v, cvv)), s: sc };
+}
+const toScr = (V, cv, p) => { const d = C.sub(p, V.o); return [cv.width / 2 + C.dot(d, V.u) * V.s, cv.height / 2 + C.dot(d, V.v) * V.s]; };
+function camRect(cv) {
+  const j = S.snap?.json, aw = j?.screen?.w || j?.depth?.w || 16, ah = j?.screen?.h || j?.depth?.h || 9;
+  const s = Math.min(cv.width / aw, cv.height / ah), w = aw * s, h = ah * s;
+  return { x: (cv.width - w) / 2, y: (cv.height - h) / 2, w, h };
+}
+function camScr(cv, p) { const r = camRect(cv), q = C.project(S.snap.cam.m, p, r.w, r.h); return q && [r.x + q.x, r.y + q.y, q.z]; }
+
+function visibleLights() {
+  if (!S.model) return [];
+  const rooms = $('allrooms').checked ? S.model.rooms : S.model.rooms.filter(R => R === S.room || C.roomActive(R, S.snap?.json, S.snap?.game));
+  return rooms.flatMap(C.lightsOf);
+}
+const colCss = (c, a = 1) => { const m = Math.max(c[0], c[1], c[2], 1e-6); return `rgba(${c.map(v => Math.round(255 * Math.max(v, 0) / m)).join(',')},${a})`; };
+
+function sizeCanvas(cv) { const r = cv.getBoundingClientRect(), w = Math.max(1, Math.round(r.width * dpr())), h = Math.max(1, Math.round(r.height * dpr())); if (cv.width !== w || cv.height !== h) { cv.width = w; cv.height = h; return true; } return false; }
+let rq = 0;
+function render() { if (!rq) rq = requestAnimationFrame(() => { rq = 0; drawCam(); draw2d('top'); draw2d('side'); }); }
+
+function drawCam() {
+  const cv = $('cv-cam'), x = cv.getContext('2d'); sizeCanvas(cv);
+  x.fillStyle = '#000'; x.fillRect(0, 0, cv.width, cv.height);
+  if (!S.snap) return;
+  const r = camRect(cv);
+  if (S.snap.img) x.drawImage(S.snap.img, r.x, r.y, r.w, r.h);
+  if ($('glow').checked && S.snap.grid) drawGlow(x, r);
+  for (const g of S.snap.game) { const p = camScr(cv, g.pos); if (p) gameMark(x, p); }
+  for (const L of visibleLights()) {
+    const c = camScr(cv, C.centre(L)); if (!c) continue;
+    if (L.kind === 'ambient') boxEdges(x, L, p => camScr(cv, p));
+    else { const rad = L.reach * S.snap.cam.m[16] * r.w / 2 / c[2]; ring(x, c, Math.min(rad, 4000), colCss(L.col, 0.25), [4, 4]); }
+    if (L.kind === 'spot') { const a = camScr(cv, L.aim); if (a) line(x, c, a, colCss(L.col, 0.8)); }
+    dotMark(x, c, L);
+  }
+}
+function drawGlow(x, r) {      /* each lamp's unshadowed light on the depth surface (lampEval), added over the picture */
+  const g = S.snap.grid, u = up(), vis = visibleLights(); if (!vis.length) return;
+  const sunL = S.snap.json.sun ? Math.max(...S.snap.json.sun.colour) / Math.PI : 50, k = 2 ** Number($('expo').value) / Math.max(sunL, 1e-3);
+  const oc = new OffscreenCanvas(g.gw, g.gh), ox = oc.getContext('2d'), im = ox.createImageData(g.gw, g.gh);
+  for (let i = 0; i < g.ok.length; i++) {
+    if (!g.ok[i]) continue;
+    const P = [g.pos[i * 3], g.pos[i * 3 + 1], g.pos[i * 3 + 2]], n = [g.nrm[i * 3], g.nrm[i * 3 + 1], g.nrm[i * 3 + 2]];
+    let s0 = 0, s1 = 0, s2 = 0;
+    for (const L of vis) { const a = C.lampEval(L, P, n, u); if (a > 0) { s0 += L.col[0] * a; s1 += L.col[1] * a; s2 += L.col[2] * a; } }
+    im.data[i * 4] = 255 * (1 - Math.exp(-s0 * k)); im.data[i * 4 + 1] = 255 * (1 - Math.exp(-s1 * k)); im.data[i * 4 + 2] = 255 * (1 - Math.exp(-s2 * k)); im.data[i * 4 + 3] = 255;
+  }
+  ox.putImageData(im, 0, 0);
+  const sw = S.snap.json.depth.w, sh = S.snap.json.depth.h;      /* the grid covers gw*step x gh*step pixels of the depth */
+  x.save(); x.globalCompositeOperation = 'lighter'; x.imageSmoothingEnabled = true;
+  x.drawImage(oc, r.x, r.y, r.w * g.gw * g.step / sw, r.h * g.gh * g.step / sh); x.restore();
+}
+function draw2d(kind) {
+  const cv = $('cv-' + kind), x = cv.getContext('2d'), resized = sizeCanvas(cv);
+  if (!S[kind] || resized && !S[kind].user) S[kind] = fitView(kind, cv);
+  const V = S[kind], W = cv.width, H = cv.height;
+  const g = S.snap?.grid, im = x.createImageData(W, H), dd = im.data;
+  for (let o = 3; o < dd.length; o += 4) { dd[o - 3] = 11; dd[o - 2] = 12; dd[o - 1] = 14; dd[o] = 255; }
+  if (g) {
+    const col = S.snap.colours;
+    for (let k = 0; k < g.ok.length; k++) {
+      if (!g.ok[k]) continue;
+      const d0 = g.pos[k * 3] - V.o[0], d1 = g.pos[k * 3 + 1] - V.o[1], d2 = g.pos[k * 3 + 2] - V.o[2];
+      const px = Math.round(W / 2 + (d0 * V.u[0] + d1 * V.u[1] + d2 * V.u[2]) * V.s), py = Math.round(H / 2 + (d0 * V.v[0] + d1 * V.v[1] + d2 * V.v[2]) * V.s);
+      if (px < 0 || py < 0 || px >= W || py >= H) continue;
+      const o = (py * W + px) * 4; dd[o] = col ? col[k * 4] : 180; dd[o + 1] = col ? col[k * 4 + 1] : 180; dd[o + 2] = col ? col[k * 4 + 2] : 180;
+    }
+  }
+  x.putImageData(im, 0, 0);
+  grid2d(x, V, cv);
+  if (S.snap) {                                             /* the camera and its view's edges */
+    const c = toScr(V, cv, S.snap.cam.pos), m = S.snap.cam.m;
+    for (const [a, b] of kind === 'top' ? [[0, 0.5], [1, 0.5]] : [[0.5, 0], [0.5, 1]]) line(x, c, toScr(V, cv, C.unproject(m, a, b, 30)), 'rgba(255,255,255,0.35)');
+    x.fillStyle = '#fff'; x.beginPath(); x.arc(c[0], c[1], 4 * dpr(), 0, 7); x.fill();
+    for (const gl of S.snap.game) gameMark(x, toScr(V, cv, gl.pos));
+  }
+  for (const L of visibleLights()) {
+    const c = toScr(V, cv, C.centre(L));
+    if (L.kind === 'ambient') boxEdges(x, L, p => toScr(V, cv, p));
+    else ring(x, c, L.reach * V.s, colCss(L.col, 0.3), [5, 4]);
+    if (L.kind === 'spot') { const a = toScr(V, cv, L.aim); line(x, c, a, colCss(L.col, 0.8)); handle(x, a, L === S.light); }
+    dotMark(x, c, L);
+  }
+}
+function grid2d(x, V, cv) {                                 /* 1 m (or 10 m) lines, for scale */
+  const step = V.s > 12 * dpr() ? 1 : 10, n = Math.ceil(Math.max(cv.width, cv.height) / V.s / step / 2) + 1;
+  x.strokeStyle = 'rgba(255,255,255,0.06)'; x.lineWidth = 1;
+  const cu = Math.round(C.dot(V.o, V.u) / step) * step, cvv = Math.round(C.dot(V.o, V.v) / step) * step;
+  x.beginPath();
+  for (let i = -n; i <= n; i++) {
+    const a = cv.width / 2 + (cu + i * step - C.dot(V.o, V.u)) * V.s, b = cv.height / 2 + (cvv + i * step - C.dot(V.o, V.v)) * V.s;
+    x.moveTo(a, 0); x.lineTo(a, cv.height); x.moveTo(0, b); x.lineTo(cv.width, b);
+  }
+  x.stroke();
+}
+function line(x, a, b, c) { x.strokeStyle = c; x.lineWidth = 1.5 * dpr(); x.setLineDash([]); x.beginPath(); x.moveTo(a[0], a[1]); x.lineTo(b[0], b[1]); x.stroke(); }
+function ring(x, c, r, col, dash) { if (!(r > 1)) return; x.strokeStyle = col; x.lineWidth = dpr(); x.setLineDash(dash.map(v => v * dpr())); x.beginPath(); x.arc(c[0], c[1], r, 0, 7); x.stroke(); x.setLineDash([]); }
+function handle(x, a, sel) { const s = 4 * dpr(); x.fillStyle = sel ? '#fff' : '#aaa'; x.fillRect(a[0] - s, a[1] - s, 2 * s, 2 * s); }
+function gameMark(x, p) { const s = 5 * dpr(); x.strokeStyle = 'rgba(200,200,200,0.8)'; x.lineWidth = dpr(); x.beginPath(); x.moveTo(p[0], p[1] - s); x.lineTo(p[0] + s, p[1]); x.lineTo(p[0], p[1] + s); x.lineTo(p[0] - s, p[1]); x.closePath(); x.stroke(); }
+function dotMark(x, c, L) {
+  const s = (L === S.light ? 7 : 5) * dpr();
+  x.fillStyle = colCss(L.col); x.strokeStyle = L === S.light ? '#fff' : '#000'; x.lineWidth = (L === S.light ? 2.5 : 1.5) * dpr();
+  x.beginPath(); if (L.kind === 'probe') x.rect(c[0] - s, c[1] - s, 2 * s, 2 * s); else x.arc(c[0], c[1], s, 0, 7); x.fill(); x.stroke();
+}
+function boxEdges(x, L, f) {
+  const b = C.boxNorm(L.box), P = i => [b[i & 1 ? 3 : 0], b[i & 2 ? 4 : 1], b[i & 4 ? 5 : 2]];
+  x.strokeStyle = colCss(L.col, L === S.light ? 0.9 : 0.45); x.lineWidth = dpr(); x.beginPath();
+  for (let i = 0; i < 8; i++) for (const bit of [1, 2, 4]) if (!(i & bit)) { const a = f(P(i)), c = f(P(i | bit)); if (a && c) { x.moveTo(a[0], a[1]); x.lineTo(c[0], c[1]); } }
+  x.stroke();
+}
+
+/* ---- picking and dragging */
+function evPos(e, cv) { const r = cv.getBoundingClientRect(); return [(e.clientX - r.left) * dpr(), (e.clientY - r.top) * dpr()]; }
+function hitLight(kind, cv, p) {
+  let best = null, bd = 12 * dpr();
+  for (const L of visibleLights()) {
+    const spots = [['p', C.centre(L)]]; if (L.kind === 'spot') spots.push(['aim', L.aim]);
+    for (const [part, w] of spots) {
+      const s = kind === 'cam' ? camScr(cv, w) : toScr(S[kind], cv, w); if (!s) continue;
+      const d = Math.hypot(s[0] - p[0], s[1] - p[1]); if (d < bd) { bd = d; best = { L, part }; }
+    }
+  }
+  return best;
+}
+function roomOf(L) { return S.model.rooms.find(R => R.items.some(i => i.light === L)); }
+function select(L) { S.light = L; if (L) S.room = roomOf(L); refreshPanel(); render(); }
+function bindView(kind) {
+  const cv = $('cv-' + kind);
+  cv.addEventListener('pointerdown', e => {
+    if (!S.model) return;
+    const p = evPos(e, cv), h = S.snap || kind !== 'cam' ? hitLight(kind, cv, p) : null;
+    cv.setPointerCapture(e.pointerId);
+    if (h) { select(h.L); S.drag = { kind, part: h.part, last: p, L: h.L }; if (kind === 'cam') S.drag.z = -C.toView(S.snap.cam.m, h.part === 'aim' ? h.L.aim : C.centre(h.L))[2]; }
+    else if (kind !== 'cam' && S[kind]) S.drag = { kind, pan: true, last: p };
+  });
+  cv.addEventListener('pointermove', e => {
+    const D = S.drag; if (!D || D.kind !== kind) return;
+    const p = evPos(e, cv), dx = p[0] - D.last[0], dy = p[1] - D.last[1]; D.last = p;
+    if (D.pan) { const V = S[kind]; V.o = C.sub(V.o, C.add(C.scale(V.u, dx / V.s), C.scale(V.v, dy / V.s))); V.user = true; render(); return; }
+    let dv;
+    if (kind === 'cam') {                                   /* in the camera's plane, at the light's own view depth */
+      const r = camRect(cv), w = C.unproject(S.snap.cam.m, (p[0] - r.x) / r.w, (p[1] - r.y) / r.h, D.z);
+      dv = C.sub(w, D.part === 'aim' ? D.L.aim : C.centre(D.L));
+    } else { const V = S[kind]; dv = C.add(C.scale(V.u, dx / V.s), C.scale(V.v, dy / V.s)); }
+    if (D.part === 'aim') { D.L.aim = C.add(D.L.aim, dv); D.L.dirty = true; } else C.moveLight(D.L, dv);
+    markDirty(); fillProps(); render();
+  });
+  const end = () => { if (S.drag?.kind === kind) S.drag = null; };
+  cv.addEventListener('pointerup', end); cv.addEventListener('pointercancel', end);
+  cv.addEventListener('wheel', e => {
+    e.preventDefault();
+    if (kind === 'cam') {                                   /* nearer or farther along the view ray */
+      const L = S.light; if (!L || !S.snap) return;
+      const m = S.snap.cam.m, c = C.centre(L), v = C.toView(m, c), k = Math.exp(e.deltaY * 0.001);
+      C.moveLight(L, C.sub(C.toWorld(m, C.scale(v, k)), c)); markDirty(); fillProps(); render(); return;
+    }
+    const V = S[kind]; if (!V) return;
+    const p = evPos(e, cv), k = Math.exp(-e.deltaY * 0.0015), off = C.add(C.scale(V.u, (p[0] - cv.width / 2) / V.s), C.scale(V.v, (p[1] - cv.height / 2) / V.s));
+    V.o = C.add(V.o, C.scale(off, 1 - 1 / k)); V.s *= k; V.user = true; render();
+  }, { passive: false });
+  cv.addEventListener('dblclick', e => {
+    if (!S.model) return;
+    const p = evPos(e, cv);
+    let at;
+    if (kind === 'cam') at = S.snap && surfaceAt(cv, p);
+    else if (S[kind]) {                                     /* the view's hidden axis (height in the top view, sideways in the side view) from the selected light or the camera */
+      const V = S[kind], base = S.light ? C.centre(S.light) : S.snap ? S.snap.cam.pos : [0, 0, 0], ax = kind === 'top' ? up() : basis('top').u;
+      at = C.add(C.add(V.o, C.scale(V.u, (p[0] - cv.width / 2) / V.s)), C.scale(V.v, (p[1] - cv.height / 2) / V.s));
+      at = C.add(at, C.scale(ax, C.dot(C.sub(base, at), ax)));
+    }
+    if (at) addLight(at);
+  });
+}
+function surfaceAt(cv, p) {      /* the depth under the cursor, half a metre off the surface toward the camera */
+  const r = camRect(cv), u = (p[0] - r.x) / r.w, v = (p[1] - r.y) / r.h, j = S.snap.json, m = j.camera;
+  if (u < 0 || v < 0 || u > 1 || v > 1) return null;
+  const d = S.snap.d ? S.snap.d[Math.min(j.depth.h - 1, Math.floor(v * j.depth.h)) * j.depth.w + Math.min(j.depth.w - 1, Math.floor(u * j.depth.w))] : 1;
+  const L = d < 1 ? C.viewDepth(m, d) : 5, P = C.unproject(m, u, v, L), back = C.normz(C.sub(S.snap.cam.pos, P));
+  return C.add(P, C.scale(back, Math.min(0.5, L * 0.3)));
+}
+
+/* ---- editing */
+function defaultColour() { const s = S.snap?.json.sun, k = s ? Math.max(...s.colour) / Math.PI * 2 : 20; return [1, 0.85, 0.65].map(v => +(v * k).toFixed(1)); }
+/* the snapshot's area as area= text: its sub-phase name when the game gave one, else the hash, else the phase */
+const snapArea = j => j.subphase || (j.subphase_hash != null ? '0x' + (j.subphase_hash >>> 0).toString(16) : 'p' + (j.phase ?? 0).toString(16).padStart(3, '0'));
+function ensureRoom() {
+  if (S.room) return S.room;
+  const j = S.snap?.json, a = j && snapArea(j);
+  let name = (j ? (j.subphase || 'area_' + a.replace(/^0x|^p/, '')) : 'room' + (S.model.rooms.length + 1)).replace(/[^\w.-]/g, '_').slice(0, 31);
+  for (let k = 2; S.model.rooms.some(R => R.name === name); k++) name = name.replace(/(_\d+)?$/, '_' + k);
+  const R = { name, none: true, anchors: [], opts: [], comment: '', src: '', dirty: true, pre: [''], items: [] };
+  if (a) C.setOpt(R, 'area', a);
+  S.model.rooms.push(R); S.room = R; return R;
+}
+function addLight(at) {
+  const R = ensureRoom();
+  if (C.lightsOf(R).length >= C.LIMITS.roomLights) { status(`A room holds ${C.LIMITS.roomLights} lights: make another room for this area`, 'bad'); return null; }
+  const L = { kind: 'point', p: at.map(v => +v.toFixed(2)), col: defaultColour(), reach: 10, opts: [], comment: '', src: '', dirty: true };
+  let k = R.items.length; while (k > 0 && R.items[k - 1].line !== undefined && R.items[k - 1].line.trim() === '') k--;   /* before the room's trailing blank lines */
+  R.items.splice(k, 0, { light: L });
+  markDirty(); select(L); return L;
+}
+function deleteLight(L) { const R = roomOf(L); if (!R) return; R.items = R.items.filter(i => i.light !== L); S.light = null; markDirty(); refreshPanel(); render(); }
+
+/* ---- the side panel */
+function refreshPanel() {
+  const j = S.snap?.json, M = S.model;
+  if (j) {
+    const sun = j.sun ? `sun ${j.sun.colour.map(v => v.toFixed(0)).join(' ')}` : 'no sun', c5 = S.snap.c5;
+    const kinds = c5 ? Object.entries([...c5.lights, ...c5.directional].reduce((a, g) => (a[g.typeName] = (a[g.typeName] || 0) + 1, a), {})).map(([k, v]) => `${v} ${k}`).join(', ') : '';
+    $('info').textContent = `frame ${j.frame}  ${snapArea(j)}${j.subphase ? '' : ` (phase 0x${(j.phase ?? 0).toString(16)})`}\n${sun}` + (c5 ? `, game lights in c5: ${c5.count}${kinds ? ' (' + kinds + ')' : ''}` : '') + `\ndepth ${j.depth?.w}x${j.depth?.h} ${j.depth?.format}, picture ${j.screen?.w}x${j.screen?.h}` + (j.rooms_active ? `\nrooms lit in the game: ${j.rooms_active.join(', ') || 'none'}` : '');
+  }
+  if (!M) return;
+  $('room').innerHTML = M.rooms.map((R, i) => `<option value="${i}">${C.roomActive(R, j, S.snap?.game) ? '● ' : ''}${R.name} (${C.lightsOf(R).length})</option>`).join('') || '<option>no rooms</option>';
+  const R = S.room;
+  $('room').value = R ? String(M.rooms.indexOf(R)) : '';
+  for (const id of ['r-name', 'r-area', 'r-box']) $(id).disabled = !R;
+  $('r-name').value = R?.name || ''; $('r-area').value = R ? C.getOpt(R, 'area') || '' : ''; $('r-box').value = R ? C.getOpt(R, 'box') || '' : '';
+  const area = R && C.getOpt(R, 'area');
+  $('r-anch').textContent = (area ? C.areaText(C.areaKey(area)) + '. ' : '') + (R?.anchors.length ? `Tied to ${R.anchors.length} of the game's lamps (Hotel Luigi style)` : '');
+  $('lightlist').innerHTML = R ? C.lightsOf(R).map((L, i) => `<div data-i="${i}" class="${L === S.light ? 'sel' : ''}"><span class="sw" style="background:${colCss(L.col)}"></span>${i + 1} ${L.kind} ${C.centre(L).map(v => v.toFixed(1)).join(' ')}${C.getOpt(L, 'name') ? ' ' + C.getOpt(L, 'name') : ''}</div>`).join('') : '';
+  fillProps();
+}
+const hex = c => { const m = Math.max(c[0], c[1], c[2], 1e-6); return '#' + c.map(v => Math.round(255 * Math.max(v, 0) / m).toString(16).padStart(2, '0')).join(''); };
+function fillProps() {
+  const L = S.light; $('props').classList.toggle('hidden', !L); if (!L) return;
+  const show = (cls, on) => document.querySelectorAll('#props .' + cls).forEach(e => e.classList.toggle('hidden', !on));
+  show('nb', L.kind !== 'ambient'); show('sp', L.kind === 'spot'); show('ab', L.kind === 'ambient'); show('pr', L.kind === 'probe'); show('sh', L.kind === 'point' || L.kind === 'spot'); show('st', L.kind !== 'ambient');
+  const set = (id, v) => { const e = $(id); if (document.activeElement !== e) e.value = v; };
+  set('p-kind', L.kind);
+  if (L.p) ['p-x', 'p-y', 'p-z'].forEach((id, i) => set(id, +L.p[i].toFixed(3)));
+  set('p-col', hex(L.col)); set('p-int', +Math.max(...L.col).toFixed(3));
+  if (L.reach !== undefined) set('p-reach', L.reach);
+  if (L.kind === 'spot') { ['p-ax', 'p-ay', 'p-az'].forEach((id, i) => set(id, +L.aim[i].toFixed(3))); set('p-half', L.half); }
+  if (L.kind === 'ambient') { const b = C.boxNorm(L.box); ['p-b0', 'p-b1', 'p-b2', 'p-b3', 'p-b4', 'p-b5'].forEach((id, i) => set(id, b[i])); set('p-fade', C.getOpt(L, 'fade') ?? 1); }
+  set('p-wrap', C.getOpt(L, 'wrap') ?? 0.5); set('p-soft', C.getOpt(L, 'soft') ?? ''); set('p-start', C.getOpt(L, 'start') ?? ''); set('p-name', C.getOpt(L, 'name') ?? '');
+  for (const e of $('lightlist').children) e.classList.toggle('sel', C.lightsOf(S.room)[+e.dataset.i] === L);
+}
+function readProps(e) {
+  const L = S.light; if (!L) return;
+  const n = id => Number($(id).value), id = e.target.id;
+  if (id === 'p-kind') C.setKind(L, $(id).value);
+  else if (/^p-[xyz]$/.test(id)) { const i = 'xyz'.indexOf(id[2]); if (Number.isFinite(n(id))) C.moveLight(L, [0, 1, 2].map(k => k === i ? n(id) - L.p[i] : 0)); }
+  else if (id === 'p-col' || id === 'p-int') { const h = $('p-col').value, k = Math.max(0, n('p-int') || 0); L.col = [1, 3, 5].map(o => +(parseInt(h.slice(o, o + 2), 16) / 255 * k).toFixed(3)); }
+  else if (id === 'p-reach' && n(id) > 0) L.reach = n(id);
+  else if (/^p-a[xyz]$/.test(id)) L.aim['xyz'.indexOf(id[3])] = n(id);
+  else if (id === 'p-half') L.half = Math.min(89, Math.max(1, n(id)));
+  else if (/^p-b\d$/.test(id)) L.box[+id[3]] = n(id);
+  else if (id === 'p-fade') C.setOpt(L, 'fade', n(id) === 1 ? undefined : n(id));
+  else if (id === 'p-wrap') C.setOpt(L, 'wrap', n(id) === 0.5 ? undefined : n(id));
+  else if (id === 'p-soft') C.setOpt(L, 'soft', $(id).value === '' ? undefined : n(id));
+  else if (id === 'p-start') C.setOpt(L, 'start', $(id).value === '' || n(id) === 0 ? undefined : n(id));
+  else if (id === 'p-name') C.setOpt(L, 'name', $(id).value.replace(/[\s#=]/g, '_') || undefined);
+  L.dirty = true; markDirty(); refreshPanel(); render();
+}
+function readRoom(e) {
+  const R = S.room; if (!R) return;
+  const v = $(e.target.id).value.trim();
+  if (e.target.id === 'r-name') R.name = v.replace(/[\s#=]/g, '_').slice(0, 31) || R.name;
+  else if (e.target.id === 'r-area') C.setOpt(R, 'area', v.replace(/\s/g, '') || undefined);
+  else if (e.target.id === 'r-box') C.setOpt(R, 'box', v ? v.replace(/\s/g, '') : undefined);
+  R.dirty = true; markDirty(); refreshPanel(); render();
+}
+
+/* ---- wiring */
+function init() {
+  ['cam', 'top', 'side'].forEach(bindView);
+  $('open').onclick = openFolder;
+  $('pick').onchange = e => loadPicked(e.target.files);
+  $('snaps').onchange = () => { const s = S.snapList[+$('snaps').value]; if (s) loadSnapFrom(s.name, n => findIn(S.snapDir, n).then(h => h && h.getFile())); };
+  $('save').onclick = save;
+  $('download').onclick = () => S.model && download(C.serialize(S.model));
+  for (const id of ['glow', 'expo', 'allrooms']) $(id).oninput = () => { refreshPanel(); render(); };
+  $('room').onchange = () => { S.room = S.model.rooms[+$('room').value] || null; S.light = null; refreshPanel(); render(); };
+  $('newroom').onclick = () => { if (!S.model) return; S.room = null; ensureRoom(); markDirty(); refreshPanel(); render(); };
+  $('delroom').onclick = () => { const R = S.room; if (!R || (C.lightsOf(R).length && !confirm(`Delete ${R.name} and its ${C.lightsOf(R).length} lights?`))) return; S.model.rooms.splice(S.model.rooms.indexOf(R), 1); S.room = S.model.rooms[0] || null; S.light = null; markDirty(); refreshPanel(); render(); };
+  $('r-here').onclick = () => { const j = S.snap?.json; if (!S.room || !j) return; $('r-area').value = snapArea(j); readRoom({ target: $('r-area') }); };
+  for (const id of ['r-name', 'r-area', 'r-box']) $(id).onchange = readRoom;
+  $('props').addEventListener('change', readProps); $('props').addEventListener('input', e => { if (e.target.type === 'color' || e.target.type === 'number') readProps(e); });
+  $('lightlist').onclick = e => { const d = e.target.closest('[data-i]'); if (d) select(C.lightsOf(S.room)[+d.dataset.i]); };
+  $('add').onclick = () => { if (!S.model) setModel(''); addLight(S.light ? C.add(C.centre(S.light), [0.5, 0, 0.5]) : S.snap ? C.add(S.snap.cam.pos, C.scale(S.snap.cam.fwd, 3)) : [0, 2, 0]); };
+  $('dup').onclick = () => { const L = S.light; if (!L) return; const N = addLight(C.centre(L)); if (N) { Object.assign(N, structuredClone({ kind: L.kind, p: L.p, aim: L.aim, half: L.half, box: L.box, col: L.col, reach: L.reach, opts: L.opts })); C.moveLight(N, [0.5, 0, 0]); refreshPanel(); render(); } };
+  $('del').onclick = () => S.light && deleteLight(S.light);
+  window.addEventListener('keydown', e => {
+    if ((e.ctrlKey || e.metaKey) && e.key === 's') { e.preventDefault(); save(); }
+    else if ((e.key === 'Delete' || e.key === 'Backspace') && S.light && !/INPUT|SELECT/.test(document.activeElement.tagName)) deleteLight(S.light);
+  });
+  window.addEventListener('beforeunload', e => { if (S.dirty) e.preventDefault(); });
+  window.addEventListener('resize', render);
+  if (!window.showDirectoryPicker) { $('pickwrap').classList.remove('hidden'); $('save').title = 'This browser cannot write files: Save downloads it'; }
+  setInterval(poll, 1000);
+  const q = new URLSearchParams(location.search);
+  if (q.get('snap')) loadFromUrl(q).then(() => q.get('selftest') && selftest());
+  else { setModel(''); render(); }
+}
+/* ?selftest=1 (with ?snap=): the UI's own paths in a real browser; the result goes into <pre id="selftest"> for a headless --dump-dom */
+async function selftest() {
+  const out = [], ok = (c, m) => out.push((c ? 'PASS ' : 'FAIL ') + m);
+  ok(S.snap && S.snap.img && S.snap.d && S.snap.grid, 'snapshot, picture and depth loaded');
+  ok(S.room && S.room.name === 'shibuya_street', 'the room of the snapshot\'s area is chosen: ' + S.room?.name);
+  ok(visibleLights().length === 7, 'lights in view: ' + visibleLights().length + ' (5 of the street, 1 of its hash, 1 tied to a game lamp, none upstairs or of training)');
+  ok(S.snap.game.length === 2 && S.snap.c5.count === 4, 'game lights from c5: ' + S.snap.game.length + ' with a position, count ' + S.snap.c5?.count);
+  const cv = $('cv-cam'), r = camRect(cv), at = surfaceAt(cv, [r.x + r.w * 0.5, r.y + r.h * 0.8]);
+  ok(at && Math.abs(at[1]) < 1.0, 'surface under the lower middle is near the ground: ' + at?.map(v => v.toFixed(2)));
+  const before = C.serialize(S.model), L = addLight(at);
+  C.moveLight(L, [1, 0, 0]); $('p-int').value = 50; readProps({ target: $('p-int') });
+  const text = C.serialize(S.model), M2 = C.parse(text), L2 = C.lightsOf(M2.rooms[0]).pop();
+  ok(text.split('\n').length === before.split('\n').length + 1, 'one line more after adding a light');
+  ok(Math.abs(L2.p[0] - L.p[0]) < 1e-3 && Math.max(...L2.col) === 50, 'the new light reads back: ' + C.lightLine(L2));
+  ok(C.serialize(M2) === text, 'the saved text reads back unchanged');
+  out.push('--- saved file ---', text);
+  const pre = document.createElement('pre'); pre.id = 'selftest'; pre.textContent = out.join('\n'); pre.style.cssText = 'position:fixed;inset:auto 0 0 auto;max-height:40vh;overflow:auto;background:#000;color:#0f0;font-size:10px;margin:0;z-index:9'; document.body.append(pre);
+  render();
+}
+init();
+</script>
+</body>
+</html>
