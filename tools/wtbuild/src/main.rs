@@ -14,6 +14,7 @@ mod nvn_procs;
 mod pchtxt;
 mod perf_bench;
 mod py;
+mod runtimes;
 mod sdklift;
 mod setup;
 mod smoke;
@@ -271,6 +272,7 @@ fn main() {
                 println!("{}", k.display());
             }
         }
+        Some("runtimes") => std::process::exit(runtimes::main(&repo_root(&args), &args[1..])),
         Some("sha256") if args.len() == 2 => {
             // the launcher's updater checks a downloaded release with it
             println!("{}", util::sha256_file(Path::new(&args[1])).unwrap_or_else(|e| die(format!("{}: {}", args[1], e))));

@@ -75,7 +75,7 @@ static void fsr4_msg(uint32_t type, const wchar_t *m) { if (A4.msgs++ < 32) prin
 static const char *fsr4_load(void) {
     wchar_t p[MAX_PATH + 48];
     if (A4.lib) return A4.dispatch ? NULL : "amd_fidelityfx_loader_vk.dll has no ffxCreateContext / ffxDestroyContext / ffxQuery / ffxDispatch / ffxConfigure";
-    if (!fsr4_find()) return "no amd_fidelityfx_loader_vk.dll beside witch-time.exe (copy AMD's Vulkan DLLs there from the FSR SDK 2.4.0 or a Vulkan game that has FSR 4, then start again)";
+    if (!fsr4_find()) return "no amd_fidelityfx_loader_vk.dll beside witch-time.exe (Get FSR 4 in the launcher's Upscaling settings, or copy AMD's Vulkan DLLs there from the FSR SDK 2.4.0 or a Vulkan game that has FSR 4, then start again)";
     _snwprintf(p, MAX_PATH + 48, L"%ls\\amd_fidelityfx_loader_vk.dll", A4.dir); p[MAX_PATH + 47] = 0;
     A4.lib = LoadLibraryExW(p, NULL, LOAD_WITH_ALTERED_SEARCH_PATH);      /* (its folder first: the loader takes the effect DLLs from beside itself) */
     if (!A4.lib) { printf("nvn_vk_fsr4: LoadLibrary of amd_fidelityfx_loader_vk.dll: error %lu\n", (unsigned long)GetLastError()); return "amd_fidelityfx_loader_vk.dll did not load"; }

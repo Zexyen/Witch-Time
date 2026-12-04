@@ -14,6 +14,8 @@
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <mutex>
+#include <thread>
 #include <sys/stat.h>
 
 namespace {
@@ -67,6 +69,13 @@ struct SettingDef {
 	const char *dflt = nullptr;                                 // the reader's value when the key is not in the file; else the first option
 	const char *file = "/graphics.ini", *section = "";
 };
+#if defined(_WIN32)
+#define UPSCALER_NOTE "DLSS and FSR 4 need their files (below)"
+#elif defined(__linux__) && defined(__x86_64__)
+#define UPSCALER_NOTE "DLSS needs its file (below); FSR 4: Windows"
+#else
+#define UPSCALER_NOTE "DLSS and FSR 4: Windows and Linux PCs"
+#endif
 // The names and values of the game's own PC settings panel (runtime/pcmenu.c), so the two read alike. A note has to fit
 // its row beside the value: about 45 letters.
 const std::vector<SettingDef>& setting_defs()
@@ -93,13 +102,13 @@ const std::vector<SettingDef>& setting_defs()
 		{"aspect", "Picture fit", "Keep the picture's shape, or fill the window", {{"keep", "Keep shape"}, {"stretch", "Stretch"}}, 1},
 		{"aspect_ratio", "Aspect ratio", "Unlocked takes the window's shape; next start", {{"16:9", "Fixed"}, {"auto", "Unlocked"}}, 1},
 		{"hud_area", "HUD layout", "Wider than 16:9: at the edges, or centred", {{"screen", "Full Screen"}, {"16:9", "Centered"}}, 1},
-		{"upscaler", "Upscaling", "DLSS and FSR 4 need your own DLLs",
+		{"upscaler", "Upscaling", UPSCALER_NOTE,
 			{{"off", "Off"}, {"fsr3", "FSR 3 Native AA"}, {"fsr3_quality", "FSR 3 Quality"}, {"fsr3_balanced", "FSR 3 Balanced"}, {"fsr3_performance", "FSR 3 Performance"}, {"fsr3_ultra_performance", "FSR 3 Ultra Performance"},
 			 {"dlaa", "DLAA"}, {"dlss_quality", "DLSS Quality"}, {"dlss_balanced", "DLSS Balanced"}, {"dlss_performance", "DLSS Performance"}, {"dlss_ultra_performance", "DLSS Ultra Performance"},
 			 {"fsr4", "FSR 4 Native AA"}, {"fsr4_quality", "FSR 4 Quality"}, {"fsr4_balanced", "FSR 4 Balanced"}, {"fsr4_performance", "FSR 4 Performance"}, {"fsr4_ultra_performance", "FSR 4 Ultra Performance"}}, 2},
 		{"sharpness", "Sharpness", "After the upscaler; needs Upscaling on",
 			{{"0", "Off"}, {"20", "20 %"}, {"40", "40 %"}, {"60", "60 %"}, {"80", "80 %"}, {"100", "100 %"}}, 2},
-		{"frame_generation", "Frame generation", "Needs Upscaling on and your own DLLs", {{"off", "Off"}, {"on", "On"}}, 2},
+		{"frame_generation", "Frame generation", "Needs Upscaling on, and DLSS or FSR 4 files", {{"off", "Off"}, {"on", "On"}}, 2},
 		{"frame_generator", "Frame generation: type", "AMD's FSR, or NVIDIA's DLSS (RTX 40 or newer)", {{"fsr", "FSR"}, {"dlss", "DLSS"}}, 2},
 		{"frame_generation_hud", "Frame generation: HUD", "On keeps the HUD sharp on generated pictures", {{"on", "On"}, {"off", "Off"}}, 2},
 		{"button_prompts", "Button prompts", "Auto follows what you use",
@@ -210,6 +219,35 @@ const char* start_error(const std::string& repo)
 {
 	return build_command(repo, "setup").empty() ? NO_BUILD_TOOL : "The build tool cannot be started.";
 }
+
+// The vendors' upscaler files: wtbuild runtimes downloads them, once the player pressed Get DLSS / Get FSR 4 under the
+// licence the Upscaling tab names, in the background; one download at a time. gen counts its changes for tick().
+struct VendorFetch {
+	std::mutex m;
+	bool busy = false;
+	int gen = 0;
+	std::string said;      // the last download's last line: what it did, or why not
+};
+VendorFetch& vendor_fetch()
+{
+	static VendorFetch* v = new VendorFetch;   // never freed: a download still running at exit finds it
+	return *v;
+}
+#if defined(_WIN32) || (defined(__linux__) && defined(__x86_64__))
+// the file the game looks for beside witch-time(.exe), in its pinned version or the player's own (runtime/nvn_vk_dlss.c)
+bool has_dlss(const std::string& root)
+{
+#ifdef _WIN32
+	return file_exists(root + "/nvngx_dlss.dll") && file_exists(root + "/nvngx_dlssg.dll");    // (and frame generation's)
+#else
+	std::error_code ec;
+	for (const auto& e : std::filesystem::directory_iterator(root, ec))
+		if (e.path().filename().string().rfind("libnvidia-ngx-dlss.so", 0) == 0)
+			return true;
+	return false;
+#endif
+}
+#endif
 
 bool is_pkg_path(const std::string& p)
 {
@@ -447,6 +485,11 @@ void App::bind_model()
 	c.Bind("tex_switch", &tex_switch);
 	c.Bind("tex_remove", &tex_remove);
 	c.Bind("shortcut_note", &shortcut_note);
+	c.Bind("vendor_note", &vendor_note);
+	c.Bind("vendor_why", &vendor_why);
+	c.Bind("get_dlss", &get_dlss);
+	c.Bind("get_fsr4", &get_fsr4);
+	c.Bind("vendor_row", &vendor_row);
 	// footer hints: by the label on the button, as confirm and back in handle() go
 	c.BindFunc("glyph_ok", [this](Rml::Variant& v) { v = Rml::String(prompts == 4 ? "gen:glyph?n=enter&c=26222f" : prompts == 2 ? "gen:glyph?n=cross&c=26222f" : "gen:glyph?n=a&c=26222f"); });
 	c.BindFunc("glyph_back", [this](Rml::Variant& v) { v = Rml::String(prompts == 4 ? "gen:glyph?n=esc&c=26222f" : prompts == 2 ? "gen:glyph?n=circle&c=26222f" : "gen:glyph?n=b&c=26222f"); });
@@ -489,6 +532,8 @@ void App::bind_model()
 	c.BindEventCallback("convert_textures", [this](Rml::DataModelHandle, Rml::Event&, const Rml::VariantList&) { convert_textures(); });
 	c.BindEventCallback("switch_textures", [this](Rml::DataModelHandle, Rml::Event&, const Rml::VariantList&) { switch_textures(); });
 	c.BindEventCallback("remove_textures", [this](Rml::DataModelHandle, Rml::Event&, const Rml::VariantList&) { remove_textures(); });
+	c.BindEventCallback("get_dlss", [this](Rml::DataModelHandle, Rml::Event&, const Rml::VariantList&) { get_runtimes("nvidia"); });
+	c.BindEventCallback("get_fsr4", [this](Rml::DataModelHandle, Rml::Event&, const Rml::VariantList&) { get_runtimes("amd"); });
 	c.BindEventCallback("create_shortcut", [this](Rml::DataModelHandle, Rml::Event&, const Rml::VariantList&) {
 		// the release's own witch-time(.exe) at the top, which an update keeps in place; a checkout without one: this program
 		std::string top = paths.repo + "/witch-time" WT_EXE, said;
@@ -1262,6 +1307,73 @@ void App::refresh_settings(int bumped)
 	tex_switch = !complete ? "" : on ? "Turn off" : "Turn on";
 	for (const char* v : {"tex_note", "tex_action", "tex_remove", "tex_switch"})
 		model.DirtyVariable(v);
+
+	// DLSS on Windows and Linux, FSR 4 on Windows (wtbuild runtimes has their files)
+	VendorFetch& vf = vendor_fetch();
+	int gen;    // taken before the files are looked at: a download ending after that is shown at the next tick
+	{
+		std::lock_guard<std::mutex> l(vf.m);
+		gen = vf.gen;
+	}
+#if defined(_WIN32) || (defined(__linux__) && defined(__x86_64__))
+	vendor_row = true;
+	const bool dlss = has_dlss(paths.repo);
+#else
+	const bool dlss = true;
+#endif
+#ifdef _WIN32
+	const bool fsr4 = file_exists(paths.repo + "/amd_fidelityfx_loader_vk.dll") && file_exists(paths.repo + "/amd_fidelityfx_upscaler_vk.dll") &&
+		file_exists(paths.repo + "/amd_fidelityfx_framegeneration_vk.dll");
+	const char* ready = !dlss && !fsr4 ? "Not downloaded" : !fsr4 ? "DLSS is ready, FSR 4 not downloaded" : !dlss ? "FSR 4 is ready, DLSS not downloaded" : "DLSS and FSR 4 are ready";
+#else
+	const bool fsr4 = true;
+	const char* ready = dlss ? "DLSS is ready" : "Not downloaded";
+#endif
+	std::lock_guard<std::mutex> l(vf.m);
+	vendor_seen = gen;
+	get_dlss = !vf.busy && !dlss;
+	get_fsr4 = !vf.busy && !fsr4;
+	const bool failed = !vf.busy && !vf.said.empty() && (!dlss || !fsr4);
+	vendor_why = failed ? vf.said : "";        // the whole reason, in the lead block that wraps; the row's note is one line
+	vendor_note = vf.busy ? "Downloading…" : failed ? "Not downloaded: the reason is on the left" : ready;
+	for (const char* v : {"vendor_note", "vendor_why", "get_dlss", "get_fsr4", "vendor_row"})
+		model.DirtyVariable(v);
+}
+
+// Get DLSS / Get FSR 4: the player accepted that vendor's licence (the Upscaling tab names it beside the button)
+void App::get_runtimes(const char* vendor)
+{
+	std::vector<std::string> argv = build_command(paths.repo, "runtimes");
+	VendorFetch& vf = vendor_fetch();
+	{
+		std::lock_guard<std::mutex> l(vf.m);
+		if (vf.busy)
+			return;
+		vf.gen++;
+		vf.said = argv.empty() ? NO_BUILD_TOOL : "";
+		vf.busy = !argv.empty();
+	}
+	if (argv.empty())
+	{
+		refresh_settings();    // (after the lock: it takes it too)
+		return;
+	}
+	argv.insert(argv.end(), {"--accept-licenses", vendor});
+	std::thread([argv, repo = paths.repo] {
+		int code = -1;
+		std::string out = run_capture(argv, repo, &code);
+		out.erase(out.find_last_not_of("\r\n") + 1);
+		std::string last = out.substr(out.find_last_of('\n') + 1);    // npos + 1 = 0: the whole of a one-line answer
+		if (last.rfind("runtimes: ", 0) == 0)
+			last = last.substr(10);
+		VendorFetch& f = vendor_fetch();
+		std::lock_guard<std::mutex> l(f.m);
+		f.busy = false;
+		f.said = code ? (last.empty() ? "The download did not start" : last) : "";
+		f.gen++;
+	}).detach();
+	refresh_settings();
+	sound(0);
 }
 
 void App::set_tab(int t)
@@ -1560,6 +1672,16 @@ void App::tick_clock()
 void App::tick()
 {
 	tick_clock();
+	if (screen == "settings")
+	{
+		int gen;
+		{
+			std::lock_guard<std::mutex> l(vendor_fetch().m);
+			gen = vendor_fetch().gen;
+		}
+		if (gen != vendor_seen)
+			refresh_settings();
+	}
 	if (leaving && system->GetElapsedTime() - leave_at >= 0.22)
 		go_now(next_screen);
 	{

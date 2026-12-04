@@ -244,6 +244,8 @@
 		<p>The game's PC Settings panel (F1, or Start + Select) has these settings too.</p>
 		<p data-if="tab == 3">Every button of gameplay is rebound in the game's panel, under Controls.</p>
 		<p class="small" data-if="tab == 1">{{ tex_note }}</p>
+		<p class="small" data-if="tab == 2 &amp;&amp; vendor_why != ''">{{ vendor_why }}</p>
+		<p class="small" data-if="tab == 2 &amp;&amp; (get_dlss || get_fsr4)"><span data-if="get_dlss">Get DLSS accepts the NVIDIA RTX SDKs license (github.com/NVIDIA/DLSS) and downloads NVIDIA's files. </span><span data-if="get_fsr4">Get FSR 4 accepts the AMD FSR SDK license (github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK) and downloads AMD's files. </span>They stay in this folder: never share it with them.</p>
 	</div>
 	<div class="tabs">
 		<img class="gl" data-attr-src="glyph_tab_l" data-event-click="tab(tab - 1)"/>
@@ -272,6 +274,14 @@
 		<div class="fill"></div>
 		<div class="k"><div>Desktop shortcut</div><div class="note">{{ shortcut_note }}</div></div>
 		<span class="v"><div class="btn light side" data-event-click="create_shortcut()"><div class="fill"></div><span>CREATE</span></div></span>
+	</div>
+	<div class="srow tex" data-if="tab == 2 &amp;&amp; vendor_row" data-style-left="(500 + row_step * settings.size) + 'dp'" data-style-width="(760 - row_step * settings.size) + 'dp'" data-style-top="(110 + row_pitch * settings.size) + 'dp'" data-style-animation="leaving ? '0.22s cubic-in stair-out-r' : (0.3 + 0.06 * row_count) + 's cubic-out stair-in-r' + tab">
+		<div class="fill"></div>
+		<div class="k"><div>Upscaler files</div><div class="note">{{ vendor_note }}</div></div>
+		<span class="v">
+			<div class="btn light side" data-if="get_dlss" data-event-click="get_dlss()"><div class="fill"></div><span>GET DLSS</span></div>
+			<div class="btn light side" data-if="get_fsr4" data-event-click="get_fsr4()"><div class="fill"></div><span>GET FSR 4</span></div>
+		</span>
 	</div>
 	<div class="band">{{ tab == 0 ? 'The window, the display and the frame rate.' : tab == 1 ? 'What the game draws and how sharply.' : tab == 2 ? 'Upscalers, sharpening and frame generation. All experimental.' : tab == 3 ? 'Prompts and menu buttons.' : 'Language, sound and the launcher.' }}</div>
 	<div class="foot">

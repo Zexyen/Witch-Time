@@ -7,7 +7,8 @@
  * motion vectors and output image as the FSR mode of the same rank (fsr_ratio), so when DLSS cannot run here (no NVIDIA
  * GPU, no DLL, an old driver, a failed call) fsr_run goes on with FSR's passes and nothing else changes.
  *
- * The player puts nvngx_dlss.dll beside witch-time(.exe) (the folder above this program's) or beside this program.
+ * nvngx_dlss.dll is beside witch-time(.exe) (the folder above this program's) or beside this program: the launcher's Get
+ * DLSS puts NVIDIA's pinned copy there (wtbuild runtimes), or the player puts their own.
  * Windows (and Proton, which provides nvngx.dll) and Linux: there the NVIDIA driver's NGX runtime is libnvidia-ngx.so.1,
  * with the same NVSDK_NGX_VULKAN_* entry points, and the player's DLSS file is the SDK's libnvidia-ngx-dlss.so.<version>,
  * in the same two folders. Its parameter interface is the same C++ class, laid out by the Itanium C++ ABI there: each
@@ -142,9 +143,9 @@ static int dlss_vtable_ok(void) {
 static int dlss_setup(void) {                      /* render thread, once */
     if (V.props.vendorID != 0x10de) { dlss_off("this is not an NVIDIA GPU", 0); return 0; }
 #ifdef _WIN32
-    if (!dlss_find()) { dlss_off("no nvngx_dlss.dll beside witch-time.exe (copy it there from a game that has DLSS, then start again)", 0); return 0; }
+    if (!dlss_find()) { dlss_off("no nvngx_dlss.dll beside witch-time.exe (Get DLSS in the launcher's Upscaling settings, or copy it there from a game that has DLSS, then start again)", 0); return 0; }
 #else
-    if (!dlss_find()) { dlss_off("no libnvidia-ngx-dlss.so.<version> beside witch-time (from NVIDIA's DLSS SDK, then start again)", 0); return 0; }
+    if (!dlss_find()) { dlss_off("no libnvidia-ngx-dlss.so.<version> beside witch-time (Get DLSS in the launcher's Upscaling settings, or copy it there from NVIDIA's DLSS SDK, then start again)", 0); return 0; }
 #endif
     if (!DL.ext || !D.has_push || !D.f12.bufferDeviceAddress) { dlss_off("the device lacks an extension NGX needs", 0); return 0; }
     DL.core = dlss_core();
