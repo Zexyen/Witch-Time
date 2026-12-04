@@ -66,8 +66,8 @@ Uninstalling asks whether to keep the app's data: keep it, or the folder above, 
 
 The game takes the screen's shape when it starts: a 20:9 phone or a foldable's cover screen shows more at the sides, a
 foldable's inner screen more above and below, with health, gauges and score at the screen's corners (Options, PC Settings,
-HUD Layout: Centered keeps them in a 16:9 area). The shape is read once: after folding or unfolding the game goes on in the
-old shape with black bars until it is started again. The touch controls stay clear of a camera cutout and get smaller on a
+HUD Layout: Centered keeps them in a 16:9 area). On a phone with a hinge the game takes the new shape about a second
+after folding or unfolding. The touch controls stay clear of a camera cutout and get smaller on a
 screen shorter than 400 dp or narrower than 700 dp.
 
 ## Performance

@@ -39,6 +39,7 @@ pub const HOST_OVERRIDES: &[(i64, &str)] = &[
     (0x7100d01380, "gfx_setup"),
     (0x7100cba90c, "camera_perspective"),
     (0x7100cba97c, "camera_fov"),
+    (0x7100cba384, "camera_view"),
     (0x7100c0ef04, "ui_element"),
     (0x7100d02d70, "screen_w"),
     (0x7100a6f5a0, "aim_pos"),

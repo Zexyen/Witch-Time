@@ -1062,10 +1062,11 @@ static float rs_render_scale(void) { rs_scale(); return g_rs_r; }
  * screen's shape, but its scene targets keep 16:9 sizes (1600x896 ...) and are stretched into it: such a target (of the
  * 16:9 class, not of the window's) is made this much wider again (narrower than 16:9: narrower, a foldable's inner screen
  * drew 1.5 times the columns it shows), so the scene has the window's pixels across */
+__declspec(dllimport) extern volatile float game_aspect;      /* game_shim_eh.c: the shape in use; it changes while the game runs (a foldable) */
 static float rs_aspect(void) {
-    static float a = -1;
-    if (a < 0) { const char *e = getenv("RECOMPS_ASPECT"); a = e ? (float)atof(e) : 0.0f; if (!(a >= 0.25f && a <= 8.0f) || fabsf(a - 16.0f / 9.0f) < 0.001f) a = 0.0f; }
-    return a;
+    float a = game_aspect;
+    if (a < 0.0f) { const char *e = getenv("RECOMPS_ASPECT"); a = e ? (float)atof(e) : 0.0f; }      /* before the game's first use */
+    return !(a >= 0.25f && a <= 8.0f) || fabsf(a - 16.0f / 9.0f) < 0.001f ? 0.0f : a;
 }
 static float rs_xstretch(void) { float a = rs_aspect(); return a > 0.0f ? a * 9.0f / 16.0f : 1.0f; }
 #define RS_ON (rs_scale() != 1.0f || rs_render_scale() != 1.0f || rs_xstretch() != 1.0f)
@@ -1104,8 +1105,9 @@ static int rs_handheld(int w, int h) { return w >= 40 && h >= 22 && w * 31 == h 
 static int rs_window_class(int w, int h) {
     for (int k = 0; k < 7; k++) if (w == g_rs_bw >> k && h == g_rs_bh >> k) return 1;
     if (w < 40 || h < 22) return 0;
-    double a = (double)w / h, b = (double)g_rs_bw / g_rs_bh;
-    return (a > b * 0.985 && a < b * 1.015) || (rs_handheld(w, h) && g_rs_bw * 9 == g_rs_bh * 16);
+    /* the shape of the picture, which the window textures have unless they are made for a wider one (game_shim_eh.c aspect_max) */
+    double a = (double)w / h, b = rs_aspect() > 0.0f ? (double)rs_aspect() : 16.0 / 9.0;
+    return (a > b * 0.985 && a < b * 1.015) || (rs_handheld(w, h) && rs_aspect() == 0.0f);
 }
 static int rs_169_class(int w, int h) {                  /* [witchtime] a scene target of 16:9 in a window of another shape (rs_xstretch) */
     double a = (double)w / h, b = 16.0 / 9.0;
@@ -1662,19 +1664,26 @@ static VTex *vt_get(Tex *t) { return vt_get2(t, 1); }
  * not draw them all again: a paused scene is a picture it drew once); R.col and R.depth name textures, so the next pass takes
  * the new images. When the scale leaves or reaches 1.0 the fragment stages change translation (g_rs_flips): each is looked up
  * again at its next draw, held like the first run at a scale when it was never made. */
+/* [witchtime] So also a new shape of the screen (a foldable: game_shim_eh.c game_aspect), which changes the stretch of the 16:9
+ * targets and which targets have the window's shape: the game makes its scene targets again for it, the others (the interface's)
+ * were left at the old one, the HUD drawn through them off its place. Images already of their new size are left as they are. */
+static float g_rs_shape = -1.0f;                   /* the shape (rs_aspect) the images were made for */
 static void rs_apply(void) {
-    float was = rs_scale(), was_r = rs_render_scale();
-    int n = 0, was_on = RS_ON;
+    float was = rs_scale(), was_r = rs_render_scale(), shape = rs_aspect();
+    int n = 0, was_on = RS_ON, only_shape;
     LONG64 t0 = tk();
     LARGE_INTEGER fq;
     g_rs = -1;
-    if (rs_scale() == was && rs_render_scale() == was_r) return;      /* (the upscaler mode is latched again either way) */
+    only_shape = rs_scale() == was && rs_render_scale() == was_r;
+    if (only_shape && shape == g_rs_shape) return;      /* (the upscaler mode is latched again either way) */
+    g_rs_shape = shape;
     if (was_on != RS_ON) g_rs_flips++;
     for (VTex *vt = g_vtex_all, *next; vt; vt = next) {      /* a new image goes to the head of the list: not met here */
         Tex *t = vt->t;
         Fmt f;
         next = vt->next;
         if (!t || t->dead || t->vk != vt || !nvn_front_fmt(t->b.format, &f) || !(vt->rs || rs_wants(t, vt, t->b.width, t->b.height, f.kind))) continue;
+        if (only_shape && vt->rs) { int w, h; rs_size(t->b.width, t->b.height, vt->post, &w, &h); if (w == vt->w && h == vt->h) continue; }
         t->vk = NULL;
         VTex *nv = vt_get2(t, 0);
         if (vt->samples == 1 && fmt_supported(vt->fmt, VK_FORMAT_FEATURE_BLIT_SRC_BIT | VK_FORMAT_FEATURE_BLIT_DST_BIT)) {      /* else it stays cleared until the game draws it */
@@ -1694,7 +1703,7 @@ static void rs_apply(void) {
     cmd_wait_all();
     garbage_collect();
     QueryPerformanceFrequency(&fq);
-    printf("nvn_vk_scale: internal resolution scale %.3f -> %.3f (the scene's %.3f -> %.3f) while the game runs: %d images made again in %.1f ms\n", (double)was, (double)rs_scale(), (double)was_r, (double)rs_render_scale(), n, (double)(tk() - t0) * 1000.0 / (double)fq.QuadPart);
+    printf("nvn_vk_scale: internal resolution scale %.3f -> %.3f (the scene's %.3f -> %.3f), screen shape %.4f, while the game runs: %d images made again in %.1f ms\n", (double)was, (double)rs_scale(), (double)was_r, (double)rs_render_scale(), (double)shape, n, (double)(tk() - t0) * 1000.0 / (double)fq.QuadPart);
 }
 /* Session 8, render thread, after every present. A texture used to get its image, and its texels read out of the game's
  * memory (hash, de-swizzle, copy into the stream ring), at the first draw that sampled it: the first frame of a fight paid
@@ -2545,7 +2554,7 @@ static void rs_keep_level(Tex *c) {
  * samples the frame's Y plane (R8, the game's 16:9 screen size: 1600x900) and UV plane. Wider or taller than 16:9 the UI's
  * projection (game_shim_eh.c h_ui_ortho) puts it in a centred 16:9 box (pillar- or letterboxed); the rest of the window texture
  * is cleared to black, as on a TV. The game's subtitles are drawn after it by the interface (its 16:9 area). */
-static int g_movie_y, g_movie_draw, g_movie_box[4];      /* box: x, y, w, h in the pass's pixels */
+static int g_movie_y, g_movie_draw, g_movie_box[4], g_movie_area[4];      /* box: x, y, w, h in the pass's pixels; area: the game's window crop (its viewport) the box is centred in */
 /* [witchtime] aspect ratios: the game's screen filters (the Clouds of Erasure's tint, a fight's opening) are effect quads in front
  * of the camera, sized for a 16:9 view, drawn into the half-size target bloom reads: under the wider camera they stopped at the
  * middle 16:9 with a hard edge. Their fragment stages read the screen by gl_FragCoord, so the draw's viewport is simply as
@@ -2785,9 +2794,17 @@ static void set_dynamic_state(void) {
         else { k = 1.0f / k; n.vp.y -= n.vp.height * (k - 1.0f) * 0.5f; n.vp.height *= k; }
     }
     if (g_movie_draw && R.pass_w > 0 && R.pass_h > 0) {      /* [witchtime] the movie in a centred 16:9 box (resolve_sampler) */
-        int bw = R.pass_w, bh = R.pass_h;
-        if ((double)R.pass_w * 9 > (double)R.pass_h * 16) bw = (int)((double)R.pass_h * 16 / 9 + 0.5); else bh = (int)((double)R.pass_w * 9 / 16 + 0.5);
-        g_movie_box[0] = (R.pass_w - bw) / 2; g_movie_box[1] = (R.pass_h - bh) / 2; g_movie_box[2] = bw; g_movie_box[3] = bh;
+        /* of the game's window crop, its viewport: the window texture is larger (handheld: a 720-high crop of a 900-high texture;
+         * a live shape: made for the widest) */
+        int ax = (int)(n.vp.x + 0.5f), aw = (int)((n.vp.width < 0 ? -n.vp.width : n.vp.width) + 0.5f), ah = (int)((n.vp.height < 0 ? -n.vp.height : n.vp.height) + 0.5f);
+        int ay = (int)((n.vp.height < 0 ? n.vp.y + n.vp.height : n.vp.y) + 0.5f);
+        if (ax < 0) { aw += ax; ax = 0; } if (ay < 0) { ah += ay; ay = 0; }
+        if (aw > R.pass_w - ax) aw = R.pass_w - ax; if (ah > R.pass_h - ay) ah = R.pass_h - ay;
+        if (aw <= 0 || ah <= 0) { ax = ay = 0; aw = R.pass_w; ah = R.pass_h; }
+        int bw = aw, bh = ah;
+        if ((double)aw * 9 > (double)ah * 16) bw = (int)((double)ah * 16 / 9 + 0.5); else bh = (int)((double)aw * 9 / 16 + 0.5);
+        g_movie_box[0] = ax + (aw - bw) / 2; g_movie_box[1] = ay + (ah - bh) / 2; g_movie_box[2] = bw; g_movie_box[3] = bh;
+        g_movie_area[0] = ax; g_movie_area[1] = ay; g_movie_area[2] = aw; g_movie_area[3] = ah;
         n.sc.offset.x = g_movie_box[0]; n.sc.offset.y = g_movie_box[1]; n.sc.extent.width = (uint32_t)bw; n.sc.extent.height = (uint32_t)bh;
     }
     if (R.pass_rs && D.f2.features.wideLines) { float lw = R.line_width * R.pass_sx; n.lw = lw < V.props.limits.lineWidthRange[0] ? V.props.limits.lineWidthRange[0] : lw; }
@@ -4792,7 +4809,7 @@ static int draw_prepare(unsigned prim) {
     g_ndtex = 0;
     g_movie_y = 0; g_fs_screen = g_fs_small = 0;
     for (int j = 0; j < nsv; j++) for (int i = 0; i < sv[j]->nsmp; i++) resolve_sampler(sx[j], sv[j], i);
-    {   int m = g_movie_y && g_rs_bw * 9 != g_rs_bh * 16 && R.ncol > 0 && R.col[0].tex && wintex_is(R.col[0].tex);      /* [witchtime] a movie in a window texture not of 16:9 */
+    {   int m = g_movie_y && rs_aspect() > 0.0f && R.ncol > 0 && R.col[0].tex && wintex_is(R.col[0].tex);      /* [witchtime] a movie in a window texture not of 16:9 */
         if (m != g_movie_draw) { g_movie_draw = m; R.dyn_dirty = 1; } }
     {   int m = rs_xstretch() != 1.0f && prim == 5 && R.prog[1] && R.have_viewport && R.viewport[3] <= 460.0f && (stage_fnv(&R.prog[0]->st[0]) == 0xad7d2a1fu || R.prog[0]->st[0].code_fnv == 0x044ea2e3u || (R.prog[0]->st[0].code_fnv == 0x9f4eba97u && cb3_flat()));      /* [witchtime] the screen filters (above): strips into the half-size targets (the game's size: R.pass_h grows with the scale) */
         if (m != g_filter_draw) { g_filter_draw = m; R.dyn_dirty = 1; } }
@@ -4901,15 +4918,16 @@ static int draw_prepare(unsigned prim) {
     PT(5);
     if (R.dyn_dirty) { set_dynamic_state(); R.dyn_dirty = 0; }
     if (g_movie_draw) {                            /* [witchtime] the bars beside (or above and below) the movie: black */
-        const int *b = g_movie_box;
+        const int *b = g_movie_box, *A = g_movie_area;
         VkClearRect cr[2]; int nr = 0;
         VkClearAttachment ca; memset(&ca, 0, sizeof ca); memset(cr, 0, sizeof cr);
         ca.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT; ca.colorAttachment = 0; ca.clearValue.color.float32[3] = 1.0f;
         /* a row or column over the box: the quad's edge is exact (h_ui_ortho), the box rounded, and these clears come before the draw */
-        if (b[0] > 0) { cr[0].rect.extent.width = (uint32_t)b[0] + 1; cr[0].rect.extent.height = (uint32_t)R.pass_h;
-                        cr[1].rect.offset.x = b[0] + b[2] - 1; cr[1].rect.extent.width = (uint32_t)(R.pass_w - b[0] - b[2] + 1); cr[1].rect.extent.height = (uint32_t)R.pass_h; nr = 2; }
-        else if (b[1] > 0) { cr[0].rect.extent.width = (uint32_t)R.pass_w; cr[0].rect.extent.height = (uint32_t)b[1] + 1;
-                             cr[1].rect.offset.y = b[1] + b[3] - 1; cr[1].rect.extent.width = (uint32_t)R.pass_w; cr[1].rect.extent.height = (uint32_t)(R.pass_h - b[1] - b[3] + 1); nr = 2; }
+        for (int i = 0; i < 2; i++) { cr[i].rect.offset.x = A[0]; cr[i].rect.offset.y = A[1]; cr[i].rect.extent.width = (uint32_t)A[2]; cr[i].rect.extent.height = (uint32_t)A[3]; }
+        if (b[0] > A[0]) { cr[0].rect.extent.width = (uint32_t)(b[0] - A[0]) + 1;
+                           cr[1].rect.offset.x = b[0] + b[2] - 1; cr[1].rect.extent.width = (uint32_t)(A[0] + A[2] - b[0] - b[2] + 1); nr = 2; }
+        else if (b[1] > A[1]) { cr[0].rect.extent.height = (uint32_t)(b[1] - A[1]) + 1;
+                                cr[1].rect.offset.y = b[1] + b[3] - 1; cr[1].rect.extent.height = (uint32_t)(A[1] + A[3] - b[1] - b[3] + 1); nr = 2; }
         for (int i = 0; i < nr; i++) cr[i].layerCount = 1;
         if (nr && cr[1].rect.extent.width && cr[1].rect.extent.height) vkCmdClearAttachments(R.cmd, 1, &ca, (uint32_t)nr, cr);
     }
@@ -6691,6 +6709,26 @@ static void present_flush_one(int k) {
     if (g_pend[k].gen) fg_arm();
 }
 static void present_flush(void) { present_flush_one(0); present_flush_one(1); }      /* everything kept, in order */
+#ifdef __ANDROID__
+/* [witchtime] Android gives the app a new window when it comes back from the background (Home and back, a fold that turned the
+ * screen off), and the surface made from the old one is lost for good: every present failed from then on, a black screen with
+ * the game running behind it (AYN Thor, Home and back in Shibuya). No window now: the frame is not presented; another window:
+ * the swapchain and the surface are made again from it. A surface lost under the same window is made again too. */
+static int surface_current(void) {
+    void *w = vk_window_now();
+    if (!w) return 0;
+    if (w == V.anw && V.surface && !V.surface_lost) return 1;
+    V.surface_lost = 0;
+    cmd_wait_all(); swapchain_destroy();
+    if (V.surface) vkDestroySurfaceKHR(V.instance, V.surface, NULL);
+    V.surface = VK_NULL_HANDLE; V.anw = NULL;
+    VkResult r = V.loader ? vk_android_surface(w) : SDL_Vulkan_CreateSurface((SDL_Window *)V.hwnd, V.instance, NULL, &V.surface) ? VK_SUCCESS : VK_ERROR_INITIALIZATION_FAILED;
+    VkBool32 can = VK_FALSE;
+    if (r == VK_SUCCESS) { V.anw = w; vkGetPhysicalDeviceSurfaceSupportKHR(V.gpu, V.family, V.surface, &can); }
+    printf("nvn_vk: Android gave the app another window: %s\n", r != VK_SUCCESS ? vk_result_name(r) : can ? "its surface is made" : "the queue cannot present to its surface"); fflush(stdout);
+    return r == VK_SUCCESS && can;
+}
+#endif
 void nvn_vk_present_flush_job(void *arg) { (void)arg; if (V.alive) present_flush_one(0); }      /* the tick */
 void nvn_vk_fg_flush_job(void *arg) { (void)arg; if (V.alive && !g_pend[0].on) present_flush_one(1); }      /* half a frame after the generated picture (one still kept for its tick: the frame waits for it, the tick starts the timer again) */
 #include "nvn_vk_flash.c"                         /* session 13: the white-flash detector (fl_pass, fl_capture, fl_shutdown) */
@@ -6815,6 +6853,10 @@ static void vk_present2(void *arg, int progress) {
     PresentJob *j = arg;
     static int shot = -2, every, shot_from, shot_to;
     if (!V.alive) return;
+    if (!progress) {      /* [witchtime] a new shape of the screen (rs_apply): between two frames, as the PC menu's scale change */
+        if (g_rs_shape < 0.0f) g_rs_shape = rs_aspect();
+        else if (rs_aspect() != g_rs_shape) { pass_end(); cmd_wait_all(); rs_apply(); }
+    }
     LONG64 t_present = tk();
     LONG64 tp[8] = {0, 0, 0, 0, 0, 0, 0, 0};      /* round 17: the present job timed in parts ("nvn_vk_presentlong:"): after the barrier, before / after the kept present of the last frame, after the acquire, after the blit's submission, after the present call, after the front end's frame end */
     Tex *t = j->win && j->index >= 0 && j->index < j->win->count ? j->win->tex[j->index] : NULL;
@@ -6933,13 +6975,22 @@ swap: ;
     g_isem = (g_isem + 1) % 8;
     if (!g_sem[g_isem][0]) { VkSemaphoreCreateInfo smi = {VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO}; VKC(vkCreateSemaphore(V.device, &smi, NULL, &g_sem[g_isem][0])); VKC(vkCreateSemaphore(V.device, &smi, NULL, &g_sem[g_isem][1])); }
     VkSemaphore acq = g_sem[g_isem][0], rend = g_sem[g_isem][1];
+#ifdef __ANDROID__
+    int ok = surface_current() && (V.swapchain || swapchain_create());
+#else
     int ok = V.swapchain || swapchain_create();
+#endif
     InterlockedIncrement64(&g_wd_try);
     if (ok) {
         g_wd_where = 2;
         r = vkAcquireNextImageKHR(V.device, V.swapchain, 1000000000ull, acq, NULL, &index);
         if (r == VK_ERROR_OUT_OF_DATE_KHR) { cmd_wait_all(); swapchain_destroy(); InterlockedIncrement64(&g_vk_recreated); ok = swapchain_create(); if (ok) r = vkAcquireNextImageKHR(V.device, V.swapchain, 1000000000ull, acq, NULL, &index); }
-        if (ok && r != VK_SUCCESS && r != VK_SUBOPTIMAL_KHR) { vk_ok("vkAcquireNextImageKHR", r); ok = 0; }
+        if (ok && r != VK_SUCCESS && r != VK_SUBOPTIMAL_KHR) {
+#ifdef __ANDROID__
+            if (r == VK_ERROR_SURFACE_LOST_KHR) V.surface_lost = 1;      /* surface_current makes it again */
+#endif
+            vk_ok("vkAcquireNextImageKHR", r); ok = 0;
+        }
     }
     tp[7] = tk();
     if (!ok) { InterlockedIncrement64(&g_vk_skipped); cmd_submit(NULL, NULL); }

@@ -118,6 +118,10 @@ static struct {
     VkDevice device;
     VkQueue queue;
     VkSurfaceKHR surface;
+#ifdef __ANDROID__
+    void *anw;                                  /* the ANativeWindow the surface was made from (surface_current) */
+    int surface_lost;                           /* an acquire said VK_ERROR_SURFACE_LOST_KHR: made again at the next present */
+#endif
 #ifdef __APPLE__
     char surface_error[256];                    /* macOS: SDL's message from the first thread (vk_surface_on_main) */
 #endif
@@ -248,6 +252,9 @@ static int g_sc_src;                                  /* [witchtime] the swapcha
 static int swapchain_create(void) {
     VkSurfaceCapabilitiesKHR caps;
     VkResult r = vkGetPhysicalDeviceSurfaceCapabilitiesKHR(V.gpu, V.surface, &caps);
+#ifdef __ANDROID__
+    if (r == VK_ERROR_SURFACE_LOST_KHR) return 0;        /* the app went to the background: surface_current makes a new one when it is back */
+#endif
     if (r != VK_SUCCESS) vk_fatal("vkGetPhysicalDeviceSurfaceCapabilitiesKHR", r);
     VkExtent2D ext = caps.currentExtent;
     if (ext.width == 0xffffffffu) { RECT rc; GetClientRect(V.hwnd, &rc); ext.width = (uint32_t)rc.right; ext.height = (uint32_t)rc.bottom; }
@@ -279,6 +286,9 @@ static int swapchain_create(void) {
     ci.presentMode = V.mode;
     ci.clipped = VK_TRUE;
     r = vkCreateSwapchainKHR(V.device, &ci, NULL, &V.swapchain);
+#ifdef __ANDROID__
+    if (r == VK_ERROR_SURFACE_LOST_KHR || r == VK_ERROR_NATIVE_WINDOW_IN_USE_KHR) { V.swapchain = NULL; return 0; }
+#endif
     if (r != VK_SUCCESS) vk_fatal("vkCreateSwapchainKHR", r);
     V.image_count = 16;
     r = vkGetSwapchainImagesKHR(V.device, V.swapchain, &V.image_count, V.images);
@@ -374,11 +384,17 @@ static void *vk_own_loader(void) {
     return NULL;
 }
 /* SDL's Vulkan library is the system loader, which does not know an instance of the private one */
-static void vk_own_surface(void *hwnd) {
-    struct { int sType; const void *pNext; uint32_t flags; void *window; } si = {1000008000 /* VK_STRUCTURE_TYPE_ANDROID_SURFACE_CREATE_INFO_KHR */, NULL, 0, NULL};
+static void *vk_window_now(void) { return SDL_GetPointerProperty(SDL_GetWindowProperties((SDL_Window *)V.hwnd), SDL_PROP_WINDOW_ANDROID_WINDOW_POINTER, NULL); }
+static VkResult vk_android_surface(void *anw) {
+    struct { int sType; const void *pNext; uint32_t flags; void *window; } si = {1000008000 /* VK_STRUCTURE_TYPE_ANDROID_SURFACE_CREATE_INFO_KHR */, NULL, 0, anw};
     VkResult (*create)(VkInstance, const void *, const void *, VkSurfaceKHR *) = (void *)vkGetInstanceProcAddr(V.instance, "vkCreateAndroidSurfaceKHR");
-    si.window = SDL_GetPointerProperty(SDL_GetWindowProperties((SDL_Window *)hwnd), SDL_PROP_WINDOW_ANDROID_WINDOW_POINTER, NULL);
-    VkResult r = create && si.window ? create(V.instance, &si, NULL, &V.surface) : VK_ERROR_INITIALIZATION_FAILED;
+    VkResult r = create && anw ? create(V.instance, &si, NULL, &V.surface) : VK_ERROR_INITIALIZATION_FAILED;
+    if (r == VK_SUCCESS) V.anw = anw;
+    return r;
+}
+static void vk_own_surface(void *hwnd) {
+    (void)hwnd;
+    VkResult r = vk_android_surface(vk_window_now());
     if (r != VK_SUCCESS) vk_fatal("vkCreateAndroidSurfaceKHR", r);
 }
 #endif
@@ -484,9 +500,12 @@ int nvn_vk_init(void *hwnd) {
     if (!SDL_RunOnMainThread(vk_surface_on_main, hwnd, true) || !V.surface) { printf("nvn_vk: SDL_Vulkan_CreateSurface: %s\n", V.surface_error); fflush(stdout); ExitProcess(5); }
 #else
 #ifdef __ANDROID__
-    if (own_loader) vk_own_surface(hwnd); else
+    if (own_loader) vk_own_surface(hwnd); else { V.anw = vk_window_now();
 #endif
     if (!SDL_Vulkan_CreateSurface((SDL_Window *)hwnd, V.instance, NULL, &V.surface)) { printf("nvn_vk: SDL_Vulkan_CreateSurface: %s\n", SDL_GetError()); fflush(stdout); ExitProcess(5); }
+#ifdef __ANDROID__
+    }
+#endif
 #endif
 
     /* device: discrete > integrated > virtual > other; needs one queue family with graphics + compute that can present to the window */
