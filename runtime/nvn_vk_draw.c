@@ -851,10 +851,43 @@ static void ring_inval_range(uint64_t addr, uint64_t size) {
     if (nvn_front_tex_cluster_hit(addr, size)) R.tex_mem_gen++;
     if (addr < g_vrc_hi && end > g_vrc_lo) R.vrc_gen++;
 }
+/* A fenced ring: the ring is RING_NSEG segments, and each remembers the last submission that may read its bytes (set when
+ * the ring moves on out of it). Moving into a segment waits only for that submission, not for the whole GPU: a wrap used
+ * to submit the half-recorded command buffer and wait for all 8 slots (player logs: a wrap every 30-150 frames). Every
+ * holder of a ring offset (the range cache, c2_ref, FSR's noted draws) is forgotten at each segment change, so nothing
+ * recorded after it reads the segment left behind. WT_VK_RINGFENCE=0: every wrap waits for the whole GPU, as before. */
+#define RING_NSEG 4
+static uint64_t g_seg_serial[RING_NSEG];
+static int g_ring_seg, g_ring_fence = 1;
+static int cb_masks_in(uint64_t lo, uint64_t hi);
+static void ring_enter(int first, int last, int lap) {      /* the ring moves into segments first..last */
+    uint64_t seg = R.ring_size / RING_NSEG, need = 0;
+    LONG64 t0 = tk();
+    int waited = 0;                                /* a slot had not finished: fences already signalled are no wait for the GPU */
+    for (int k = first; k <= last; k++) if (g_seg_serial[k] > need) need = g_seg_serial[k];
+    if (!R.wmbuf && cb_masks_in((uint64_t)first * seg, (uint64_t)(last + 1) * seg)) { cmd_wait_all(); cb_ring_wrap(); waited = 1; }      /* write masks not read yet lie there */
+    else if (need > R.done) {
+        if (need > R.serial) cmd_submit(NULL, NULL);      /* the command buffer being recorded reads it */
+        if (need > R.serial) need = R.serial;
+        for (int i = 0; i < NSLOT; i++) if (R.slot[i].pending && R.slot[i].serial <= need) { waited |= !slot_done(&R.slot[i]); slot_wait(&R.slot[i]); }
+        if (R.done < need) R.done = need;
+    }
+    if (waited) { R.ring_waits++; R.ring_wait_ticks += tk() - t0; }
+    g_seg_serial[g_ring_seg] = R.serial + 1;      /* what was recorded up to here: the command buffer being recorded, or the next one */
+    for (int k = first; k < last; k++) g_seg_serial[k] = R.serial + 1;
+    g_ring_seg = last;
+    R.ring_gen++; ring_inval_all();
+    if (lap) R.ring_wraps++;
+}
 static uint64_t ring_raw(const void *p, uint64_t n) {
     R.ring_pos = (R.ring_pos + RING_ALIGN - 1) & ~(uint64_t)(RING_ALIGN - 1);
     if (n > R.ring_size / 4) vkd_fail("a range of %llu bytes does not fit the stream ring (%llu MB)", (unsigned long long)n, (unsigned long long)(R.ring_size >> 20));
-    if (R.ring_pos + n > R.ring_size) {           /* everything that reads the ring has finished */
+    int lap = R.ring_pos + n > R.ring_size;
+    if (g_ring_fence) {
+        int last = (int)(((lap ? 0 : R.ring_pos) + (n ? n : 1) - 1) / (R.ring_size / RING_NSEG));
+        if (lap || last != g_ring_seg) ring_enter(lap ? 0 : g_ring_seg + 1, last, lap);
+        if (lap) R.ring_pos = 0;
+    } else if (lap) {                              /* everything that reads the ring has finished */
         LONG64 t0 = tk();
         cmd_wait_all(); cb_ring_wrap(); R.ring_pos = 0; R.ring_gen++; ring_inval_all(); R.ring_wraps++;
         R.ring_waits++; R.ring_wait_ticks += tk() - t0;
@@ -3189,6 +3222,7 @@ static void cb_land(int midbatch) {                /* the GPU has finished every
     ring_inval_all();                              /* guest memory changed: ranges are streamed again */
 }
 static void cb_ring_wrap(void) { if (g_cb_pending) cb_land(0); else cb_masks(); }      /* after cmd_wait_all: the mask words in the ring are about to be reused */
+static int cb_masks_in(uint64_t lo, uint64_t hi) { for (int i = 0; i < g_ncdisp; i++) if (g_cdisp[i].wm_off >= lo && g_cdisp[i].wm_off < hi) return 1; return 0; }      /* ring_enter: a mask word not read yet lies in [lo, hi) */
 /* [witchtime] issues 132, 133: at a batch start the last batch's buffers become kept WITHOUT waiting for the GPU. cb_sync
  * waited there for the whole last frame (a third of the render thread in a GPU-heavy frame), while in keep mode nothing is
  * copied: the wait was only for the dispatches' write masks, so each buffer now counts as written (stale: a landing merges
@@ -7433,6 +7467,7 @@ static void vkd_init(void) {
         VKC(vkCreateFence(V.device, &fi, NULL, &R.slot[i].fence));
     }
     { const char *e = getenv("WT_VK_RINGMB"); R.ring_size = (uint64_t)(e && atoi(e) >= 64 ? atoi(e) : 256) << 20; }      /* TEST ONLY: a small ring wraps often; a range is at most a quarter of it and Shibuya streams 16 MB ones */
+    { const char *e = getenv("WT_VK_RINGFENCE"); g_ring_fence = !(e && !atoi(e)); }
     R.ring = vbuf_new(R.ring_size, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT, &R.ring_mem);      /* [witchtime] indirect: records (gpucount_on); transfer dst: GPU copies (gcp_patch) */
     if (!(D.mp.memoryTypes[g_blk[R.ring_mem.block]->type].propertyFlags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)) {
         /* [issue 251] on non-ReBAR GPUs R.ring is in host system memory over PCIe; keep the tiny 2 MB compute write-mask ring in
@@ -7483,7 +7518,7 @@ static void vkd_init(void) {
     CreateDirectoryA("../cache", NULL); CreateDirectoryA("../cache/vk", NULL);   /* [Recomps#1] the parent first: CreateDirectory makes one level (no cache was ever written) */
     prewarm_start();
     wd_start();
-    printf("nvn_vk: drawing part ready: %d command buffers in flight, stream ring %llu MB, %u memory types; debug checks %s\n", NSLOT, (unsigned long long)(R.ring_size >> 20), (unsigned)D.mp.memoryTypeCount, D.debug ? "on" : "off (WT_VK_DEBUG=1)");
+    printf("nvn_vk: drawing part ready: %d command buffers in flight, stream ring %llu MB (%s), %u memory types; debug checks %s\n", NSLOT, (unsigned long long)(R.ring_size >> 20), g_ring_fence ? "4 fenced segments, WT_VK_RINGFENCE=0: a wrap waits for the GPU" : "a wrap waits for the GPU", (unsigned)D.mp.memoryTypeCount, D.debug ? "on" : "off (WT_VK_DEBUG=1)");
     dump_init();                                   /* [Recomps#1] TEST ONLY: WT_VK_DUMPTEX */
     if (RS_ON) printf("nvn_vk_scale: internal resolution scale %.3f (%s): screen-class targets are made at %d x %d instead of %d x %d (until the game's window says otherwise); fragment stages are another translation\n",
                       (double)rs_scale(), getenv("WT_VK_SCALE") ? "WT_VK_SCALE" : "graphics.ini", (int)((float)g_rs_bw * rs_scale() + 0.5f), (int)((float)g_rs_bh * rs_scale() + 0.5f), g_rs_bw, g_rs_bh);
