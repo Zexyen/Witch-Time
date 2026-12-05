@@ -1782,6 +1782,7 @@ static void m4_barrier(LONG64 frame, LONG64 draws) {
  * fragment stage (with its library), and by the first-run preparation. WT_VK_NOEARLY_AHEAD=0: at the draw, as before. */
 static LONG64 g_ne_made;
 static int noearly_ahead(void) { static int on = -1; if (on < 0) on = !(getenv("WT_VK_NOEARLY_AHEAD") && !atoi(getenv("WT_VK_NOEARLY_AHEAD"))); return on; }
+static int prep_pairs_on(void) { static int on = -1; if (on < 0) on = !(getenv("WT_VK_PREP_PAIRS") && !atoi(getenv("WT_VK_PREP_PAIRS"))); return on; }      /* dat_pairs; part of the preparation marker's name */
 static VStage *noearly_sibling(const SSrc *src, const VStage *fs, const uint32_t *key) {      /* a worker; NULL: none, or it failed */
     int how;
     if (!fs || !fs->ok || fs->stage != 1 || fs->early != 2 || fs->fo || !noearly_ahead()) return NULL;
@@ -2990,19 +2991,89 @@ static int prep_list(const char *dir) {
     }
     return g_prep_nfiles;
 }
+/* The forced-output variants (job_prep's need): an archive queued alone never meets its fragment stages, so the vertex
+ * variant that declares the inputs the vertex code never writes was translated only when the game handed the program over,
+ * racing the first draw (fresh cache, cutscene run: 5 holds of 13-27 ms, all autoshadereff.dat). autoshadereff.dat comes with
+ * autoshadereffInfo.bxm (big-endian binary XML): a VertexShaderHolder's OutputLayout and a PixelShaderHolder's InputLayout;
+ * the 3 holds whose fragment the log named were pairs of equal layouts. Equal layouts give 10,971 pairs; with the stage
+ * records of a played cache they hold 45 (vertex code, forced outputs) variants, the 5 of the holds among them (a vertex
+ * layout that merely covers the fragment's gives 146,197 pairs, the same 45). Each is queued as a pair job (job_prep), whose
+ * plain stages are hits of the preparation's own table (g_prep_st): only the forced-output variants are new. WT_VK_PREP_PAIRS=0 off.
+ * The file is untrusted: every offset is checked. Returns the pair jobs queued. */
+static int dat_pairs(const uint8_t *b, uint64_t n, const SSrc *src, uint32_t cnt, const char *path, int *njobs) {
+    char bp[400];
+    size_t pl = strlen(path);
+    if (!prep_pairs_on() || pl < 4 || pl + 8 >= sizeof bp) return 0;
+    snprintf(bp, sizeof bp, "%.*sInfo.bxm", (int)(pl - 4), path);
+    FILE *fp = fopen(bp, "rb");
+    if (!fp) return 0;
+    uint8_t *x = malloc(1 << 20);
+    size_t xn = x ? fread(x, 1, (1 << 20) - 1, fp) : 0;
+    fclose(fp);
+    uint64_t a = (uint64_t)(uintptr_t)b;
+    uint32_t no = g32(a + 0x10), nl = (uint64_t)no + 4 <= n ? g32(a + no) : 0;
+    if (!x || xn < 16 || memcmp(x, "BXM", 4) || !nl || nl > 256 || (uint64_t)no + 4 + (uint64_t)cnt * nl > n) { free(x); return 0; }
+    x[xn] = 0;
+#define BE16(o) ((uint32_t)x[o] << 8 | x[(o) + 1])
+    uint32_t nn = BE16(8), nd = BE16(10), dof = 16 + nn * 8, sof = dof + nd * 4;
+    int *ent = calloc(nn, sizeof *ent);            /* per node: 1 + its entry in the archive, the sign its kind (vertex > 0) */
+    uint32_t *lay = calloc(nn, sizeof *lay);
+    int pairs = 0;
+    for (uint32_t i = 0; ent && lay && sof < xn && i < nn; i++) {
+        uint32_t ac = BE16(16 + i * 8 + 4), di = BE16(16 + i * 8 + 6), o;
+        if (di + 1ull + ac > nd || (o = BE16(dof + di * 4)) >= xn - sof) continue;
+        const char *nm = (const char *)x + sof + o, *sn = NULL, *ext = !strcmp(nm, "VertexShaderHolder") ? ".vso" : !strcmp(nm, "PixelShaderHolder") ? ".pso" : NULL;
+        if (!ext) continue;
+        const char *want = ext[1] == 'v' ? "OutputLayout" : "InputLayout";
+        for (uint32_t k = 0; k < ac; k++) {
+            uint32_t an = BE16(dof + (di + 1 + k) * 4), av = BE16(dof + (di + 1 + k) * 4 + 2);
+            if (an >= xn - sof || av >= xn - sof) continue;
+            if (!strcmp((const char *)x + sof + an, "ShaderName")) sn = (const char *)x + sof + av;
+            else if (!strcmp((const char *)x + sof + an, want)) lay[i] = (uint32_t)strtoul((const char *)x + sof + av, NULL, 16);
+        }
+        char full[300];
+        if (!sn || snprintf(full, sizeof full, "%s%s", sn, ext) >= (int)nl) continue;
+        for (uint32_t e = 0; e < cnt; e++)
+            if (src[e].code && !strncmp((const char *)(uintptr_t)(a + no + 4 + (uint64_t)e * nl), full, nl)) { ent[i] = (ext[1] == 'v' ? 1 : -1) * (int)(e + 1); break; }
+    }
+#undef BE16
+    for (uint32_t v = 0; ent && lay && v < nn && !g_m4_quit; v++) {
+        if (ent[v] <= 0 || src[ent[v] - 1].stage != 0) continue;
+        for (uint32_t f = 0; f < nn; f++) {
+            if (ent[f] >= 0 || lay[f] != lay[v] || src[-ent[f] - 1].stage != 1) continue;
+            const SSrc *sv = &src[ent[v] - 1], *sf = &src[-ent[f] - 1];
+            Job *j = calloc(1, sizeof *j + (size_t)sv->code_len + sv->cdata_size + sf->code_len + sf->cdata_size + 32);
+            uint8_t *d = j->data;
+            j->prep = 2; j->dat = 1;
+            job_copy_src(j, &d, 0, sv);
+            job_copy_src(j, &d, 1, sf);
+            EnterCriticalSection(&g_sh_lock);
+            while (g_pq_queued - g_pq_done > 600 && !g_m4_quit) SleepConditionVariableCS(&g_sh_cv, &g_sh_lock, 200);      /* as prep_main: not more than 600 copies of code waiting */
+            job_push_prep(j);
+            LeaveCriticalSection(&g_sh_lock);
+            (*njobs)++; pairs++;
+        }
+    }
+    free(ent); free(lay); free(x);
+    printf("nvn_vk_prep: %s: %d (vertex, fragment) pairs of equal layouts queued for their forced-output variants (WT_VK_PREP_PAIRS=0: off)\n", bp, pairs);
+    fflush(stdout);
+    return pairs;
+}
 /* [witchtime] B3's shaders are not BNSH containers: root_000.pkz holds PlatinumGames DAT archives (shader.dat, shadereff*.dat,
  * ...; vks_build_pkz copies them to the store) whose .vso / .pso / .hso / .dso / .cso entries are each ONE stage as
  * nvnProgramSetShaders gets it: at +8 u32 control size, control offset, data size, data offset. The SSrc is built as
  * nvn_gl.c's prog_set_shaders_ + ssrc_of build it, so the hash is the game's own (7,812 of the 8,024 stages were in the
- * cache of a played run). The files hold no pairs: each stage is queued alone (j->dat; job_prep gives a vertex stage no lib2).
+ * cache of a played run). The files hold no pairs: each stage is queued alone (j->dat; job_prep gives a vertex stage no lib2); the
+ * pairs of autoshadereff.dat come from its Info.bxm (dat_pairs).
  * Returns the stages queued, -1 when the file is not a DAT archive. The file is untrusted: every offset is checked. */
-static int dat_walk(const uint8_t *b, uint64_t n, int *njobs) {
+static int dat_walk(const uint8_t *b, uint64_t n, int *njobs, const char *path) {
     static const int8_t stage_of_type[16] = {-1, 0, 3, 4, 2, 1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1};
     uint64_t a = (uint64_t)(uintptr_t)b;
     if (n < 0x20 || g32(a) != 0x00544144u) return -1;
     uint32_t cnt = g32(a + 4), oo = g32(a + 8), so = g32(a + 0x14);
     if ((uint64_t)oo + cnt * 4ull > n || (uint64_t)so + cnt * 4ull > n) return -1;
     int nv = 0;
+    SSrc *srcs = calloc(cnt ? cnt : 1, sizeof *srcs);      /* each entry's stage, for dat_pairs (the code points into b) */
     for (uint32_t i = 0; i < cnt && !g_m4_quit; i++) {
         uint32_t off = g32(a + oo + i * 4ull), sz = g32(a + so + i * 4ull);
         if (off > n || sz > n - off || sz < 0x18) continue;
@@ -3040,7 +3111,10 @@ static int dat_walk(const uint8_t *b, uint64_t n, int *njobs) {
         job_push_prep(j);
         LeaveCriticalSection(&g_sh_lock);
         (*njobs)++; nv++;
+        if (srcs) srcs[i] = s;
     }
+    if (srcs) dat_pairs(b, n, srcs, cnt, path, njobs);
+    free(srcs);
     return nv;
 }
 static DWORD WINAPI prep_main(void *arg) {
@@ -3154,7 +3228,7 @@ static DWORD WINAPI prep_main(void *arg) {
             int nj = 0, nv = cont_walk((uint64_t)(uintptr_t)buf, (uint64_t)n, i < g_prep_keep ? -1 : -2, &nj, 0);
             if (nv < 0) g_prep_bad++; else g_prep_vars += nv;
         } else if (buf) {
-            int nj = 0, nv = dat_walk(buf, (uint64_t)n, &nj);
+            int nj = 0, nv = dat_walk(buf, (uint64_t)n, &nj, path);
             if (nv < 0) g_prep_bad++; else g_prep_vars += nv;
         }
         free(raw);                                  /* the jobs hold their own copy of the code */
@@ -3257,7 +3331,7 @@ static void prep_start(void) {
 #define VK_KEYS_VERSION 1
     char kv[16] = "";
     if (VK_KEYS_VERSION > 1) snprintf(kv, sizeof kv, "_k%d", VK_KEYS_VERSION);
-    snprintf(g_prep_marker, sizeof g_prep_marker, "%s/prepared_v%u_%s%s_s%d_%s_%04x_%04x_%08x.txt", vkc_dir(), MX_VK_VERSION, noearly_ahead() ? "int2ne" : "int2", kv, RS_ON ? 4 : 0 /* s4: issue 126, "rs3" (the dither's fetch in mx_tf); s1: v0.5.1 and v0.5.2 prepared the unscaled fragment stages; s2: their scaled stages were "rs1", these are "rs2" (mx_fcs_y): those players prepare once more */, D.has_gpl && gpl_sep() ? "lib" : "nolib" /* a pass without libraries (WT_VK_PREP=1, run s10n0) must not make a later run with libraries skip theirs */, (unsigned)V.props.vendorID, (unsigned)V.props.deviceID, (unsigned)V.props.driverVersion);
+    snprintf(g_prep_marker, sizeof g_prep_marker, "%s/prepared_v%u_%s%s%s_s%d_%s_%04x_%04x_%08x.txt", vkc_dir(), MX_VK_VERSION, noearly_ahead() ? "int2ne" : "int2", prep_pairs_on() ? "p" : "" /* dat_pairs: a PC prepared without the pairs prepares once more (mostly record and cache hits) */, kv, RS_ON ? 4 : 0 /* s4: issue 126, "rs3" (the dither's fetch in mx_tf); s1: v0.5.1 and v0.5.2 prepared the unscaled fragment stages; s2: their scaled stages were "rs1", these are "rs2" (mx_fcs_y): those players prepare once more */, D.has_gpl && gpl_sep() ? "lib" : "nolib" /* a pass without libraries (WT_VK_PREP=1, run s10n0) must not make a later run with libraries skip theirs */, (unsigned)V.props.vendorID, (unsigned)V.props.deviceID, (unsigned)V.props.driverVersion);
     if (on && GetFileAttributesA(g_prep_marker) != INVALID_FILE_ATTRIBUTES && !(e && atoi(e) == 2)) {
         printf("nvn_vk_prep: every container of the game's data was prepared for this GPU and driver by an earlier run (%s): only the %d container(s) kept in memory are made again, from their records (WT_VK_PREP=2 does everything again)\n", g_prep_marker, g_prep_keep > 0 ? g_prep_keep : 0);
         g_prep_marked = 1;
