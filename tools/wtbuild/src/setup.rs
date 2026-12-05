@@ -10,14 +10,15 @@
 //!   lift     main.elf -> build/gen_eh (lifter/)
 //!   compile  build/gen_eh -> build/obj (compile.rs; the longest step)
 //!   link     build/game.so and the runtime (link.rs)
-//!   text     the PC settings rows' texts in the game's own glyphs, mods/witchtime-pc-settings/ (text.rs)
+//!   text     the PC settings rows' texts in the game's own glyphs, mods/witchtime-pc-settings/ (text.rs), and fixes to the
+//!            game's own data, mods/_witchtime-fixes/ (fixes.rs)
 //!   check    skipped: the lifter against Unicorn is a developer's tool (tools/lifter-check)
 
 use crate::compile::{self, which};
 use crate::switch::{self, DumpSource, TitleSet};
 use crate::target::{self, Target};
 use crate::util::{fmt_secs, py_repr, sha256_file};
-use crate::{lifter, link, nso, pchtxt, tables, text};
+use crate::{fixes, lifter, link, nso, pchtxt, tables, text};
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
@@ -1578,8 +1579,11 @@ fn step_text(cx: &mut Ctx) -> Result<(), Fail> {
     let root = cx.root().to_path_buf();
     let romfs = cx.targets.join("romfs");
     let mods = root.join("mods");
-    let out = cx.logged("text", |log| text::run(&root, &romfs, None, &mods, &child_env, log))?;
-    say(format!("  {}", out.trim().lines().last().unwrap_or("")));
+    let out = cx.logged("text", |log| {
+        text::run(&root, &romfs, None, &mods, &child_env, log)?;
+        fixes::run(&root, &romfs, None, &mods, &child_env, log)
+    })?;
+    out.lines().filter(|l| !l.is_empty() && !l.starts_with(' ')).for_each(|l| say(format!("  {}", l))); // a summary line per mod
     Ok(())
 }
 

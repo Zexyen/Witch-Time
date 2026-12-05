@@ -128,7 +128,7 @@ pub fn dat_extract(b: &[u8], dir: &Path) -> R<usize> {
 }
 
 /// the DAT with `member` appended at the end (16-byte aligned) and its offset / size pointed there
-fn dat_replace(blob: &[u8], member: &str, data: &[u8]) -> R<Vec<u8>> {
+pub(crate) fn dat_replace(blob: &[u8], member: &str, data: &[u8]) -> R<Vec<u8>> {
     let (off_t, size_t) = (u32_at(blob, 8) as usize, u32_at(blob, 20) as usize);
     let i = dat_entries(blob)?.iter().position(|e| e.0 == member).ok_or("DAT: no such member")?;
     let mut out = blob.to_vec();
@@ -469,7 +469,7 @@ pub fn run(repo: &Path, romfs: &Path, dump: Option<&Path>, mods: &Path, env: &dy
     let result = (|| -> R<(HashMap<String, Vec<u8>>, Vec<String>)> {
         let src = match dump {
             Some(d) => d.to_path_buf(),
-            None => dump_texts(repo, romfs, &tmp, env)?,
+            None => dump_romfs(repo, romfs, &tmp, &["ui/ui_menu", "ui/ui_core"], env)?,
         };
         let (mut new, mut bad) = (HashMap::new(), Vec::new());
         for n in &names {
@@ -565,8 +565,8 @@ pub fn run(repo: &Path, romfs: &Path, dump: Option<&Path>, mods: &Path, env: &dy
     Ok(())
 }
 
-/// build/witch-time-game --pkz-dump of the text files into `tmp`
-fn dump_texts(repo: &Path, romfs: &Path, tmp: &Path, env: &dyn Fn(&mut Command)) -> R<std::path::PathBuf> {
+/// build/witch-time-game --pkz-dump into `tmp` of the RomFS entries whose names contain one of `filters`
+pub(crate) fn dump_romfs(repo: &Path, romfs: &Path, tmp: &Path, filters: &[&str], env: &dyn Fn(&mut Command)) -> R<std::path::PathBuf> {
     let _ = fs::remove_dir_all(tmp);
     fs::create_dir_all(tmp).map_err(|e| e.to_string())?;
     let exe = repo.join("build").join("witch-time-game");
@@ -575,7 +575,7 @@ fn dump_texts(repo: &Path, romfs: &Path, tmp: &Path, env: &dyn Fn(&mut Command))
     c.arg(repo.join("targets").join("exefs").join("main.elf"))
         .arg("--pkz-dump")
         .arg(tmp)
-        .args(["ui/ui_menu", "ui/ui_core"]);
+        .args(filters);
     c.current_dir(repo.join("build")).env("WT_ROMFS", romfs);
     let r = c.output().map_err(|e| format!("{}: {}", exe.display(), e))?;
     if !r.status.success() {

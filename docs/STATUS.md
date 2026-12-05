@@ -2828,6 +2828,37 @@ their effects and `effect 3 em0010` (file not loaded) answered "not played"; `ph
 `spawn em0030 3` made three. Not tried: a sub-phase in the middle of a chapter that expects the state of the one before it, objects
 other than those two enemies, Windows. A spawned enemy is in no verse, so a fight's end does not wait for it.
 
+## Fixes to the game's own data (2026-12-05; issue 356)
+
+Issue 356: on Color My World's charged Heel Stomp, Madama Butterfly's legs stomp without a whoosh; the reporter says the
+Switch game does the same. Sound cues are data: each motion `X.mot` of an object has `X_<n>_seq.bxm` files (PlatinumGames'
+binary XML) whose `<SeTrack>` lists `<Seq StartTime EventName PartsNo .../>`.
+
+- Color My World is `plcombo_wp1090.csv` (core): `BFK` is `PL0000_432A`; Kick let go inside its Flag0=512 window
+  (0 to 0.333 s) gives `432C` (plain), held past it `432B` then `432D` (charged); in the air `4350` / `4352` / `4353`.
+- `pl0000_432d_0_seq` spawns the limb with FreeArg 181: dispatcher `f_71004ee9c4` -> `f_710050f978` id 180 (table at
+  0x7101837676) -> action 46 -> `f_71005143f8` plays `ET0066_432d` (in the air: 225 -> 224 -> 75 -> `ET0066_4353`).
+- `et0066_432d` and `4353` (`et/et0066.dat`, `et_000.pkz`) have eight stomps (AttackTrack at 0.533 to 2.1 s, legs
+  PartsNo 20 and 4) and only two cues, the portal and one `et0065_Wsh_Sting` at 0.1 s as the legs appear. The plain
+  `432c` / `4352` have one hit at 0.117 s with that whoosh just before it; the game's other multi-stomp leg motions
+  (`et0066_4236`, `429b`) play `et0065_Wsh_RushSting` two frames before each hit, on the hitting part.
+- Not on this path: `pl0010_0119` (Heel Stomp of `plcombo_wp3060.csv`, the moveset the Chapter 1 test save ran, no hold
+  branch) and its `_9` seq sets, which are chosen by `SEQNO_9` in the eminfo tables of enemy Bayonettas
+  (`f_7100348f84`); `et0063`'s 0c02 / 0c03 / 0c04 (one three-limb volley, by design one whoosh stream).
+
+`wtbuild`'s `text` step makes the fix from the player's dump (`src/fixes.rs`): `et/et0066.dat` through the game's own
+decoder, a `et0065_Wsh_RushSting` two frames before each hit of `et0066_432d_0` and `et0066_4353_0` (the existing cue
+copied, time and PartsNo set), written as the loose file `mods/_witchtime-fixes/romfs/et/et0066.dat`; only those two
+members change (74 in the file). A dump whose file has another shape (a whoosh already at the hits, a file that does not
+read back as it is) is logged and left as the game has it. Mods are layered by name, the last wins: a player's own mod of
+`et0066.dat` whose name starts with a letter wins over it; `[mods] _witchtime-fixes = off` turns it off.
+Run on Linux (training room, fresh game, hidden and muted; a fresh game lacks Heel Stomp, skill `wp01_34`, so its bit was set
+from gdb: `*(u32 *)(G + 0x800) |= 0x200`, G = `*(u64 *)0x710249c4f0`, checked by `f_7100453c9c`): the game loads the fix
+("1 of the game's 405 files replaced ... from _witchtime-fixes"), and back, forward, held Kick played `PL0000_432A`, `432B`,
+`432D` and `ET0066_432d` (in the air `4350`, `4351`, `4353` and `ET0066_4353`). The game's own output (`WT_WAV`, the byte
+count reset from gdb at the limb's start): a charged stomp that hit nothing is silent from 0.9 s on without the fix; with it,
+broadband bursts sit on the cue times, clearest at 1.05 and 2.07 s. Not heard by ear; not run on Windows or a Steam Deck.
+
 ## Next blockers (most urgent first)
 
 Camera (right stick): confirmed working by hand on a real pad (2026-10-24); no work needed.
