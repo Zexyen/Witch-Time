@@ -427,7 +427,7 @@ static struct {
     int dyn_dirty, vi_dirty, dyn3_dirty, dyn3_samples;      /* dyn3: the extended-dynamic-state-3 group (blend, masks, polygon mode, multisample) */
     uint32_t vi_ver, vi_attr_ver, vi_ints, vi_sints, vi_streams;
     void *pipe_bound;
-    LONG64 frame_draws, frame_skipped, frame_clears, pipelines, modules, uploads, upload_bytes, images, images_live, views, ring_wraps, feedback, flushes, sets;
+    LONG64 frame_draws, frame_skipped, frame_clears, pipelines, modules, uploads, upload_bytes, images, images_live, views, ring_wraps, ring_waits, ring_wait_ticks, feedback, flushes, sets;
     LONG64 sets_reused, tset_collisions, dummy_kind;
     LONG64 dispatches, cb_bytes, cb_syncs, cb_draws, cb_made, cb_waits, cb_wait_ticks, cb_guest_words, cb_conflict_words, readbacks;
 } R;
@@ -854,7 +854,11 @@ static void ring_inval_range(uint64_t addr, uint64_t size) {
 static uint64_t ring_raw(const void *p, uint64_t n) {
     R.ring_pos = (R.ring_pos + RING_ALIGN - 1) & ~(uint64_t)(RING_ALIGN - 1);
     if (n > R.ring_size / 4) vkd_fail("a range of %llu bytes does not fit the stream ring (%llu MB)", (unsigned long long)n, (unsigned long long)(R.ring_size >> 20));
-    if (R.ring_pos + n > R.ring_size) { cmd_wait_all(); cb_ring_wrap(); R.ring_pos = 0; R.ring_gen++; ring_inval_all(); R.ring_wraps++; }     /* everything that reads the ring has finished */
+    if (R.ring_pos + n > R.ring_size) {           /* everything that reads the ring has finished */
+        LONG64 t0 = tk();
+        cmd_wait_all(); cb_ring_wrap(); R.ring_pos = 0; R.ring_gen++; ring_inval_all(); R.ring_wraps++;
+        R.ring_waits++; R.ring_wait_ticks += tk() - t0;
+    }
     uint64_t off = R.ring_pos;
     if (p) memcpy((uint8_t *)R.ring_mem.map + off, p, (size_t)n);
     R.ring_pos += n;
@@ -7219,10 +7223,12 @@ swap: ;
         }
         memcpy(last, g_tm, sizeof last); last_sets = R.sets; last_flush = R.flushes; last_reused = R.sets_reused; last_disp = R.dispatches;
     }
-    if (frame % 600 == 0)
-        printf("nvn_vk: totals at frame %lld: %lld images made (%lld live, %lld views), %lld uploads (%lld MB), %lld shader modules, %lld pipelines, %lld descriptor sets, %lld command buffers, %lld ring wraps, %lld feedback passes, %lld MB device memory (%lld MB of it in system memory)\n",
+    if (frame % 600 == 0) {
+        LARGE_INTEGER fq; QueryPerformanceFrequency(&fq);
+        printf("nvn_vk: totals at frame %lld: %lld images made (%lld live, %lld views), %lld uploads (%lld MB), %lld shader modules, %lld pipelines, %lld descriptor sets, %lld command buffers, %lld ring wraps (%lld waits for the GPU, %.1f ms), %lld feedback passes, %lld MB device memory (%lld MB of it in system memory)\n",
                (long long)frame, (long long)R.images, (long long)R.images_live, (long long)R.views, (long long)R.uploads, (long long)(R.upload_bytes >> 20), (long long)R.modules, (long long)R.pipelines, (long long)R.sets,
-               (long long)R.flushes, (long long)R.ring_wraps, (long long)R.feedback, (long long)(g_mem_total >> 20), (long long)(g_mem_sys >> 20));
+               (long long)R.flushes, (long long)R.ring_wraps, (long long)R.ring_waits, (double)R.ring_wait_ticks * 1000.0 / (double)fq.QuadPart, (long long)R.feedback, (long long)(g_mem_total >> 20), (long long)(g_mem_sys >> 20));
+    }
     if (frame % 600 == 0) vmem_report((long long)frame);
     if (frame % 600 == 0 && R.dispatches) {
         LARGE_INTEGER fq; QueryPerformanceFrequency(&fq);
@@ -7426,7 +7432,7 @@ static void vkd_init(void) {
         VKC(vkAllocateCommandBuffers(V.device, &ai, &R.slot[i].up));      /* finding 140 */
         VKC(vkCreateFence(V.device, &fi, NULL, &R.slot[i].fence));
     }
-    R.ring_size = 256ull << 20;
+    { const char *e = getenv("WT_VK_RINGMB"); R.ring_size = (uint64_t)(e && atoi(e) >= 64 ? atoi(e) : 256) << 20; }      /* TEST ONLY: a small ring wraps often; a range is at most a quarter of it and Shibuya streams 16 MB ones */
     R.ring = vbuf_new(R.ring_size, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT, &R.ring_mem);      /* [witchtime] indirect: records (gpucount_on); transfer dst: GPU copies (gcp_patch) */
     if (!(D.mp.memoryTypes[g_blk[R.ring_mem.block]->type].propertyFlags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)) {
         /* [issue 251] on non-ReBAR GPUs R.ring is in host system memory over PCIe; keep the tiny 2 MB compute write-mask ring in
