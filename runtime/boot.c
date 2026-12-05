@@ -65,6 +65,9 @@ M1D(m_sin, sin) M1D(m_cos, cos) M1D(m_tan, tan)
 M1D(m_exp, exp) M1D(m_log, log) M1D(m_log2, log2) M1D(m_log10, log10)
 M2D(m_pow, pow) M2D(m_fmod, fmod)
 M1F(m_sinhf, sinhf) M1F(m_coshf, coshf) M1F(m_asinhf, asinhf) M1F(m_acoshf, acoshf) M1D(m_sqrt, sqrt)    /* [witchtime] program 1 */
+/* #367: x in v0, the exponent in w0. Without these the game's ldexpf(1.0f, n) / ldexp(1.0, n) answered 1.0 for every n. */
+static void m_ldexpf(Ctx *c) { float r = ldexpf(c->v[0].f[0], (int)c->x[0]); vzero(&c->v[0]); c->v[0].f[0] = r; }
+static void m_ldexp(Ctx *c) { double r = ldexp(c->v[0].df[0], (int)c->x[0]); vzero(&c->v[0]); c->v[0].df[0] = r; }
 
 static const ImportDef base_imports[] = {
     {"memalign", i_aligned_alloc},
@@ -81,6 +84,7 @@ static const ImportDef base_imports[] = {
     {"exp", m_exp}, {"log", m_log}, {"log2", m_log2}, {"log10", m_log10},
     {"pow", m_pow}, {"fmod", m_fmod},
     {"sinhf", m_sinhf}, {"coshf", m_coshf}, {"asinhf", m_asinhf}, {"acoshf", m_acoshf}, {"sqrt", m_sqrt},
+    {"ldexpf", m_ldexpf}, {"ldexp", m_ldexp},
 };
 
 void register_sdk_imports(void);         /* nnsdk.c */
