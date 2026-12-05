@@ -26,7 +26,7 @@ const FORCE_INLINE: &str = "-Dinline=inline __attribute__((always_inline))";
 pub const OPT: &str = "-O2";
 const OPTNONE: usize = 5000; // statements: a bigger function gets optnone (clang 23 is slow on the largest)
 const TIME_LIMIT: u64 = 900; // seconds for one file at -O2
-const RULES: i64 = 1; // in every stamp: raising it compiles every file again
+const RULES: i64 = 2; // in every stamp: raising it compiles every file again (2: a br dispatch's case lines no longer count)
 
 /// clang: <repo>/deps/llvm/bin/clang (the bundled one in a release), else $LLVM_ROOT/bin/clang, else clang on PATH
 /// (clang.exe on Windows: the bundled one in a release, llvm-mingw's in a checkout)
@@ -366,7 +366,8 @@ fn big_functions(src: &Path, limit: usize) -> Vec<(usize, String, String)> {
                         out.push((n, name.clone(), params.clone()));
                     }
                     cur = None;
-                } else {
+                } else if !l.starts_with("  case 0x") {
+                    // a `br` dispatch switch has one case per instruction: counting them put 44 functions at optnone
                     n += 1;
                 }
             }
