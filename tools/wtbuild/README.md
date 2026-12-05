@@ -52,7 +52,7 @@ by git; never upload them). A finished step is skipped; `--from <step>` repeats 
 | compile | `build/gen_eh` -> `build/obj` (clang -O2; the longest step). For this PC's own processor: `-march=x86-64-v3` with AVX2 and FMA, `-march=x86-64-v2` with SSE4.2, neither on an older one (`Target::cpu_level`; `WT_CPU_LEVEL=1\|2\|3` forces one). A build copied to an older processor must be compiled again there |
 | link | `build/game.so` with the runtime (prebuilt, or built here); `game.dll` and `witch-time-game.exe` on Windows |
 | book | the Old Picture Book's program (program 1, README "The picture book"), automatically extracted from NSP/XCI or read from a `program1/` folder: checked by size and SHA-256, then convert, tables, lift, compile and link on `targets/program1` and `build/program1` (`src/layout.rs`; `--program 1` runs the developer commands on them); skipped without it |
-| text | the labels and values of the PC settings rows in the game's own text, as `mods/witchtime-pc-settings/` (from your dump's `ui_000.pkz`) |
+| text | the labels and values of the PC settings rows in the game's own text, as `mods/witchtime-pc-settings/` (from your dump's `ui_000.pkz`), and fixes to the game's own data as `mods/_witchtime-fixes/` (`src/fixes.rs`; #356: a whoosh on each stomp of Color My World's charged Heel Stomp, `et/et0066.dat`) |
 | check | skipped: the lifter's check against Unicorn is `tools/lifter-check` ("Regression tests" below) |
 
 ## Other commands
@@ -122,6 +122,10 @@ and those are layered file by file, so a mod ships only what it changes (#181). 
 Single files are read as they are (not compressed). A mod whose name sorts later wins, file by file; in one mod a
 single file wins over its archive. Added files take room in a fixed table of the game (about 31 KB of names in all);
 the log warns near it. Converted textures (below) are not made for a mod's textures: the game decodes those itself.
+
+The `text` step makes one itself from your dump, `mods/_witchtime-fixes/`: fixes to the game's own data (`src/fixes.rs`, now
+#356's whooshes). Its name sorts before letters, so your own mod of the same file wins; `_witchtime-fixes = off` under
+`[mods]` in `config/mods.ini` turns it off.
 
 ## Converted textures
 
@@ -221,6 +225,7 @@ files in `testdata/golden`, made from stand-in programs with no game or sdk code
 | `tables::tests::stand_ins` | the tables step on the stand-ins (`main.nso`, `sdk.nso`, `roots.txt`) in a tree with no `runtime/gen/`: the 8 files made from the dump and the printed lines, `sdk.elf` by its sha256, the 5 `runtime/gen_static` copies byte for byte | `tables/` |
 | `pchtxt::tests::random_mod_folders` | 60 random mod folders against a synthetic NSO and ELF: tree lines with and without the main, apply output and patched ELF, errors included (shown equal to `pchtxt.py` on 300 folders); plus unit tests of unescape, IPS, `mods.ini` keys and build IDs | `pchtxt_mods.txt` |
 | `text::tests::random_message_banks` | 10 made-up message banks in a stand-in `ui_000.pkz`: the archive's sha256 and the output, plus the archive's invariants (shown equal to `pc_settings_mod.py` on 30 archives) | `text_banks.txt` |
+| `fixes::tests::charged_stomps_get_a_whoosh_each` | the data fix on a made-up `et0066.dat`: a cue two frames before each hit on the hitting leg, other members byte for byte, a dump without the file keeps the fix, a track with a whoosh at its hits left alone; plus BXM read / write both ways | none (asserted in the test) |
 | `perf_bench::tests::report_matches_the_python` | `perf-bench report` on four made-up runs | `perf_bench_report.md` |
 
 Other tests pin the compile and table flags (`compile::tests::lifted_flags_unchanged`, `link::tests::table_flags_unchanged`)

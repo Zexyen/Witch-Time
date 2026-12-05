@@ -1,6 +1,7 @@
 mod android;
 mod compile;
 mod fake;
+mod fixes;
 mod fps_census;
 mod freestanding_check;
 #[cfg(test)]
@@ -185,6 +186,7 @@ fn main() {
             let romfs = opt("--romfs").unwrap_or_else(|| repo.join("targets").join("romfs"));
             let mods = opt("--out").unwrap_or_else(|| repo.join("mods"));
             text::run(&repo, &romfs, opt("--dump").as_deref(), &mods, &|_| {}, &mut |l| println!("{}", l)).unwrap_or_else(|e| die(e));
+            fixes::run(&repo, &romfs, opt("--dump").as_deref(), &mods, &|_| {}, &mut |l| println!("{}", l)).unwrap_or_else(|e| die(e));
         }
         Some("textures") => {
             // #54: the BC7 pack of the game's ASTC textures. textures [--romfs <folder>] [--dump <--pkz-dump folder>] [--jobs N]
