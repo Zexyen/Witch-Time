@@ -2194,7 +2194,8 @@ int mx_translate(const MxIn *in, MxOut *out) {
         int ploc = 0;
         while (ploc < 32 && (e->out_attr >> ploc & 1)) ploc++;
         if (ploc == 32) pv = 0;
-        for (unsigned n = 3; n < 18; n++) if (pv >> n & 1) emit(&h, "layout(std430, set = 0, binding = %u) readonly buffer PB%u { uint mxp%u[]; };\n", in->prev_base + n, n, n);
+        /* (with cb_ubo the code reads cN[w >> 2][w & 3]: uvec4 elements, std430 stride 16, give the same words) */
+        for (unsigned n = 3; n < 18; n++) if (pv >> n & 1) emit(&h, in->cb_ubo ? "layout(std430, set = 0, binding = %u) readonly buffer PB%u { uvec4 mxp%u[]; };\n" : "layout(std430, set = 0, binding = %u) readonly buffer PB%u { uint mxp%u[]; };\n", in->prev_base + n, n, n);
         if (pv) emit(&h, "layout(location = %d) out vec4 mx_prev;\n", ploc);
         size_t body_at = h.len;
         emit(&h, pv ? "void mx_body() {\n" : "void main() {\n");
