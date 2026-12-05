@@ -853,19 +853,23 @@ static void ring_inval_range(uint64_t addr, uint64_t size) {
 }
 /* A fenced ring: the ring is RING_NSEG segments, and each remembers the last submission that may read its bytes (set when
  * the ring moves on out of it). Moving into a segment waits only for that submission, not for the whole GPU: a wrap used
- * to submit the half-recorded command buffer and wait for all 8 slots (player logs: a wrap every 30-150 frames). Every
- * holder of a ring offset (the range cache, c2_ref, FSR's noted draws) is forgotten at each segment change, so nothing
- * recorded after it reads the segment left behind. WT_VK_RINGFENCE=0: every wrap waits for the whole GPU, as before. */
+ * to submit the half-recorded command buffer and wait for all 8 slots (player logs: a wrap every 30-150 frames). No range
+ * crosses a segment boundary (one that would starts the next segment instead), so after a change every cached holder of
+ * a ring offset (the range cache, c2_ref, FSR's noted draws, keyed by R.gen or R.ring_gen) names the current segment
+ * only. The offsets a draw or dispatch keeps in its locals (BufRef arrays, the index buffer, MvPrep), and FSR's draw
+ * noted after a change in its own preparation, may name segments left during that command and be recorded after a submit
+ * (cb_sync): those segments stay held (g_ring_held) and are stamped again at the first change in a later command, when
+ * the command has ended and the noted draw is forgotten. WT_VK_RINGFENCE=0: every wrap waits for the whole GPU, as before. */
 #define RING_NSEG 4
 static uint64_t g_seg_serial[RING_NSEG];
 static int g_ring_seg, g_ring_fence = 1;
+static unsigned g_ring_held, g_ring_exec, g_exec_n;      /* segments left during the command of the last change (g_ring_exec); g_exec_n counts exec() */
 static int cb_masks_in(uint64_t lo, uint64_t hi);
-static void ring_enter(int first, int last, int lap) {      /* the ring moves into segments first..last */
-    uint64_t seg = R.ring_size / RING_NSEG, need = 0;
+static void ring_enter(int s) {                    /* the ring moves into segment s, from its start */
+    uint64_t seg = R.ring_size / RING_NSEG, need = g_seg_serial[s];
     LONG64 t0 = tk();
     int waited = 0;                                /* a slot had not finished: fences already signalled are no wait for the GPU */
-    for (int k = first; k <= last; k++) if (g_seg_serial[k] > need) need = g_seg_serial[k];
-    if (!R.wmbuf && cb_masks_in((uint64_t)first * seg, (uint64_t)(last + 1) * seg)) { cmd_wait_all(); cb_ring_wrap(); waited = 1; }      /* write masks not read yet lie there */
+    if (!R.wmbuf && cb_masks_in((uint64_t)s * seg, (uint64_t)(s + 1) * seg)) { cmd_wait_all(); cb_ring_wrap(); waited = 1; }      /* write masks not read yet lie there */
     else if (need > R.done) {
         if (need > R.serial) cmd_submit(NULL, NULL);      /* the command buffer being recorded reads it */
         if (need > R.serial) need = R.serial;
@@ -873,21 +877,25 @@ static void ring_enter(int first, int last, int lap) {      /* the ring moves in
         if (R.done < need) R.done = need;
     }
     if (waited) { R.ring_waits++; R.ring_wait_ticks += tk() - t0; }
-    g_seg_serial[g_ring_seg] = R.serial + 1;      /* what was recorded up to here: the command buffer being recorded, or the next one */
-    for (int k = first; k < last; k++) g_seg_serial[k] = R.serial + 1;
-    g_ring_seg = last;
+    if (g_ring_exec != g_exec_n) {                 /* the command of the last change has ended: what it held was recorded up to here */
+        for (int k = 0; k < RING_NSEG; k++) if (g_ring_held >> k & 1) g_seg_serial[k] = R.serial + 1;
+        g_ring_held = 0;
+    }
+    g_seg_serial[g_ring_seg] = R.serial + 1;       /* what was recorded up to here: the command buffer being recorded, or the next one */
+    g_ring_held = (g_ring_held | 1u << g_ring_seg) & ~(1u << s); g_ring_exec = g_exec_n; g_ring_seg = s;      /* (a command that laps the whole ring overwrites its own bytes in any case) */
     R.ring_gen++; ring_inval_all();
-    if (lap) R.ring_wraps++;
+    if (!s) R.ring_wraps++;
 }
 static uint64_t ring_raw(const void *p, uint64_t n) {
     R.ring_pos = (R.ring_pos + RING_ALIGN - 1) & ~(uint64_t)(RING_ALIGN - 1);
     if (n > R.ring_size / 4) vkd_fail("a range of %llu bytes does not fit the stream ring (%llu MB)", (unsigned long long)n, (unsigned long long)(R.ring_size >> 20));
-    int lap = R.ring_pos + n > R.ring_size;
     if (g_ring_fence) {
-        int last = (int)(((lap ? 0 : R.ring_pos) + (n ? n : 1) - 1) / (R.ring_size / RING_NSEG));
-        if (lap || last != g_ring_seg) ring_enter(lap ? 0 : g_ring_seg + 1, last, lap);
-        if (lap) R.ring_pos = 0;
-    } else if (lap) {                              /* everything that reads the ring has finished */
+        uint64_t seg = R.ring_size / RING_NSEG;
+        if ((R.ring_pos + (n ? n : 1) - 1) / seg != (uint64_t)g_ring_seg) {      /* past this segment (a 0-byte range at its very end too) */
+            int s = (g_ring_seg + 1) % RING_NSEG;
+            ring_enter(s); R.ring_pos = (uint64_t)s * seg;
+        }
+    } else if (R.ring_pos + n > R.ring_size) {     /* everything that reads the ring has finished */
         LONG64 t0 = tk();
         cmd_wait_all(); cb_ring_wrap(); R.ring_pos = 0; R.ring_gen++; ring_inval_all(); R.ring_wraps++;
         R.ring_waits++; R.ring_wait_ticks += tk() - t0;
@@ -5585,6 +5593,7 @@ static unsigned g_tm_draw;                         /* the preparation of every 8
 static void exec(const Cmd *m, int depth) {
     const uint8_t *blob = BLOB(m);
     const uint64_t *a = m->a;
+    g_exec_n++;                                    /* ring_enter: a command's locals are recorded before the next one starts */
     if (++g_poll_ops >= 256) {                     /* finding 138 (WT_FASTSYNC=0: as before) */
         g_poll_ops = 0;
         if (g_fastsync_vk < 0) g_fastsync_vk = !(getenv("WT_FASTSYNC") && !atoi(getenv("WT_FASTSYNC")));
