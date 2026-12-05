@@ -1866,6 +1866,30 @@ Two GPU shader-translator changes (`MX_VK_VERSION` 24) and a set of Vulkan rende
   3,751 variants made ahead, prep 43.6 s / 10,073 variants); `WT_VK_GPL=0` after: 4 stages made at a draw / 0 ms, 0 hold
   lines with `80000000`, 3,751 variants made ahead, prep 40.3 s. `wtbuild smoke` passes; 60 fps, 0 device losses.
   Not run: Windows, NVIDIA and Intel; preparation time on the reporter's Xeon.
+
+## Performance audit, first fixes (2026-12-05)
+
+A static audit of the runtime and the build (seven subsystems, each finding checked by a second reader) gave these
+small fixes; the larger ones (jump tables decoded at lift time, a fenced stream ring, NZCV in locals, movies read on
+demand, constant buffers as uniform blocks on NVIDIA and Intel) are not done.
+- `br` dispatch switches: `compile.rs` no longer counts their one-`case`-per-instruction lines toward the optnone
+  threshold (RULES 2: every object compiles again). 61 functions at optnone before, 17 after; `f_7100682c60` (3.5 % of
+  the main thread in the ride) went from 21,020 stack accesses to 8,479. Two files now take 145 s and 172 s on a
+  7800X3D (the 900 s limit still guards); a full compile 326 s at the default jobs.
+- `game.so` on Linux is linked with `-Bsymbolic-functions`: 30,285 PLT slots to 36, none for an `f_` / `u_` function.
+- The first-run preparation: archive vertex stages no longer get the vertex + empty fragment library (`lib2`; no
+  pipes.bin on this PC has a vertex stage drawn alone; a program handed over without a fragment stage still gets it in
+  `job_prog`): 10,061 libraries for 10,070 variants. Compute stages that write images are made ahead too.
+- `pipelines_v<MX_VK_VERSION>_<gpu>_<driver>.bin`: the old name piled every translator version into one file read in
+  full at every start (219 MB, 792 ms before the device is ready, on this PC). This GPU's files of other versions or
+  drivers are deleted at start; an unversioned file of the same driver is renamed once, so a player whose marker says
+  "prepared" keeps its libraries. Other GPUs' files stay.
+- The container index reads a file's magic before the whole file: B3's 57 MB of DAT archives were read at every start
+  and thrown away (index now 0.0 s).
+Linux, RX 9070 XT (RADV), `wtbuild perf-bench run cutscene 1.0` on a fresh cache with `WT_VK_HOLDLOG=1`, a busy PC
+(load 4.4-4.8): preparation 56.3 s (10,070 variants, 14 workers), 26 holds / 101 ms (5 of them vertex stages with
+forced outputs 8 or 10 that a worker was still translating, 92 ms: not prepared ahead, recorded for the next run),
+59.6 fps, 99.5 % of frames at 60. Not run: Windows, NVIDIA, Intel, a second (marked) start.
 ## Launcher and in-game look (2026-11-01)
 
 One design language for the launcher's screens, the PC settings panel and the first-start screen, from the project's

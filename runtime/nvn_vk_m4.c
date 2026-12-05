@@ -1339,7 +1339,7 @@ static int sig_note(const PKey *k, int *idx) {     /* g_sh_lock held: the index 
 static void cont_learn(PairRec *pr);
 static void gpl_shared_vs(VStage *vs);
 /* ---- the job queue of the workers */
-typedef struct Job { struct Job *next; int kind, sshade, cont, has[3], prep; /* prep (session 10): a variation of the preparation (queue g_pq) */ Pipe *pipe; VStage *lvs, *lfs; /* kind 5 (session 9): the pair library of these two stages */ PKey k; uint32_t key0[4], key1[4]; SSrc src[3]; uint64_t cbase, csize, cobase; /* kind 4 (session 7): a copy of a container to walk, its size, the address it was copied from */ uint8_t data[1]; } Job;      /* kind: 0 a program handed over, 1 one pipeline, 2 the stages and the pipeline of a draw the look-ahead met */
+typedef struct Job { struct Job *next; int kind, sshade, cont, has[3], prep, dat; /* prep (session 10): a variation of the preparation (queue g_pq); dat: a stage of B3's shader archives (dat_walk) */ Pipe *pipe; VStage *lvs, *lfs; /* kind 5 (session 9): the pair library of these two stages */ PKey k; uint32_t key0[4], key1[4]; SSrc src[3]; uint64_t cbase, csize, cobase; /* kind 4 (session 7): a copy of a container to walk, its size, the address it was copied from */ uint8_t data[1]; } Job;      /* kind: 0 a program handed over, 1 one pipeline, 2 the stages and the pipeline of a draw the look-ahead met */
 static Job *g_jq_head, *g_jq_tail, *g_bq_head, *g_bq_tail;      /* g_bq: the background queue (container scan, session 6): taken only when g_jq is empty */
 static LONG64 g_jq_queued, g_jq_done, g_bq_queued, g_bq_done;
 /* Session 10, the PREPARATION queue: every variation of every container of the game's data (prep_main, end of this file).
@@ -1830,7 +1830,7 @@ static void job_prog(Job *j) {
     if (j->has[2]) {
         VStage *c = stage_ensure(&j->src[2], ssrc_hb(&j->src[2]), zero, 0, &how);
         if (how == 1) InterlockedIncrement64(&g_w_stages);
-        if (!g_offline && c->ok && !c->images && c->nsmp <= 32) compute_pipe_ensure(c);
+        if (!g_offline && c->ok && c->nsmp <= 32) compute_pipe_ensure(c);      /* stages with images too: compute_pipe_make needs nothing from the dispatch */
     }
     if (!j->has[0]) return;
     uint64_t hv = ssrc_hb(&j->src[0]);
@@ -2024,10 +2024,13 @@ static void job_prep(Job *j) {
     if (j->has[2]) {
         int how;
         VStage *c = stage_ensure(&j->src[2], ssrc_hb(&j->src[2]), zero, 0, &how);
-        if (c->ok && !c->images && c->nsmp <= 32) compute_pipe_ensure(c);
+        if (c->ok && c->nsmp <= 32) compute_pipe_ensure(c);
     }
     if (!j->has[0]) { if (j->has[1]) { PrepSt a = prep_stage(&j->src[1], zero, 0, 0); if (a.ok && a.early == 2 && j->src[1].stage == 1 && noearly_ahead()) prep_stage(&j->src[1], zero, MX_FO_NO_EARLY, 0); } return; }      /* [witchtime] a stage of B3's shader archives, queued alone (dat_walk) */
-    PrepSt vs = prep_stage(&j->src[0], zero, 0, !j->has[1]), fs;
+    /* B3's archive stages come alone (prep == 2) but are never drawn without a fragment stage (0 of 37,426 pipes.bin records):
+     * no vertex + empty fragment library for them; a program the game hands over without one still gets it (job_prog) */
+    int alone = !j->has[1] && !j->dat;
+    PrepSt vs = prep_stage(&j->src[0], zero, 0, alone), fs;
     memset(&fs, 0, sizeof fs);
     if (j->has[1]) fs = prep_stage(&j->src[1], zero, 0, 0);
     if (fs.ok && fs.early == 2 && noearly_ahead()) prep_stage(&j->src[1], zero, MX_FO_NO_EARLY, 0);      /* issues 257, 323: the variant a draw with an alpha test takes (noearly_sibling) */
@@ -2036,7 +2039,7 @@ static void job_prep(Job *j) {
     /* [issue 54] Attribute 2 as integers: skinned draws, whose variant was first compiled at the draw: a frame of 8-9 s in a cutscene.
      * shortcut: only attribute 2, the one integer key in the .var files of the scenes run so far; add others if .var files show them */
     if (vs.ok && (vs.dep & 4)) {
-        prep_stage(&j->src[0], int2, 0, !j->has[1]);
+        prep_stage(&j->src[0], int2, 0, alone);
         if (need) prep_stage(&j->src[0], int2, need, 0);
     }
 }
@@ -2198,6 +2201,29 @@ void nvn_vk_program_set(void *prog) {
     LeaveCriticalSection(&g_sh_lock);
 }
 static int piperec_cmp(const void *a, const void *b) { return memcmp(a, b, sizeof(PipeRec)); }
+/* Every translator version used to pile its libraries into one pipelines_<gpu>_<driver>.bin, read in full at every start
+ * (219 MB here: 792 ms before the device is ready) and written in full at exit. This GPU's files of other versions or
+ * drivers are deleted; an unversioned file of this driver is renamed instead, once, so a player whose marker says
+ * "prepared" keeps this version's libraries. Other GPUs' files stay (a laptop's two GPUs). */
+static void pcache_prune(void) {
+    char pat[300], cur[300], dev[32], path[300];
+    WIN32_FIND_DATAA fd;
+    const char *base = strrchr(g_pcache_path, '/') + 1;
+    snprintf(dev, sizeof dev, "_%04x_%04x_", (unsigned)V.props.vendorID, (unsigned)V.props.deviceID);
+    snprintf(cur, sizeof cur, "pipelines_%04x_%04x_%08x.bin", (unsigned)V.props.vendorID, (unsigned)V.props.deviceID, (unsigned)V.props.driverVersion);
+    snprintf(pat, sizeof pat, "%s/pipelines_*.bin", vkc_dir());
+    HANDLE h = FindFirstFileA(pat, &fd);
+    if (h == INVALID_HANDLE_VALUE) return;
+    do {
+        const char *nm = fd.cFileName;
+        if (!strcmp(nm, base) || !strstr(nm, dev)) continue;
+        snprintf(path, sizeof path, "%s/%s", vkc_dir(), nm);
+        if (!strcmp(nm, cur) && GetFileAttributesA(g_pcache_path) == INVALID_FILE_ATTRIBUTES && MoveFileExA(path, g_pcache_path, 0)) { printf("nvn_vk: pipeline cache %s renamed to %s\n", nm, base); continue; }
+        printf("nvn_vk: pipeline cache %s (%llu MB) deleted: another translator version or driver\n", nm, (unsigned long long)(fd.nFileSizeLow | (uint64_t)fd.nFileSizeHigh << 32) >> 20);
+        DeleteFileA(path);
+    } while (FindNextFileA(h, &fd));
+    FindClose(h);
+}
 static void prewarm_start(void) {
     InitializeCriticalSection(&g_sh_lock); InitializeCriticalSection(&g_gpl_lock); InitializeCriticalSection(&g_vlay_lock);
     InitializeConditionVariable(&g_sh_cv); InitializeConditionVariable(&g_jq_cv);
@@ -2207,10 +2233,11 @@ static void prewarm_start(void) {
         g_glsl_to_spirv = m ? (void *)GetProcAddress(m, "wt_glsl_to_spirv") : NULL; g_spirv_free = m ? (void *)GetProcAddress(m, "wt_spirv_free") : NULL;
         if (!g_glsl_to_spirv || !g_spirv_free) vkd_fail("wt_glslang.dll cannot be loaded (the build puts it beside the program)");
     }
-    {   /* the driver's pipeline cache, ours on disk: keyed by GPU and driver version (the driver checks its own header too) */
+    {   /* the driver's pipeline cache, ours on disk: keyed by translator version, GPU and driver version (the driver checks its own header too) */
         VkPipelineCacheCreateInfo ci = {VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO};
         void *data = NULL;
-        snprintf(g_pcache_path, sizeof g_pcache_path, "%s/pipelines_%04x_%04x_%08x.bin", vkc_dir(), (unsigned)V.props.vendorID, (unsigned)V.props.deviceID, (unsigned)V.props.driverVersion);
+        snprintf(g_pcache_path, sizeof g_pcache_path, "%s/pipelines_v%u_%04x_%04x_%08x.bin", vkc_dir(), MX_VK_VERSION, (unsigned)V.props.vendorID, (unsigned)V.props.deviceID, (unsigned)V.props.driverVersion);
+        pcache_prune();
         LONG64 tp0 = tk(), tp1;
         LARGE_INTEGER pfq; QueryPerformanceFrequency(&pfq);
         FILE *fp = fopen(g_pcache_path, "rb");
@@ -2967,7 +2994,7 @@ static int prep_list(const char *dir) {
  * ...; vks_build_pkz copies them to the store) whose .vso / .pso / .hso / .dso / .cso entries are each ONE stage as
  * nvnProgramSetShaders gets it: at +8 u32 control size, control offset, data size, data offset. The SSrc is built as
  * nvn_gl.c's prog_set_shaders_ + ssrc_of build it, so the hash is the game's own (7,812 of the 8,024 stages were in the
- * cache of a played run). The files hold no pairs: each stage is queued alone (a vertex stage gets both libraries).
+ * cache of a played run). The files hold no pairs: each stage is queued alone (j->dat; job_prep gives a vertex stage no lib2).
  * Returns the stages queued, -1 when the file is not a DAT archive. The file is untrusted: every offset is checked. */
 static int dat_walk(const uint8_t *b, uint64_t n, int *njobs) {
     static const int8_t stage_of_type[16] = {-1, 0, 3, 4, 2, 1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1};
@@ -3007,7 +3034,7 @@ static int dat_walk(const uint8_t *b, uint64_t n, int *njobs) {
         if (csize && has_c && cofs <= dsz - at && csize <= dsz - at - cofs) { s.cdata = s.code + cofs; s.cdata_size = csize; }
         Job *j = calloc(1, sizeof *j + (size_t)s.code_len + s.cdata_size + 16);
         uint8_t *d = j->data;
-        j->prep = 2;
+        j->prep = 2; j->dat = 1;
         job_copy_src(j, &d, slot, &s);
         EnterCriticalSection(&g_sh_lock);
         job_push_prep(j);
@@ -3071,7 +3098,8 @@ static DWORD WINAPI prep_main(void *arg) {
             if (!fp) continue;
             size_t n = g_prep_file[i].size;
             uint8_t *raw = n >= 0x60 ? malloc(n + 128) : NULL, *buf = raw ? raw + 16 : NULL;
-            if (buf && fread(buf, 1, n, fp) == n && g32((uint64_t)(uintptr_t)buf) == 0x48534E42u) {
+            /* the magic first: B3's store is all DAT archives (57 MB), none of them indexed, read here at every start for nothing */
+            if (buf && fread(buf, 1, 4, fp) == 4 && g32((uint64_t)(uintptr_t)buf) == 0x48534E42u && fread(buf + 4, 1, n - 4, fp) == n - 4) {
                 int nj = 0;
                 g_pix_cur = i; g_pix_lo = 0;
                 cont_walk((uint64_t)(uintptr_t)buf, (uint64_t)n, -3, &nj, 0);
