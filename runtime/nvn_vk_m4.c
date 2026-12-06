@@ -1302,10 +1302,13 @@ whole:;
  * Read at start by the workers. A predicted pipeline is written here only when a draw uses it. */
 typedef struct { uint32_t magic, compute; uint64_t vs_h, fs_h; PKey k; } PipeRec;
 #define PIPEREC_MAGIC (0x31455049u + MX_VK_VERSION)
+/* [witchtime] MxIn.cb_ubo: a graphics record names stages whose blocks are uniform (or storage) blocks, which the other mode's
+ * layout does not take (VUID-07990 at start); without WT_VK_CBUBO=1 the magic is the one it always was */
+static uint32_t piperec_magic(uint32_t compute) { return PIPEREC_MAGIC ^ (D.cb_ubo && !compute ? 0x80000000u : 0u); }
 static void piperec_append(const PKey *k, VStage *vs, VStage *fs, int compute) {
     PipeRec r;
     memset(&r, 0, sizeof r);
-    r.magic = PIPEREC_MAGIC; r.compute = (uint32_t)compute; r.vs_h = vs->h; r.fs_h = fs ? fs->h : 0;
+    r.magic = piperec_magic((uint32_t)compute); r.compute = (uint32_t)compute; r.vs_h = vs->h; r.fs_h = fs ? fs->h : 0;
     if (k) { r.k = *k; r.k.vs = r.k.fs = 0; }
     FILE *fp = fopen(vkc_file("pipes.bin"), "ab");
     if (fp) { fwrite(&r, 1, sizeof r, fp); fclose(fp); }
@@ -2269,7 +2272,7 @@ static void prewarm_start(void) {
         int kept = 0;
         qsort(g_pw_rec, (size_t)g_pw_n, sizeof(PipeRec), piperec_cmp);
         /* finding 116: a key with a vertex layout only on a GPU without dynamic vertex input (and one it knows), a key without one only with it */
-        for (int i = 0; i < g_pw_n; i++) if (g_pw_rec[i].magic == PIPEREC_MAGIC && (!kept || memcmp(&g_pw_rec[kept - 1], &g_pw_rec[i], sizeof(PipeRec)))
+        for (int i = 0; i < g_pw_n; i++) if (g_pw_rec[i].magic == piperec_magic(g_pw_rec[i].compute) && (!kept || memcmp(&g_pw_rec[kept - 1], &g_pw_rec[i], sizeof(PipeRec)))
                                             && (g_pw_rec[i].compute || (D.has_vids ? !pkey_vlay(&g_pw_rec[i].k) : vlay_of(pkey_vlay(&g_pw_rec[i].k)) != NULL))) g_pw_rec[kept++] = g_pw_rec[i];
         g_pw_n = kept;
     } else printf(ahead ? "nvn_vk: no ../cache/vk/pipes.bin: a first run on this PC; stages and pipelines are made when the game hands its programs over\n" : "nvn_vk: WT_VK_PREWARM=0: the pipeline list of earlier runs is not read\n");
