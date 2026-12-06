@@ -1890,6 +1890,28 @@ Linux, RX 9070 XT (RADV), `wtbuild perf-bench run cutscene 1.0` on a fresh cache
 (load 4.4-4.8): preparation 56.3 s (10,070 variants, 14 workers), 26 holds / 101 ms (5 of them vertex stages with
 forced outputs 8 or 10 that a worker was still translating, 92 ms: not prepared ahead, recorded for the next run),
 59.6 fps, 99.5 % of frames at 60. Not run: Windows, NVIDIA, Intel, a second (marked) start.
+## Performance audit, lifted code (2026-12-06)
+
+Two of the audit's larger items, both in the lifter. With both switches off the lift is byte-identical to the one
+before.
+- Jump tables decoded at lift time (`lifter/jumptable.rs`, `WTBUILD_JUMP_TABLES=0` off): a function with a `br` used to
+  get a dispatch switch with one `case` per instruction, so every label was a merge point. The bound (`cmp` + `b.hi`
+  and kin, or an `and` mask), the read-only table and its load are now read back from the code: 3,584 of 6,688 `br`
+  sites decode, and the 2,220 of 5,051 functions whose every `br` decodes switch over their table targets only. A
+  target outside the function still goes to `call_indirect`.
+- NZCV in a local `RcFlags fl` of each lifted function (`WTBUILD_NZCV_LOCAL=0` off), in the main lift, caves and the
+  SDK lift: written back to `Ctx` at every exit (calls, `svc`, returns, branches out, the dispatch default) and read
+  again after a call. Guest stores are `memcpy` that may alias `Ctx`, so clang kept every flag store on `Ctx`. The
+  #322 and #343 guards now find their sites by instruction word, not by the lifted text (4 of 4 port guards applied).
+- Build: a full compile 237 s / 1,798 s CPU before, 101 s / 791 s after (single runs on a shared PC); `game.so` 144.2
+  to 109.2 MB; lifted C 409.6 to 383.9 MB; 17 optnone files, as before.
+- Game, against origin/main a9c645f, interleaved, nothing else on the GPU (RX 9070 XT, RADV): shibuya 1.0 main
+  3.36 / 3.27 to 3.11 / 3.12 ms a frame, MainJob1 3.01 / 3.01 to 2.85 / 2.83, all threads 11.9 / 11.6 to 11.3 / 11.3;
+  cutscene 1.0 main 3.34 to 3.20, MainJob1 3.15 to 2.88, all threads 13.0 to 12.4. render and MainDraw unchanged;
+  fps capped at 59.4 either way. No fault or exit code in about 27 minutes of play.
+- Not run: each change on its own, tokyo, a CPU-bound setting, Windows. lifter-check still checks only the
+  flags-on-`Ctx` text; the local-flag text is covered by the goldens and the game runs.
+
 ## Launcher and in-game look (2026-11-01)
 
 One design language for the launcher's screens, the PC settings panel and the first-start screen, from the project's
