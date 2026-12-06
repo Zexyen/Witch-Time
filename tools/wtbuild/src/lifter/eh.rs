@@ -131,7 +131,7 @@ const FPS_EASE_SITES: &[(i64, &str, i32, &str)] = &[
 /// After a model change (e.g being turned into Cereza), the owner can still be live but a lookup can return null anyway.
 /// Reuse the update's lost-owner path if either matrix is missing.
 /// This makes a timing issue less likely, especially when playing at higher frame-rates.
-fn guard_attachment_blend(im: &Image, entry: i64, lines: &mut [(i64, String)]) {
+fn guard_attachment_blend(im: &Image, entry: i64, lines: &mut [(i64, String)]) -> bool {
     const UPDATES: &[i64] = &[0x7100c8b6c8, 0x7100c8bb44];
     // Guest byte offsets from either update's entry.
     const OWNER_CHECK: i64 = 0x28;
@@ -140,18 +140,20 @@ fn guard_attachment_blend(im: &Image, entry: i64, lines: &mut [(i64, String)]) {
     const LDR_Q0_FROM_X23: u32 = 0x3dc002e0;
 
     if !im.b3 || !UPDATES.contains(&entry) {
-        return;
+        return false;
     }
     let cleanup = format!("goto L_{};", hx(entry + LOST_OWNER));
     let owner_check = format!("if ((uint32_t)c->x[0] == 0) {}", cleanup);
     if !lines.iter().any(|(pc, stmt)| *pc == entry + OWNER_CHECK && stmt == &owner_check) {
-        return;
+        return false;
     }
     if let Some((pc, stmt)) = lines.iter_mut().find(|(pc, _)| *pc == entry + FIRST_MATRIX_LOAD) {
         if im.word(*pc) == LDR_Q0_FROM_X23 {
             *stmt = format!("if (!c->x[23] || !c->x[0]) {} {}", cleanup, stmt);
+            return true;
         }
     }
+    false
 }
 
 /// [witchtime] #322: WMB3 material init (f_7100bcd2e8) allocates paramGroups ([x19 + 96], count at [x19 + 104]) from
@@ -159,25 +161,26 @@ fn guard_attachment_blend(im: &Image, entry: i64, lines: &mut [(i64, String)]) {
 /// reading [x27 + x24] from paramGroups without a null or bounds check. Modded WMBs (e.g. Bayonetta 2 Cutscene Watch's
 /// nullMat) can ship +0x14 = 1 with +0x24 = 0; emulators that return 0 on unmapped reads skip via `cbz x8`, while a
 /// native read of 0x0 faults (exit code 4). Exit the loop when paramGroups is null or x24 reaches [x19 + 104] * 16.
-fn guard_material_param_groups(im: &Image, entry: i64, lines: &mut [(i64, String)]) {
+/// The loop's exit branch is found by its word (b.eq LOOP_EXIT), not its text: the flags' text depends on Fn::fl.
+fn guard_material_param_groups(im: &Image, entry: i64, lines: &mut [(i64, String)]) -> bool {
     const ENTRY: i64 = 0x7100bcd2e8;
     const LOOP_EXIT_BRANCH: i64 = 0x7100bcd488;
     const LOOP_EXIT: i64 = 0x7100bcd518;
     const PARAM_GROUPS_LOAD: i64 = 0x7100bcd48c;
     const PARAM_GROUP_DATA_LOAD: i64 = 0x7100bcd490;
+    const B_EQ_LOOP_EXIT: u32 = 0x54000480;
     const LDR_X27_X19_96: u32 = 0xf940327b;
     const LDR_X8_X27_X24: u32 = 0xf8786b68;
 
     if !im.b3 || entry != ENTRY {
-        return;
+        return false;
     }
     let done = format!("goto L_{};", hx(LOOP_EXIT));
-    let exit_branch = format!("if (cond(c, 0)) {}", done);
-    if !lines.iter().any(|(pc, stmt)| *pc == LOOP_EXIT_BRANCH && stmt == &exit_branch) {
-        return;
+    if !lines.iter().any(|(pc, stmt)| *pc == LOOP_EXIT_BRANCH && im.word(*pc) == B_EQ_LOOP_EXIT && stmt.ends_with(&done)) {
+        return false;
     }
     if !lines.iter().any(|(pc, _)| *pc == PARAM_GROUPS_LOAD && im.word(*pc) == LDR_X27_X19_96) {
-        return;
+        return false;
     }
     if let Some((pc, stmt)) = lines.iter_mut().find(|(pc, _)| *pc == PARAM_GROUP_DATA_LOAD) {
         if im.word(*pc) == LDR_X8_X27_X24 {
@@ -185,8 +188,10 @@ fn guard_material_param_groups(im: &Image, entry: i64, lines: &mut [(i64, String
                 "if (!c->x[27] || c->x[24] >= ((uint64_t)rd32(c->x[19] + 104ULL) << 4)) {} {}",
                 done, stmt
             );
+            return true;
         }
     }
+    false
 }
 
 /// [witchtime] #343: the model manager's init (f_7100bdb570) stores the new manager in its global (0x7104efdc30) and
@@ -194,21 +199,28 @@ fn guard_material_param_groups(im: &Image, entry: i64, lines: &mut [(i64, String
 /// thread registering a model in between (f_7100bdbd10) takes a model from the pool and allocates with the null
 /// allocator: a read of 0x0 in f_7100cd5160 while the title loads. Store the global after the call instead: until then
 /// such a caller finds no manager and returns, as it does before the init. Nothing f_7100bd0ce8 calls reads the global.
-fn guard_model_manager_publish(im: &Image, entry: i64, lines: &mut [(i64, String)]) {
+/// The call is found by its word and its callee (with Fn::fl its text also writes the flags back and reads them again).
+fn guard_model_manager_publish(im: &Image, entry: i64, lines: &mut [(i64, String)]) -> bool {
     const ENTRY: i64 = 0x7100bdb570;
     const PUBLISH: i64 = 0x7100bdb6a8;
     const INIT_CALL: i64 = 0x7100bdb6ac;
     const PUBLISH_STMT: &str = "{  uint64_t a = c->x[8] + 3120ULL; wr64(a, c->x[21]);  }";
-    const INIT_CALL_STMT: &str = "c->x[30] = 0x7100bdb6b0ULL; f_7100bd0ce8(c);";
+    const BL_INIT: u32 = 0x97ffd58f;
+    const INIT_CALL_STMT: &str = "c->x[30] = 0x7100bdb6b0ULL; ";
 
     if !im.b3 || entry != ENTRY {
-        return;
+        return false;
     }
-    let at = |pc: i64, stmt: &str| lines.iter().position(|(p, s)| *p == pc && s == stmt);
-    if let (Some(publish), Some(call)) = (at(PUBLISH, PUBLISH_STMT), at(INIT_CALL, INIT_CALL_STMT)) {
+    let publish = lines.iter().position(|(p, s)| *p == PUBLISH && s == PUBLISH_STMT);
+    let call = lines
+        .iter()
+        .position(|(p, s)| *p == INIT_CALL && im.word(*p) == BL_INIT && s.starts_with(INIT_CALL_STMT) && s.contains(" f_7100bd0ce8(c);"));
+    if let (Some(publish), Some(call)) = (publish, call) {
         lines[publish].1 = ";".to_string();
-        lines[call].1 = format!("{} wr64(0x7104efd000ULL + 3120ULL, c->x[21]);", INIT_CALL_STMT);
+        lines[call].1 = format!("{} wr64(0x7104efd000ULL + 3120ULL, c->x[21]);", lines[call].1);
+        return true;
     }
+    false
 }
 
 /// runtime/options_row.c OPTX_BASE: the page after main's image
@@ -628,7 +640,7 @@ fn cave_reachable(im: &Image, entry: i64) -> Vec<i64> {
     seen.into_iter().collect()
 }
 
-const TAILS: [&str; 6] = ["return;", "goto", "{ jt", "{ f_", "{ imp_", "{ h_"];
+const TAILS: [&str; 7] = ["return;", "goto", "{ jt", "{ f_", "{ imp_", "{ h_", "{ fl_out"];
 
 struct Ctx<'a> {
     im: &'a Image,
@@ -636,11 +648,12 @@ struct Ctx<'a> {
     eh: &'a EhInfo,
 }
 
-/// [witchtime] the port's edits of one function's statements: the guards, the UI and frame-rate sites, the frame counters
-fn port_edits(im: &Image, entry: i64, end: i64, lines: &mut Vec<(i64, String)>) {
-    guard_attachment_blend(im, entry, lines);
-    guard_material_param_groups(im, entry, lines);
-    guard_model_manager_publish(im, entry, lines);
+/// [witchtime] the port's edits of one function's statements: the guards, the UI and frame-rate sites, the frame counters.
+/// Returns how many of the guards applied (B3: 4 in all, GUARDS)
+fn port_edits(im: &Image, entry: i64, end: i64, lines: &mut Vec<(i64, String)>) -> usize {
+    let guards = guard_attachment_blend(im, entry, lines) as usize
+        + guard_material_param_groups(im, entry, lines) as usize
+        + guard_model_manager_publish(im, entry, lines) as usize;
     for (pc, stmt) in lines.iter_mut().filter(|_| im.b3) {
         if let Some(&(_, r)) = UI_SIZE_SITES.iter().find(|s| s.0 == *pc) {
             for (bits, f) in [("0x44a00000", "wt_ui_w_bits"), ("0x44340000", "wt_ui_h_bits")] {
@@ -667,10 +680,15 @@ fn port_edits(im: &Image, entry: i64, end: i64, lines: &mut Vec<(i64, String)>) 
             lines[i].1 = fps::patch_op(&s, &lines[i].1).unwrap_or_else(|e| panic!("{}", e));
         }
     }
+    guards
 }
 
-/// One function: (text, instruction count, words not translated, [(pad, entry)], (br sites, decoded sites, cases from the tables))
-fn lift_function(cx: &Ctx, plt: &mut Plt, env: &mut FullEnv, entry: i64) -> (String, usize, usize, Vec<(i64, i64)>, (usize, usize, bool)) {
+/// the guards' sites in B3: two attachment blends, the material loop (#322), the model manager (#343)
+const GUARDS: usize = 4;
+
+/// One function: (text, instruction count, words not translated, [(pad, entry)], (br sites, decoded sites, cases from the
+/// tables, guards applied))
+fn lift_function(cx: &Ctx, plt: &mut Plt, env: &mut FullEnv, entry: i64) -> (String, usize, usize, Vec<(i64, i64)>, (usize, usize, bool, usize)) {
     let im = cx.im;
     let is_cave = entry >= im.orig_text_end();
     if !is_cave {
@@ -678,19 +696,21 @@ fn lift_function(cx: &Ctx, plt: &mut Plt, env: &mut FullEnv, entry: i64) -> (Str
             // a PLT stub: a jump to the function it binds, or to the host import
             if shndx != 0 {
                 env.want(im.base + value as i64);
-                return (format!("void f_{}(Ctx *c) {{ f_{}(c); }}", hx(entry), hx(im.base + value as i64)), 0, 0, vec![], (0, 0, false));
+                return (format!("void f_{}(Ctx *c) {{ f_{}(c); }}", hx(entry), hx(im.base + value as i64)), 0, 0, vec![], (0, 0, false, 0));
             }
-            return (format!("void f_{}(Ctx *c) {{ host_import(c, {}); }}", hx(entry), sym), 0, 0, vec![], (0, 0, false));
+            return (format!("void f_{}(Ctx *c) {{ host_import(c, {}); }}", hx(entry), sym), 0, 0, vec![], (0, 0, false, 0));
         }
     }
     let (end, f, lines, bad) = if is_cave {
         let pcs = cave_reachable(im, entry);
         let mut f = Fn::new(im.orig_text_end(), im.text_end());
+        f.fl = super::local_flags();
         let (lines, bad) = lift_pcs(im, env, &mut f, &pcs, |_, _| None);
         (im.text_end(), f, lines, bad)
     } else {
         let end = extent(cx.starts, entry, im.orig_text_end());
         let mut f = Fn::new(entry, end);
+        f.fl = super::local_flags();
         let (lines, bad) = lift_lines(im, env, &mut f, |_, _| None);
         (end, f, lines, bad)
     };
@@ -712,6 +732,10 @@ fn lift_function(cx: &Ctx, plt: &mut Plt, env: &mut FullEnv, entry: i64) -> (Str
         if two { ", uint64_t rp" } else { "" },
         e
     );
+    if f.fl {
+        out += "\n  RcFlags fl = {c->N, c->Z, c->C, c->V};";
+    }
+    let spill = if f.fl { "fl_out(c, &fl); " } else { "" };
     if f.has_br {
         out += "\n  uint64_t jt = 0;";
     }
@@ -731,9 +755,7 @@ fn lift_function(cx: &Ctx, plt: &mut Plt, env: &mut FullEnv, entry: i64) -> (Str
     let census = if !is_cave && fps::census_on() { fps::sites(im, entry, end) } else { Vec::new() };
     let mut lines = lines;
     let lifted = if f.has_br { lines.clone() } else { Vec::new() };
-    if !is_cave {
-        port_edits(im, entry, end, &mut lines);
-    }
+    let guards = if is_cave { 0 } else { port_edits(im, entry, end, &mut lines) };
     let tables = if f.has_br && !is_cave {
         let edited: HashSet<i64> = lines.iter().zip(&lifted).filter(|(a, b)| a.1 != b.1).map(|(a, _)| a.0).collect();
         super::jumptable::decode(im, entry, &lines, &edited, pads)
@@ -753,9 +775,9 @@ fn lift_function(cx: &Ctx, plt: &mut Plt, env: &mut FullEnv, entry: i64) -> (Str
         }
     }
     if falls {
-        out += &format!("\n  f_{}(c); return;", hx(end));
+        out += &format!("\n  {}f_{}(c); return;", spill, hx(end));
     } else {
-        out += "\n  return;";
+        out += &format!("\n  {}return;", spill);
     }
     if f.has_br {
         out += "\nL_dispatch: switch (jt) {";
@@ -766,7 +788,7 @@ fn lift_function(cx: &Ctx, plt: &mut Plt, env: &mut FullEnv, entry: i64) -> (Str
         for pc in cases {
             out += &format!("\n  case 0x{}ULL: goto L_{};", hx(pc), hx(pc));
         }
-        out += "\n  default: call_indirect(c, jt); return; }";
+        out += &format!("\n  default: {}call_indirect(c, jt); return; }}", spill);
     }
     out += "\n}";
     if two {
@@ -781,7 +803,7 @@ fn lift_function(cx: &Ctx, plt: &mut Plt, env: &mut FullEnv, entry: i64) -> (Str
         env.want(end);
     }
     let n = lines.len();
-    let jt = (tables.sites, tables.decoded, tables.targets.is_some());
+    let jt = (tables.sites, tables.decoded, tables.targets.is_some(), guards);
     (out, n, bad.len(), pads.iter().map(|&lp| (lp, entry)).collect(), jt)
 }
 
@@ -869,18 +891,18 @@ pub fn lift_main(im: &Image, outdir: &Path, log: &mut dyn FnMut(String)) -> Resu
         buckets.entry((a - im.base) / BUCKET).or_default().push(a);
     }
     let jobs: Vec<(String, Vec<i64>)> = buckets.into_iter().map(|(b, e)| (format!("c_{:04x}.c", b), e)).collect();
-    let written: Vec<Result<(String, bool, Vec<(i64, i64)>, [usize; 4]), String>> = jobs
+    let written: Vec<Result<(String, bool, Vec<(i64, i64)>, [usize; 5]), String>> = jobs
         .par_iter()
         .map(|(name, entries)| {
             let (mut plt, mut env) = (Plt::new(), FullEnv::new(im, im.b3));
             let mut texts = Vec::with_capacity(entries.len());
             let mut resume = Vec::new();
-            let mut jt = [0usize; 4];
+            let mut jt = [0usize; 5];
             for &a in entries {
-                let (t, _, _, r, (sites, decoded, ok)) = lift_function(&cx, &mut plt, &mut env, a);
+                let (t, _, _, r, (sites, decoded, ok, guards)) = lift_function(&cx, &mut plt, &mut env, a);
                 texts.push(t);
                 resume.extend(r);
-                jt = [jt[0] + sites, jt[1] + decoded, jt[2] + (sites > 0) as usize, jt[3] + ok as usize];
+                jt = [jt[0] + sites, jt[1] + decoded, jt[2] + (sites > 0) as usize, jt[3] + ok as usize, jt[4] + guards];
             }
             let content = format!(
                 "/* generated by recomp_eh.py -- do not edit */\n#include \"runtime.h\"\n#include \"rt_ext.h\"\n#include \"funcs.h\"\n\n{}\n",
@@ -890,13 +912,13 @@ pub fn lift_main(im: &Image, outdir: &Path, log: &mut dyn FnMut(String)) -> Resu
             Ok((name.clone(), changed, resume, jt))
         })
         .collect();
-    let (mut files, mut changed, mut resume, mut jt) = (Vec::new(), 0, Vec::new(), [0usize; 4]);
+    let (mut files, mut changed, mut resume, mut jt) = (Vec::new(), 0, Vec::new(), [0usize; 5]);
     for r in written {
         let (name, ch, res, j) = r?;
         files.push(name);
         changed += ch as usize;
         resume.extend(res);
-        for k in 0..4 {
+        for k in 0..5 {
             jt[k] += j[k];
         }
     }
@@ -1003,6 +1025,16 @@ pub fn lift_main(im: &Image, outdir: &Path, log: &mut dyn FnMut(String)) -> Resu
         jt[2] - jt[3],
         if super::jumptable::on() { "" } else { " (WTBUILD_JUMP_TABLES=0)" }
     ));
+    if im.b3 {
+        // a guard whose site no longer matches the lifted text is silent otherwise (#322 came back that way once)
+        log(format!(
+            "port guards: {} of {} applied{}; flags {}",
+            jt[4],
+            GUARDS,
+            if jt[4] == GUARDS { "" } else { " -- WARNING: a guarded crash (#322, #343) can come back" },
+            if super::local_flags() { "in locals (WTBUILD_NZCV_LOCAL=0: on Ctx)" } else { "on Ctx (WTBUILD_NZCV_LOCAL=0)" }
+        ));
+    }
     log(format!(
         "resume entries: {} landing pads ({} pads of the tables are in no lifted function), {} functions through nro_catch_call",
         first.len(),
@@ -1235,12 +1267,15 @@ mod tests {
         assert!(t.starts_with(&format!("text {:x}\n", im.text_size)));
     }
 
-    #[test]
-    fn guard_material_param_groups_guards_only_matching_b3_site() {
-        let mut patches = HashMap::new();
-        patches.insert(0x7100bcd48c, 0xf940327b);
-        patches.insert(0x7100bcd490, 0xf8786b68);
-        let mk_image = |b3: bool| Image {
+    /// an image of the given words (patches) and the statements the lifter makes of them, the flags on Ctx or in locals
+    fn guard_site(words: &[(i64, u32)], b3: bool, fl: bool, entry: i64, end: i64) -> (Image, Vec<(i64, String)>) {
+        struct Plain;
+        impl CallEnv for Plain {
+            fn call(&mut self, target: i64) -> String {
+                format!("f_{}(c);", hx(target))
+            }
+        }
+        let im = Image {
             img: Vec::new(),
             base: 0x7100000000,
             file_off: 0,
@@ -1252,71 +1287,78 @@ mod tests {
             pltrelsz: 0,
             symtab: 0,
             strtab: 0,
-            patches: patches.clone(),
+            patches: words.iter().cloned().collect(),
             fps_counters: std::collections::HashSet::new(),
             b3,
         };
-        let orig = "{  uint64_t a = c->x[27] + ((uint64_t)c->x[24]); c->x[8] = (uint64_t)(rd64(a));  }";
-        let mk_lines = || {
-            vec![
-                (0x7100bcd488, "if (cond(c, 0)) goto L_7100bcd518;".to_string()),
-                (0x7100bcd48c, "{  uint64_t a = c->x[19] + 96ULL; c->x[27] = (uint64_t)(rd64(a));  }".to_string()),
-                (0x7100bcd490, orig.to_string()),
-            ]
-        };
-
-        let mut lines = mk_lines();
-        guard_material_param_groups(&mk_image(true), 0x7100bcd2e8, &mut lines);
-        assert_eq!(
-            lines[2].1,
-            format!("if (!c->x[27] || c->x[24] >= ((uint64_t)rd32(c->x[19] + 104ULL) << 4)) goto L_7100bcd518; {}", orig)
-        );
-
-        let mut non_b3 = mk_lines();
-        guard_material_param_groups(&mk_image(false), 0x7100bcd2e8, &mut non_b3);
-        assert_eq!(non_b3[2].1, orig);
-
-        let mut wrong_entry = mk_lines();
-        guard_material_param_groups(&mk_image(true), 0x7100bcd2ec, &mut wrong_entry);
-        assert_eq!(wrong_entry[2].1, orig);
+        let mut f = Fn::new(entry, end);
+        f.fl = fl;
+        let lines = words.iter().map(|&(pc, w)| (pc, f.lift(&mut Plain, w, pc).unwrap_or_else(|_| panic!("{:08x}", w)))).collect();
+        (im, lines)
     }
 
+    /// #322: the guard finds its site in the lifted text whether the flags are on Ctx or in locals (`if (cond(c, 0))`
+    /// became `if (cond_f(&fl, 0))`, which a text match missed)
+    #[test]
+    fn guard_material_param_groups_guards_only_matching_b3_site() {
+        let words = [(0x7100bcd488, 0x54000480), (0x7100bcd48c, 0xf940327b), (0x7100bcd490, 0xf8786b68)];
+        for fl in [false, true] {
+            let (im, mut lines) = guard_site(&words, true, fl, 0x7100bcd2e8, 0x7100bcd600);
+            let orig = lines[2].1.clone();
+            assert_eq!(orig, "{  uint64_t a = c->x[27] + ((uint64_t)c->x[24]); c->x[8] = (uint64_t)(rd64(a));  }");
+            assert!(lines[0].1.contains(if fl { "cond_f(&fl, 0)" } else { "cond(c, 0)" }), "{}", lines[0].1);
+            assert!(guard_material_param_groups(&im, 0x7100bcd2e8, &mut lines));
+            assert_eq!(
+                lines[2].1,
+                format!("if (!c->x[27] || c->x[24] >= ((uint64_t)rd32(c->x[19] + 104ULL) << 4)) goto L_7100bcd518; {}", orig)
+            );
+
+            let (im, mut non_b3) = guard_site(&words, false, fl, 0x7100bcd2e8, 0x7100bcd600);
+            assert!(!guard_material_param_groups(&im, 0x7100bcd2e8, &mut non_b3));
+            assert_eq!(non_b3[2].1, orig);
+
+            let (im, mut wrong_entry) = guard_site(&words, true, fl, 0x7100bcd2e8, 0x7100bcd600);
+            assert!(!guard_material_param_groups(&im, 0x7100bcd2ec, &mut wrong_entry));
+            assert_eq!(wrong_entry[2].1, orig);
+
+            // another exit branch (b.ne): not the loop the guard knows
+            let (im, mut other) = guard_site(&[(0x7100bcd488, 0x54000481), words[1], words[2]], true, fl, 0x7100bcd2e8, 0x7100bcd600);
+            assert!(!guard_material_param_groups(&im, 0x7100bcd2e8, &mut other));
+            assert_eq!(other[2].1, orig);
+        }
+    }
+
+    /// #343, in both flag modes: with the flags in locals the call also writes them back and reads them again
     #[test]
     fn guard_model_manager_publish_stores_the_global_after_the_init() {
-        let mk_image = |b3: bool| Image {
-            img: Vec::new(),
-            base: 0x7100000000,
-            file_off: 0,
-            text_size: 0x1323400,
-            orig_text_size: 0x1323400,
-            rela: 0,
-            relasz: 0,
-            jmprel: 0,
-            pltrelsz: 0,
-            symtab: 0,
-            strtab: 0,
-            patches: HashMap::new(),
-            fps_counters: std::collections::HashSet::new(),
-            b3,
-        };
-        let publish = "{  uint64_t a = c->x[8] + 3120ULL; wr64(a, c->x[21]);  }";
-        let call = "c->x[30] = 0x7100bdb6b0ULL; f_7100bd0ce8(c);";
-        let mk_lines = || vec![(0x7100bdb6a8, publish.to_string()), (0x7100bdb6ac, call.to_string())];
+        let words = [(0x7100bdb6a8, 0xf9061915), (0x7100bdb6ac, 0x97ffd58f)];
+        for fl in [false, true] {
+            let (im, mut lines) = guard_site(&words, true, fl, 0x7100bdb570, 0x7100bdb700);
+            let call = lines[1].1.clone();
+            assert_eq!(lines[0].1, "{  uint64_t a = c->x[8] + 3120ULL; wr64(a, c->x[21]);  }");
+            assert_eq!(
+                call,
+                if fl {
+                    "c->x[30] = 0x7100bdb6b0ULL; fl_out(c, &fl); f_7100bd0ce8(c); fl_in(c, &fl);"
+                } else {
+                    "c->x[30] = 0x7100bdb6b0ULL; f_7100bd0ce8(c);"
+                }
+            );
+            assert!(guard_model_manager_publish(&im, 0x7100bdb570, &mut lines));
+            assert_eq!(lines[0].1, ";");
+            assert_eq!(lines[1].1, format!("{} wr64(0x7104efd000ULL + 3120ULL, c->x[21]);", call));
 
-        let mut lines = mk_lines();
-        guard_model_manager_publish(&mk_image(true), 0x7100bdb570, &mut lines);
-        assert_eq!(lines[0].1, ";");
-        assert_eq!(lines[1].1, format!("{} wr64(0x7104efd000ULL + 3120ULL, c->x[21]);", call));
+            let (im, mut non_b3) = guard_site(&words, false, fl, 0x7100bdb570, 0x7100bdb700);
+            let expected = non_b3.clone();
+            assert!(!guard_model_manager_publish(&im, 0x7100bdb570, &mut non_b3));
+            assert_eq!(non_b3, expected);
 
-        let mut non_b3 = mk_lines();
-        guard_model_manager_publish(&mk_image(false), 0x7100bdb570, &mut non_b3);
-        assert_eq!(non_b3, mk_lines());
-
-        let mut other_call = mk_lines();
-        other_call[1].1 = "c->x[30] = 0x7100bdb6b0ULL; f_7100bd0cec(c);".to_string();
-        let expected = other_call.clone();
-        guard_model_manager_publish(&mk_image(true), 0x7100bdb570, &mut other_call);
-        assert_eq!(other_call, expected);
+            let (im, mut other_call) = guard_site(&words, true, fl, 0x7100bdb570, 0x7100bdb700);
+            other_call[1].1 = other_call[1].1.replace("f_7100bd0ce8", "f_7100bd0cec");
+            let expected = other_call.clone();
+            assert!(!guard_model_manager_publish(&im, 0x7100bdb570, &mut other_call));
+            assert_eq!(other_call, expected);
+        }
     }
 
     #[test]
@@ -1420,7 +1462,7 @@ mod tests {
         assert!(!all_c.contains(&format!("L_{}:", hx(lit_tpidr))));
         assert!(all_c.contains(&format!("rdv(0x{}ULL, 4)", hx(lit_float))));
         assert!(all_c.contains(&format!("f_{}(c);", hx(cave2_entry))));
-        assert!(all_c.contains(&format!("{{ f_{}(c); return; }}", hx(mid_return))));
+        assert!(all_c.contains(&format!("f_{}(c); return; }}", hx(mid_return))));
         // Original .text functions stop at orig_text_end (never bleed into cave1)
         assert_eq!(all_c.matches(&format!("L_{}:", hx(cave1))).count(), 1);
         // Cave 2 emits `goto L_<cave2_entry>;` because cave2_pre < cave2_entry is reachable

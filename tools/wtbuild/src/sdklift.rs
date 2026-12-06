@@ -318,7 +318,7 @@ impl CallEnv for Env<'_> {
     }
 }
 
-const TAILS: [&str; 7] = ["return;", "goto", "{ jt", "{ f_", "{ sdk_host_call", "{ sdk_trap_call", "{ sdk_longjmp"];
+const TAILS: [&str; 8] = ["return;", "goto", "{ jt", "{ f_", "{ sdk_host_call", "{ sdk_trap_call", "{ sdk_longjmp", "{ fl_out"];
 
 /// Text addresses materialised by ADRP+ADD / ADR inside [entry, end) that are function starts.
 fn scan_code_refs(sdk: &Sdk, entry: i64, end: i64) -> Vec<i64> {
@@ -459,6 +459,7 @@ fn lift_function(env: &mut Env, starts: &[i64], entry: i64) -> (String, usize, V
     let im = &env.sdk.im;
     let end = extent(starts, entry, im.text_end());
     let mut f = Fn::new(entry, end);
+    f.fl = crate::lifter::local_flags();
     let (mut lines, mut bad) = (Vec::new(), Vec::new());
     let mut pc = entry;
     let mut last_noreturn = false;
@@ -481,6 +482,10 @@ fn lift_function(env: &mut Env, starts: &[i64], entry: i64) -> (String, usize, V
     }
     let e = hx(entry);
     let mut out = format!("static void f_{}(Ctx *c) {{\n  c->fn = 0x{}ULL;", e, e);
+    if f.fl {
+        out += "\n  RcFlags fl = {c->N, c->Z, c->C, c->V};";
+    }
+    let spill = if f.fl { "fl_out(c, &fl); " } else { "" };
     if f.has_br {
         out += "\n  uint64_t jt = 0;";
     }
@@ -495,9 +500,9 @@ fn lift_function(env: &mut Env, starts: &[i64], entry: i64) -> (String, usize, V
     }
     if falls {
         env.want(end);
-        out += &format!("\n  f_{}(c); return;", hx(end));
+        out += &format!("\n  {}f_{}(c); return;", spill, hx(end));
     } else {
-        out += "\n  return;";
+        out += &format!("\n  {}return;", spill);
     }
     let tables = jumptable::decode(im, entry, &lines, &HashSet::new(), &[]);
     if f.has_br {
@@ -509,7 +514,7 @@ fn lift_function(env: &mut Env, starts: &[i64], entry: i64) -> (String, usize, V
         for pc in cases {
             out += &format!("\n  case 0x{}ULL: goto L_{};", hx(pc), hx(pc));
         }
-        out += "\n  default: call_indirect(c, jt); return; }";
+        out += &format!("\n  default: {}call_indirect(c, jt); return; }}", spill);
     }
     out += "\n}";
     let has_svc = lines.iter().any(|(_, s)| s.contains("guest_svc"));

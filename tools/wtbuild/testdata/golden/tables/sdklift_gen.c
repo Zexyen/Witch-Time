@@ -28,8 +28,9 @@ static void f_75000005a4(Ctx *c);
 
 static void f_7500000874(Ctx *c) {
   c->fn = (SDK_BASE + 0x00000874ULL);
-L_7500000874: c->x[8] = (uint32_t)(logic32(c, (uint32_t)c->x[1] & 0x3fULL));
-L_7500000878: if (cond(c, 0)) goto L_75000008b0;
+  RcFlags fl = {c->N, c->Z, c->C, c->V};
+L_7500000874: c->x[8] = (uint32_t)(logic32_f(&fl, (uint32_t)c->x[1] & 0x3fULL));
+L_7500000878: if (cond_f(&fl, 0)) goto L_75000008b0;
 L_750000087c: c->x[9] = (uint64_t)((SDK_BASE + 0x00012000ULL));
 L_7500000880: { float t = fnan32((float)0.5); vzero(&c->v[2]); c->v[2].f[0] = t; }
 L_7500000884: {  uint64_t a = c->x[9] + 344ULL; c->v[3] = rdv(a, 8);  }
@@ -38,21 +39,22 @@ L_750000088c: { double t = (double)c->v[1].f[0]; vzero(&c->v[4]); c->v[4].df[0] 
 L_7500000890: { double t = fnan64(fma(c->v[0].df[0], c->v[3].df[0], c->v[4].df[0])); vzero(&c->v[0]); c->v[0].df[0] = t; }
 L_7500000894: { float t = (float)(uint32_t)c->x[9]; vzero(&c->v[4]); c->v[4].f[0] = t; }
 L_7500000898: c->x[9] = (uint32_t)((uint32_t)c->x[9] + 1ULL);
-L_750000089c: (void)(adds32(c, (uint32_t)c->x[8], ~((uint32_t)c->x[9]), 1));
+L_750000089c: (void)(adds32_f(&fl, (uint32_t)c->x[8], ~((uint32_t)c->x[9]), 1));
 L_75000008a0: c->x[10] = (uint64_t)(f2s64(trunc((double)c->v[0].df[0])));
 L_75000008a4: { float t = fnan32(fmaf(c->v[1].f[0], c->v[2].f[0], c->v[4].f[0])); vzero(&c->v[1]); c->v[1].f[0] = t; }
 L_75000008a8: c->x[0] = (uint64_t)(c->x[0] + c->x[10]);
-L_75000008ac: if (cond(c, 1)) goto L_750000088c;
+L_75000008ac: if (cond_f(&fl, 1)) goto L_750000088c;
 L_75000008b0: c->x[8] = (uint64_t)(f2s64(trunc((double)c->v[0].df[0])));
 L_75000008b4: c->x[9] = (uint64_t)(f2s64(trunc((double)c->v[1].f[0])));
 L_75000008b8: c->x[8] = (uint64_t)(c->x[0] + c->x[8]);
 L_75000008bc: c->x[0] = (uint64_t)(c->x[8] + c->x[9]);
-L_75000008c0: return;
-  return;
+L_75000008c0: { fl_out(c, &fl); return; }
+  fl_out(c, &fl); return;
 }
 
 static void f_7500004ecc(Ctx *c) {
   c->fn = (SDK_BASE + 0x00004eccULL);
+  RcFlags fl = {c->N, c->Z, c->C, c->V};
 L_7500004ecc: { c->x[31] += (uint64_t)-80LL; uint64_t a = c->x[31] + (uint64_t)0LL; wrv(a, &c->v[11], 8); wrv(a + 8, &c->v[10], 8);  }
 L_7500004ed0: {  uint64_t a = c->x[31] + (uint64_t)16LL; wrv(a, &c->v[9], 8); wrv(a + 8, &c->v[8], 8);  }
 L_7500004ed4: {  uint64_t a = c->x[31] + (uint64_t)32LL; wr64(a, c->x[29]); wr64(a + 8, c->x[30]);  }
@@ -63,7 +65,7 @@ L_7500004ee4: { float t = fnan32(c->v[1].f[0]); vzero(&c->v[8]); c->v[8].f[0] = 
 L_7500004ee8: { double t = fnan64(c->v[0].df[0]); vzero(&c->v[9]); c->v[9].df[0] = t; }
 L_7500004eec: c->x[19] = (uint64_t)(0ULL | c->x[1]);
 L_7500004ef0: c->x[20] = (uint64_t)(0ULL | c->x[0]);
-L_7500004ef4: c->x[30] = (SDK_BASE + 0x00004ef8ULL); sdk_host_call(c, 0);
+L_7500004ef4: c->x[30] = (SDK_BASE + 0x00004ef8ULL); fl_out(c, &fl); sdk_host_call(c, 0); fl_in(c, &fl);
 L_7500004ef8: c->x[9] = (uint64_t)(c->x[20] + (uint64_t)((uint64_t)(int64_t)(int32_t)c->x[0]));
 L_7500004efc: { double t = fnan64((double)7.0); vzero(&c->v[1]); c->v[1].df[0] = t; }
 L_7500004f00: c->x[11] = (uint32_t)(0x49ULL);
@@ -71,14 +73,14 @@ L_7500004f04: c->x[8] = (uint64_t)(c->x[19] ^ (c->x[9] << 3));
 L_7500004f08: c->x[11] = (uint64_t)(c->x[9] ^ c->x[11]);
 L_7500004f0c: { double t = (double)(uint32_t)c->x[8]; vzero(&c->v[0]); c->v[0].df[0] = t; }
 L_7500004f10: c->x[10] = (uint64_t)(c->x[8] + 93ULL);
-L_7500004f14: c->x[12] = (uint32_t)(logic32(c, (uint32_t)c->x[10] & 0x3fULL));
+L_7500004f14: c->x[12] = (uint32_t)(logic32_f(&fl, (uint32_t)c->x[10] & 0x3fULL));
 L_7500004f18: { double t = fnan64(c->v[0].df[0] / c->v[1].df[0]); vzero(&c->v[0]); c->v[0].df[0] = t; }
 L_7500004f1c: { float t = fnan32((float)-1.0); vzero(&c->v[1]); c->v[1].f[0] = t; }
 L_7500004f20: { float t = fnan32(c->v[8].f[0] + c->v[1].f[0]); vzero(&c->v[10]); c->v[10].f[0] = t; }
 L_7500004f24: { double t = fnan64(c->v[9].df[0] + c->v[0].df[0]); vzero(&c->v[9]); c->v[9].df[0] = t; }
 L_7500004f28: { double t = fnan64((double)0.75); vzero(&c->v[0]); c->v[0].df[0] = t; }
 L_7500004f2c: { double t = fnan64(c->v[9].df[0] * c->v[0].df[0]); vzero(&c->v[11]); c->v[11].df[0] = t; }
-L_7500004f30: if (cond(c, 0)) goto L_7500004f74;
+L_7500004f30: if (cond_f(&fl, 0)) goto L_7500004f74;
 L_7500004f34: { float t = fnan32(c->v[10].f[0]); vzero(&c->v[0]); c->v[0].f[0] = t; }
 L_7500004f38: { double t = fnan64(c->v[11].df[0]); vzero(&c->v[3]); c->v[3].df[0] = t; }
 L_7500004f3c: c->x[14] = (uint64_t)((SDK_BASE + 0x00012000ULL));
@@ -89,11 +91,11 @@ L_7500004f4c: { double t = (double)c->v[0].f[0]; vzero(&c->v[4]); c->v[4].df[0] 
 L_7500004f50: { double t = fnan64(fma(c->v[3].df[0], c->v[2].df[0], c->v[4].df[0])); vzero(&c->v[3]); c->v[3].df[0] = t; }
 L_7500004f54: { float t = (float)(uint32_t)c->x[13]; vzero(&c->v[4]); c->v[4].f[0] = t; }
 L_7500004f58: c->x[13] = (uint32_t)((uint32_t)c->x[13] + 1ULL);
-L_7500004f5c: (void)(adds32(c, (uint32_t)c->x[12], ~((uint32_t)c->x[13]), 1));
+L_7500004f5c: (void)(adds32_f(&fl, (uint32_t)c->x[12], ~((uint32_t)c->x[13]), 1));
 L_7500004f60: c->x[14] = (uint64_t)(f2s64(trunc((double)c->v[3].df[0])));
 L_7500004f64: { float t = fnan32(fmaf(c->v[0].f[0], c->v[1].f[0], c->v[4].f[0])); vzero(&c->v[0]); c->v[0].f[0] = t; }
 L_7500004f68: c->x[11] = (uint64_t)(c->x[11] + c->x[14]);
-L_7500004f6c: if (cond(c, 1)) goto L_7500004f4c;
+L_7500004f6c: if (cond_f(&fl, 1)) goto L_7500004f4c;
 L_7500004f70: goto L_7500004f7c;
 L_7500004f74: c->x[14] = (uint64_t)(f2s64(trunc((double)c->v[11].df[0])));
 L_7500004f78: { float t = fnan32(c->v[10].f[0]); vzero(&c->v[0]); c->v[0].f[0] = t; }
@@ -105,7 +107,7 @@ L_7500004f8c: c->x[9] = (uint64_t)(c->x[9] + c->x[11]);
 L_7500004f90: c->x[19] = (uint64_t)(c->x[9] + c->x[12]);
 L_7500004f94: c->x[9] = (uint32_t)(0x1dULL);
 L_7500004f98: c->x[20] = (uint64_t)(c->x[19] ^ c->x[9]);
-L_7500004f9c: c->x[30] = (SDK_BASE + 0x00004fa0ULL); sdk_host_call(c, 0);
+L_7500004f9c: c->x[30] = (SDK_BASE + 0x00004fa0ULL); fl_out(c, &fl); sdk_host_call(c, 0); fl_in(c, &fl);
 L_7500004fa0: c->x[20] = (uint64_t)(c->x[20] + (uint64_t)((uint64_t)(int64_t)(int32_t)c->x[0]));
 L_7500004fa4: { double t = fnan64((double)7.0); vzero(&c->v[1]); c->v[1].df[0] = t; }
 L_7500004fa8: c->x[9] = (uint32_t)(0x2bULL);
@@ -119,7 +121,7 @@ L_7500004fc4: { float t = fnan32(c->v[10].f[0] + c->v[1].f[0]); vzero(&c->v[1]);
 L_7500004fc8: { double t = fnan64(c->v[11].df[0] + c->v[0].df[0]); vzero(&c->v[11]); c->v[11].df[0] = t; }
 L_7500004fcc: { double t = fnan64((double)0.75); vzero(&c->v[0]); c->v[0].df[0] = t; }
 L_7500004fd0: { double t = fnan64(c->v[11].df[0] * c->v[0].df[0]); vzero(&c->v[0]); c->v[0].df[0] = t; }
-L_7500004fd4: c->x[30] = (SDK_BASE + 0x00004fd8ULL); f_750000f558(c);
+L_7500004fd4: c->x[30] = (SDK_BASE + 0x00004fd8ULL); fl_out(c, &fl); f_750000f558(c); fl_in(c, &fl);
 L_7500004fd8: c->x[8] = (uint64_t)(f2s64(trunc((double)c->v[10].f[0])));
 L_7500004fdc: c->x[9] = (uint64_t)(f2s64(trunc((double)c->v[8].f[0])));
 L_7500004fe0: c->x[10] = (uint64_t)(f2s64(trunc((double)c->v[9].df[0])));
@@ -135,12 +137,13 @@ L_7500005004: {  uint64_t a = c->x[31] + 48ULL; c->x[21] = (uint64_t)(rd64(a)); 
 L_7500005008: {  uint64_t a = c->x[31] + (uint64_t)32LL; uint64_t t1 = rd64(a), t2 = rd64(a + 8); c->x[29] = (uint64_t)(t1); c->x[30] = (uint64_t)(t2);  }
 L_750000500c: {  uint64_t a = c->x[31] + (uint64_t)16LL; V128 t1 = rdv(a, 8), t2 = rdv(a + 8, 8); c->v[9] = t1; c->v[8] = t2;  }
 L_7500005010: {  uint64_t a = c->x[31] + (uint64_t)0LL; V128 t1 = rdv(a, 8), t2 = rdv(a + 8, 8); c->v[11] = t1; c->v[10] = t2; c->x[31] += (uint64_t)80LL; }
-L_7500005014: return;
-  return;
+L_7500005014: { fl_out(c, &fl); return; }
+  fl_out(c, &fl); return;
 }
 
 static void f_7500005098(Ctx *c) {
   c->fn = (SDK_BASE + 0x00005098ULL);
+  RcFlags fl = {c->N, c->Z, c->C, c->V};
 L_7500005098: c->x[8] = (uint64_t)(0x6c73ULL);
 L_750000509c: { uint64_t s = c->x[1]; uint64_t bot = (0 & ~0xffffffffffffffffULL) | (ror64(s, 14) & 0xffffffffffffffffULL); uint64_t top = 0; c->x[9] = (uint64_t)((top & ~0x3ffffffffffffULL) | (bot & 0x3ffffffffffffULL)); }
 L_75000050a0: c->x[11] = (uint64_t)(f2s64(trunc((double)c->v[0].df[0])));
@@ -173,110 +176,114 @@ L_7500005108: c->x[9] = (uint64_t)(c->x[10] ^ (c->x[9] << 4));
 L_750000510c: c->x[8] = (uint64_t)(c->x[9] ^ c->x[8]);
 L_7500005110: c->x[9] = (uint64_t)(c->x[12] + c->x[11]);
 L_7500005114: c->x[0] = (uint64_t)(c->x[9] + c->x[8]);
-L_7500005118: return;
-  return;
+L_7500005118: { fl_out(c, &fl); return; }
+  fl_out(c, &fl); return;
 }
 
 static void f_750001102c(Ctx *c) {
   c->fn = (SDK_BASE + 0x0001102cULL);
+  RcFlags fl = {c->N, c->Z, c->C, c->V};
 L_750001102c: { c->x[31] += (uint64_t)-32LL; uint64_t a = c->x[31] + (uint64_t)0LL; wr64(a, c->x[29]); wr64(a + 8, c->x[30]);  }
 L_7500011030: {  uint64_t a = c->x[31] + 16ULL; wr64(a, c->x[19]);  }
 L_7500011034: c->x[29] = (uint64_t)(c->x[31] + 0ULL);
 L_7500011038: c->x[19] = (uint32_t)(0U | (uint32_t)c->x[0]);
 L_750001103c: c->x[0] = (uint32_t)((uint32_t)c->x[0] + 1ULL);
-L_7500011040: c->x[30] = (SDK_BASE + 0x00011044ULL); sdk_host_call(c, 1);
+L_7500011040: c->x[30] = (SDK_BASE + 0x00011044ULL); fl_out(c, &fl); sdk_host_call(c, 1); fl_in(c, &fl);
 L_7500011044: c->x[0] = (uint32_t)((uint32_t)c->x[19] - 1ULL);
-L_7500011048: c->x[30] = (SDK_BASE + 0x0001104cULL); sdk_host_call(c, 1);
+L_7500011048: c->x[30] = (SDK_BASE + 0x0001104cULL); fl_out(c, &fl); sdk_host_call(c, 1); fl_in(c, &fl);
 L_750001104c: c->x[8] = (uint32_t)((uint32_t)c->x[19] + ((uint32_t)c->x[19] << 1));
 L_7500011050: { uint32_t s = (uint32_t)c->x[8]; uint32_t bot = (0 & ~0xfffffffeULL) | (ror32(s, 31) & 0xfffffffeULL); uint32_t top = 0; c->x[0] = (uint32_t)((top & ~0xffffffffULL) | (bot & 0xffffffffULL)); }
 L_7500011054: {  uint64_t a = c->x[31] + 16ULL; c->x[19] = (uint64_t)(rd64(a));  }
 L_7500011058: {  uint64_t a = c->x[31] + (uint64_t)0LL; uint64_t t1 = rd64(a), t2 = rd64(a + 8); c->x[29] = (uint64_t)(t1); c->x[30] = (uint64_t)(t2); c->x[31] += (uint64_t)32LL; }
-L_750001105c: return;
-  return;
+L_750001105c: { fl_out(c, &fl); return; }
+  fl_out(c, &fl); return;
 }
 
 static void f_7500000028(Ctx *c) {
   c->fn = (SDK_BASE + 0x00000028ULL);
+  RcFlags fl = {c->N, c->Z, c->C, c->V};
 L_7500000028: { c->x[31] += (uint64_t)-32LL; uint64_t a = c->x[31] + (uint64_t)0LL; wr64(a, c->x[29]); wr64(a + 8, c->x[30]);  }
 L_750000002c: {  uint64_t a = c->x[31] + 16ULL; wr64(a, c->x[19]);  }
 L_7500000030: c->x[29] = (uint64_t)(c->x[31] + 0ULL);
-L_7500000034: (void)(adds32(c, (uint32_t)c->x[0], ~(uint32_t)4ULL, 1));
-L_7500000038: if (cond(c, 10)) goto L_7500000050;
-L_750000003c: c->x[30] = (SDK_BASE + 0x00000040ULL); sdk_host_call(c, 1);
+L_7500000034: (void)(adds32_f(&fl, (uint32_t)c->x[0], ~(uint32_t)4ULL, 1));
+L_7500000038: if (cond_f(&fl, 10)) goto L_7500000050;
+L_750000003c: c->x[30] = (SDK_BASE + 0x00000040ULL); fl_out(c, &fl); sdk_host_call(c, 1); fl_in(c, &fl);
 L_7500000040: c->x[0] = (uint32_t)(0U | 0U);
 L_7500000044: {  uint64_t a = c->x[31] + 16ULL; c->x[19] = (uint64_t)(rd64(a));  }
 L_7500000048: {  uint64_t a = c->x[31] + (uint64_t)0LL; uint64_t t1 = rd64(a), t2 = rd64(a + 8); c->x[29] = (uint64_t)(t1); c->x[30] = (uint64_t)(t2); c->x[31] += (uint64_t)32LL; }
-L_750000004c: return;
+L_750000004c: { fl_out(c, &fl); return; }
 L_7500000050: c->x[19] = (uint32_t)(0U | (uint32_t)c->x[0]);
 L_7500000054: c->x[0] = (uint32_t)(0x4ULL);
-L_7500000058: c->x[30] = (SDK_BASE + 0x0000005cULL); sdk_host_call(c, 2);
+L_7500000058: c->x[30] = (SDK_BASE + 0x0000005cULL); fl_out(c, &fl); sdk_host_call(c, 2); fl_in(c, &fl);
 L_750000005c: {  uint64_t a = c->x[0] + 0ULL; wr32(a, (uint32_t)c->x[19]);  }
 L_7500000060: c->x[1] = (uint64_t)((SDK_BASE + 0x0031c000ULL));
 L_7500000064: c->x[2] = (uint64_t)(0ULL | 0ULL);
 L_7500000068: {  uint64_t a = c->x[1] + 1624ULL; c->x[1] = (uint64_t)(rd64(a));  }
-L_750000006c: c->x[30] = (SDK_BASE + 0x00000070ULL); sdk_host_call(c, 3);
-L_7500000070: c->x[30] = (SDK_BASE + 0x00000074ULL); sdk_host_call(c, 4);
+L_750000006c: c->x[30] = (SDK_BASE + 0x00000070ULL); fl_out(c, &fl); sdk_host_call(c, 3); fl_in(c, &fl);
+L_7500000070: c->x[30] = (SDK_BASE + 0x00000074ULL); fl_out(c, &fl); sdk_host_call(c, 4); fl_in(c, &fl);
 L_7500000074: {  uint64_t a = c->x[0] + 0ULL; c->x[8] = (uint64_t)(rd32(a));  }
 L_7500000078: { uint32_t s = (uint32_t)c->x[8]; uint32_t bot = (0 & ~0xfffffffeULL) | (ror32(s, 31) & 0xfffffffeULL); uint32_t top = 0; c->x[19] = (uint32_t)((top & ~0xffffffffULL) | (bot & 0xffffffffULL)); }
-L_750000007c: c->x[30] = (SDK_BASE + 0x00000080ULL); sdk_host_call(c, 5);
+L_750000007c: c->x[30] = (SDK_BASE + 0x00000080ULL); fl_out(c, &fl); sdk_host_call(c, 5); fl_in(c, &fl);
 L_7500000080: c->x[0] = (uint32_t)(0U | (uint32_t)c->x[19]);
 L_7500000084: goto L_7500000044;
-  return;
+  fl_out(c, &fl); return;
 }
 
 static void f_75000004b4(Ctx *c) {
   c->fn = (SDK_BASE + 0x000004b4ULL);
+  RcFlags fl = {c->N, c->Z, c->C, c->V};
 L_75000004b4: { c->x[31] += (uint64_t)-32LL; uint64_t a = c->x[31] + (uint64_t)0LL; wr64(a, c->x[29]); wr64(a + 8, c->x[30]);  }
 L_75000004b8: {  uint64_t a = c->x[31] + (uint64_t)16LL; wr64(a, c->x[20]); wr64(a + 8, c->x[19]);  }
 L_75000004bc: c->x[29] = (uint64_t)(c->x[31] + 0ULL);
 L_75000004c0: c->x[19] = (uint32_t)(0U | (uint32_t)c->x[0]);
 L_75000004c4: if (((c->x[0] >> 0) & 1) != 0) goto L_75000004ec;
 L_75000004c8: c->x[0] = (uint32_t)(0U | (uint32_t)c->x[19]);
-L_75000004cc: c->x[30] = (SDK_BASE + 0x000004d0ULL); sdk_host_call(c, 1);
+L_75000004cc: c->x[30] = (SDK_BASE + 0x000004d0ULL); fl_out(c, &fl); sdk_host_call(c, 1); fl_in(c, &fl);
 L_75000004d0: c->x[20] = (uint32_t)(0U | (uint32_t)c->x[19]);
 L_75000004d4: c->x[0] = (uint32_t)(0U | (uint32_t)c->x[19]);
-L_75000004d8: c->x[30] = (SDK_BASE + 0x000004dcULL); sdk_host_call(c, 1);
+L_75000004d8: c->x[30] = (SDK_BASE + 0x000004dcULL); fl_out(c, &fl); sdk_host_call(c, 1); fl_in(c, &fl);
 L_75000004dc: c->x[0] = (uint32_t)(0U | (uint32_t)c->x[20]);
 L_75000004e0: {  uint64_t a = c->x[31] + (uint64_t)16LL; uint64_t t1 = rd64(a), t2 = rd64(a + 8); c->x[20] = (uint64_t)(t1); c->x[19] = (uint64_t)(t2);  }
 L_75000004e4: {  uint64_t a = c->x[31] + (uint64_t)0LL; uint64_t t1 = rd64(a), t2 = rd64(a + 8); c->x[29] = (uint64_t)(t1); c->x[30] = (uint64_t)(t2); c->x[31] += (uint64_t)32LL; }
-L_75000004e8: return;
+L_75000004e8: { fl_out(c, &fl); return; }
 L_75000004ec: c->x[0] = (uint32_t)(0x8ULL);
-L_75000004f0: c->x[30] = (SDK_BASE + 0x000004f4ULL); sdk_host_call(c, 2);
+L_75000004f0: c->x[30] = (SDK_BASE + 0x000004f4ULL); fl_out(c, &fl); sdk_host_call(c, 2); fl_in(c, &fl);
 L_75000004f4: c->x[8] = (uint64_t)(0x3ff8000000000000ULL);
 L_75000004f8: {  uint64_t a = c->x[0] + 0ULL; wr64(a, c->x[8]);  }
 L_75000004fc: c->x[1] = (uint64_t)((SDK_BASE + 0x0031c000ULL));
 L_7500000500: c->x[2] = (uint64_t)(0ULL | 0ULL);
 L_7500000504: {  uint64_t a = c->x[1] + 1640ULL; c->x[1] = (uint64_t)(rd64(a));  }
-L_7500000508: c->x[30] = (SDK_BASE + 0x0000050cULL); sdk_host_call(c, 3);
+L_7500000508: c->x[30] = (SDK_BASE + 0x0000050cULL); fl_out(c, &fl); sdk_host_call(c, 3); fl_in(c, &fl);
 L_750000050c: goto L_7500000548;
-L_7500000510: c->x[30] = (SDK_BASE + 0x00000514ULL); f_7500000654(c);
-L_7500000514: (void)(adds32(c, (uint32_t)c->x[1], ~(uint32_t)2ULL, 1));
+L_7500000510: c->x[30] = (SDK_BASE + 0x00000514ULL); fl_out(c, &fl); f_7500000654(c); fl_in(c, &fl);
+L_7500000514: (void)(adds32_f(&fl, (uint32_t)c->x[1], ~(uint32_t)2ULL, 1));
 L_7500000518: c->x[20] = (uint64_t)(0ULL | c->x[0]);
-L_750000051c: if (cond(c, 0)) goto L_7500000534;
+L_750000051c: if (cond_f(&fl, 0)) goto L_7500000534;
 L_7500000520: c->x[0] = (uint64_t)(0ULL | c->x[20]);
-L_7500000524: c->x[30] = (SDK_BASE + 0x00000528ULL); sdk_host_call(c, 4);
-L_7500000528: c->x[30] = (SDK_BASE + 0x0000052cULL); sdk_host_call(c, 5);
+L_7500000524: c->x[30] = (SDK_BASE + 0x00000528ULL); fl_out(c, &fl); sdk_host_call(c, 4); fl_in(c, &fl);
+L_7500000528: c->x[30] = (SDK_BASE + 0x0000052cULL); fl_out(c, &fl); sdk_host_call(c, 5); fl_in(c, &fl);
 L_750000052c: c->x[20] = (uint32_t)(0U - (uint32_t)c->x[19]);
 L_7500000530: goto L_75000004d4;
 L_7500000534: c->x[0] = (uint64_t)(0ULL | c->x[20]);
-L_7500000538: c->x[30] = (SDK_BASE + 0x0000053cULL); sdk_host_call(c, 4);
+L_7500000538: c->x[30] = (SDK_BASE + 0x0000053cULL); fl_out(c, &fl); sdk_host_call(c, 4); fl_in(c, &fl);
 L_750000053c: c->x[0] = (uint32_t)(~(0x0ULL));
-L_7500000540: c->x[30] = (SDK_BASE + 0x00000544ULL); sdk_host_call(c, 1);
-L_7500000544: c->x[30] = (SDK_BASE + 0x00000548ULL); sdk_host_call(c, 6);
+L_7500000540: c->x[30] = (SDK_BASE + 0x00000544ULL); fl_out(c, &fl); sdk_host_call(c, 1); fl_in(c, &fl);
+L_7500000544: c->x[30] = (SDK_BASE + 0x00000548ULL); fl_out(c, &fl); sdk_host_call(c, 6); fl_in(c, &fl);
 L_7500000548: c->x[20] = (uint64_t)(0ULL | c->x[0]);
-L_750000054c: c->x[30] = (SDK_BASE + 0x00000550ULL); sdk_host_call(c, 5);
+L_750000054c: c->x[30] = (SDK_BASE + 0x00000550ULL); fl_out(c, &fl); sdk_host_call(c, 5); fl_in(c, &fl);
 L_7500000550: goto L_7500000520;
 L_7500000554: c->x[20] = (uint64_t)(0ULL | c->x[0]);
 L_7500000558: c->x[0] = (uint32_t)(0U | (uint32_t)c->x[19]);
-L_750000055c: c->x[30] = (SDK_BASE + 0x00000560ULL); sdk_host_call(c, 1);
+L_750000055c: c->x[30] = (SDK_BASE + 0x00000560ULL); fl_out(c, &fl); sdk_host_call(c, 1); fl_in(c, &fl);
 L_7500000560: c->x[0] = (uint64_t)(0ULL | c->x[20]);
-L_7500000564: c->x[30] = (SDK_BASE + 0x00000568ULL); sdk_host_call(c, 7);
-L_7500000568: c->x[30] = (SDK_BASE + 0x0000056cULL); f_7500000654(c);
-  f_750000056c(c); return;
+L_7500000564: c->x[30] = (SDK_BASE + 0x00000568ULL); fl_out(c, &fl); sdk_host_call(c, 7); fl_in(c, &fl);
+L_7500000568: c->x[30] = (SDK_BASE + 0x0000056cULL); fl_out(c, &fl); f_7500000654(c); fl_in(c, &fl);
+  fl_out(c, &fl); f_750000056c(c); return;
 }
 
 static void f_7500011224(Ctx *c) {
   c->fn = (SDK_BASE + 0x00011224ULL);
+  RcFlags fl = {c->N, c->Z, c->C, c->V};
   uint64_t jt = 0;
 L_7500011224: c->x[31] = (uint64_t)(c->x[31] - 48ULL);
 L_7500011228: {  uint64_t a = c->x[31] + (uint64_t)16LL; wr64(a, c->x[29]); wr64(a + 8, c->x[30]);  }
@@ -287,10 +294,10 @@ L_7500011238: c->x[19] = (uint64_t)(0ULL | c->x[0]);
 L_750001123c: c->x[1] = (uint64_t)(c->x[29] - 4ULL);
 L_7500011240: c->x[0] = (uint32_t)(0U | (uint32_t)c->x[20]);
 L_7500011244: {  uint64_t a = c->x[29] + (uint64_t)-4LL; wr32(a, 0U);  }
-L_7500011248: c->x[30] = (SDK_BASE + 0x0001124cULL); f_7500011060(c);
+L_7500011248: c->x[30] = (SDK_BASE + 0x0001124cULL); fl_out(c, &fl); f_7500011060(c); fl_in(c, &fl);
 L_750001124c: c->x[8] = (uint32_t)((uint32_t)c->x[20] - 2ULL);
-L_7500011250: (void)(adds32(c, (uint32_t)c->x[8], ~(uint32_t)48ULL, 1));
-L_7500011254: if (cond(c, 8)) goto L_7500011284;
+L_7500011250: (void)(adds32_f(&fl, (uint32_t)c->x[8], ~(uint32_t)48ULL, 1));
+L_7500011254: if (cond_f(&fl, 8)) goto L_7500011284;
 L_7500011258: c->x[9] = (uint64_t)((SDK_BASE + 0x00312000ULL));
 L_750001125c: c->x[9] = (uint64_t)(c->x[9] + 1026ULL);
 L_7500011260: c->x[10] = (uint64_t)((SDK_BASE + 0x00011274ULL));
@@ -301,7 +308,7 @@ L_7500011270: { jt = c->x[10]; goto L_dispatch; }
 L_7500011274: {  uint64_t a = c->x[31] + (uint64_t)32LL; uint64_t t1 = rd64(a), t2 = rd64(a + 8); c->x[20] = (uint64_t)(t1); c->x[19] = (uint64_t)(t2);  }
 L_7500011278: {  uint64_t a = c->x[31] + (uint64_t)16LL; uint64_t t1 = rd64(a), t2 = rd64(a + 8); c->x[29] = (uint64_t)(t1); c->x[30] = (uint64_t)(t2);  }
 L_750001127c: c->x[31] = (uint64_t)(c->x[31] + 48ULL);
-L_7500011280: return;
+L_7500011280: { fl_out(c, &fl); return; }
 L_7500011284: {  uint64_t a = c->x[29] + (uint64_t)-4LL; c->x[0] = (uint64_t)(rd32(a));  }
 L_7500011288: goto L_7500011274;
 L_750001128c: {  uint64_t a = c->x[19] + 0ULL; c->x[0] = (uint64_t)(rd32(a));  }
@@ -339,8 +346,8 @@ L_7500011308: c->x[2] = (uint64_t)(c->x[2] + 1188ULL);
 L_750001130c: c->x[3] = (uint64_t)((SDK_BASE + 0x0031c000ULL));
 L_7500011310: {  uint64_t a = c->x[3] + 1648ULL; c->x[3] = (uint64_t)(rd64(a));  }
 L_7500011314: c->x[23] = (uint32_t)(0x4ULL);
-L_7500011318: return;
-  return;
+L_7500011318: { fl_out(c, &fl); return; }
+  fl_out(c, &fl); return;
 L_dispatch: switch (jt) {
   case (SDK_BASE + 0x00011274ULL): goto L_7500011274;
   case (SDK_BASE + 0x00011278ULL): goto L_7500011278;
@@ -359,19 +366,20 @@ L_dispatch: switch (jt) {
   case (SDK_BASE + 0x000112e4ULL): goto L_75000112e4;
   case (SDK_BASE + 0x000112ecULL): goto L_75000112ec;
   case (SDK_BASE + 0x000112f4ULL): goto L_75000112f4;
-  default: call_indirect(c, jt); return; }
+  default: fl_out(c, &fl); call_indirect(c, jt); return; }
 }
 
 static void f_7500001000(Ctx *c) {
   c->fn = (SDK_BASE + 0x00001000ULL);
+  RcFlags fl = {c->N, c->Z, c->C, c->V};
 L_7500001000: { float t = fnan32(fmaf(c->v[9].f[0], c->v[0].f[0], c->v[2].f[0])); vzero(&c->v[9]); c->v[9].f[0] = t; }
 L_7500001004: c->x[9] = (uint64_t)(c->x[9] + c->x[11]);
-L_7500001008: if (cond(c, 1)) { f_7500000fe8(c); return; }
+L_7500001008: if (cond_f(&fl, 1)) { fl_out(c, &fl); f_7500000fe8(c); return; }
 L_750000100c: goto L_7500001050;
 L_7500001010: { double t = fnan64(-c->v[12].df[0]); vzero(&c->v[0]); c->v[0].df[0] = t; }
-L_7500001014: fcmp(c, (double)c->v[12].df[0], (double)0);
-L_7500001018: { double t = fnan64(cond(c, 4) ? c->v[0].df[0] : c->v[12].df[0]); vzero(&c->v[0]); c->v[0].df[0] = t; }
-L_750000101c: c->x[30] = (SDK_BASE + 0x00001020ULL); sdk_host_call(c, 8);
+L_7500001014: fcmp_f(&fl, (double)c->v[12].df[0], (double)0);
+L_7500001018: { double t = fnan64(cond_f(&fl, 4) ? c->v[0].df[0] : c->v[12].df[0]); vzero(&c->v[0]); c->v[0].df[0] = t; }
+L_750000101c: c->x[30] = (SDK_BASE + 0x00001020ULL); fl_out(c, &fl); sdk_host_call(c, 8); fl_in(c, &fl);
 L_7500001020: c->x[8] = (uint64_t)(0x15bULL);
 L_7500001024: c->x[9] = (uint32_t)(0x17aULL);
 L_7500001028: c->x[8] = (uint64_t)((c->x[8] & ~0xffff0000ULL) | 0x56b0000ULL);
@@ -404,44 +412,49 @@ L_7500001090: {  uint64_t a = c->x[31] + (uint64_t)40LL; V128 t1 = rdv(a, 8), t2
 L_7500001094: {  uint64_t a = c->x[31] + (uint64_t)24LL; V128 t1 = rdv(a, 8), t2 = rdv(a + 8, 8); c->v[11] = t1; c->v[10] = t2;  }
 L_7500001098: {  uint64_t a = c->x[31] + (uint64_t)8LL; V128 t1 = rdv(a, 8), t2 = rdv(a + 8, 8); c->v[13] = t1; c->v[12] = t2;  }
 L_750000109c: {  uint64_t a = c->x[31]; c->v[14] = rdv(a, 8); c->x[31] += (uint64_t)112LL; }
-L_75000010a0: return;
-  return;
+L_75000010a0: { fl_out(c, &fl); return; }
+  fl_out(c, &fl); return;
 }
 
 static void f_7500011324(Ctx *c) {
   c->fn = (SDK_BASE + 0x00011324ULL);
+  RcFlags fl = {c->N, c->Z, c->C, c->V};
 L_7500011324: c->x[0] = (uint32_t)(0x7ULL);
-L_7500011328: return;
-  return;
+L_7500011328: { fl_out(c, &fl); return; }
+  fl_out(c, &fl); return;
 }
 
 static void f_750001134c(Ctx *c) {
   c->fn = (SDK_BASE + 0x0001134cULL);
+  RcFlags fl = {c->N, c->Z, c->C, c->V};
 L_750001134c: { c->x[31] += (uint64_t)-16LL; uint64_t a = c->x[31] + (uint64_t)0LL; wr64(a, c->x[29]); wr64(a + 8, c->x[30]);  }
 L_7500011350: c->x[29] = (uint64_t)(c->x[31] + 0ULL);
-L_7500011354: c->x[30] = (SDK_BASE + 0x00011358ULL); f_7500011364(c);
+L_7500011354: c->x[30] = (SDK_BASE + 0x00011358ULL); fl_out(c, &fl); f_7500011364(c); fl_in(c, &fl);
 L_7500011358: c->x[0] = (uint64_t)(c->x[0] + 256ULL);
 L_750001135c: {  uint64_t a = c->x[31] + (uint64_t)0LL; uint64_t t1 = rd64(a), t2 = rd64(a + 8); c->x[29] = (uint64_t)(t1); c->x[30] = (uint64_t)(t2); c->x[31] += (uint64_t)16LL; }
-L_7500011360: return;
-  return;
+L_7500011360: { fl_out(c, &fl); return; }
+  fl_out(c, &fl); return;
 }
 
 static void f_7500011384(Ctx *c) {
   c->fn = (SDK_BASE + 0x00011384ULL);
+  RcFlags fl = {c->N, c->Z, c->C, c->V};
 L_7500011384: {  uint64_t a = c->x[0] + 0ULL; c->x[0] = (uint64_t)(rd64(a));  }
-L_7500011388: return;
-  return;
+L_7500011388: { fl_out(c, &fl); return; }
+  fl_out(c, &fl); return;
 }
 
 static void f_750001136c(Ctx *c) {
   c->fn = (SDK_BASE + 0x0001136cULL);
+  RcFlags fl = {c->N, c->Z, c->C, c->V};
 L_750001136c: c->x[0] = (uint32_t)(0x12bULL);
-L_7500011370: return;
-  return;
+L_7500011370: { fl_out(c, &fl); return; }
+  fl_out(c, &fl); return;
 }
 
 static void f_750000f558(Ctx *c) {
   c->fn = (SDK_BASE + 0x0000f558ULL);
+  RcFlags fl = {c->N, c->Z, c->C, c->V};
 L_750000f558: { c->x[31] += (uint64_t)-48LL; uint64_t a = c->x[31] + (uint64_t)0LL; wrv(a, &c->v[9], 8); wrv(a + 8, &c->v[8], 8);  }
 L_750000f55c: {  uint64_t a = c->x[31] + (uint64_t)16LL; wr64(a, c->x[29]); wr64(a + 8, c->x[30]);  }
 L_750000f560: {  uint64_t a = c->x[31] + (uint64_t)32LL; wr64(a, c->x[20]); wr64(a + 8, c->x[19]);  }
@@ -450,41 +463,41 @@ L_750000f568: { float t = fnan32(c->v[1].f[0]); vzero(&c->v[8]); c->v[8].f[0] = 
 L_750000f56c: { double t = fnan64(c->v[0].df[0]); vzero(&c->v[9]); c->v[9].df[0] = t; }
 L_750000f570: c->x[19] = (uint64_t)(0ULL | c->x[1]);
 L_750000f574: c->x[8] = (uint32_t)((uint32_t)c->x[19] & 0xfULL);
-L_750000f578: (void)(adds32(c, (uint32_t)c->x[8], ~(uint32_t)3ULL, 1));
-L_750000f57c: if (cond(c, 12)) goto L_750000f5ac;
-L_750000f580: (void)(adds32(c, (uint32_t)c->x[8], ~(uint32_t)1ULL, 1));
-L_750000f584: if (cond(c, 12)) goto L_750000f5d4;
+L_750000f578: (void)(adds32_f(&fl, (uint32_t)c->x[8], ~(uint32_t)3ULL, 1));
+L_750000f57c: if (cond_f(&fl, 12)) goto L_750000f5ac;
+L_750000f580: (void)(adds32_f(&fl, (uint32_t)c->x[8], ~(uint32_t)1ULL, 1));
+L_750000f584: if (cond_f(&fl, 12)) goto L_750000f5d4;
 L_750000f588: if ((uint32_t)c->x[8] == 0) goto L_750000f614;
-L_750000f58c: (void)(adds32(c, (uint32_t)c->x[8], ~(uint32_t)1ULL, 1));
-L_750000f590: if (cond(c, 1)) goto L_750000f674;
+L_750000f58c: (void)(adds32_f(&fl, (uint32_t)c->x[8], ~(uint32_t)1ULL, 1));
+L_750000f590: if (cond_f(&fl, 1)) goto L_750000f674;
 L_750000f594: c->x[8] = (uint32_t)(0x4eULL);
 L_750000f598: c->x[8] = (uint64_t)(0ULL + c->x[0] * c->x[8]);
 L_750000f59c: c->x[0] = (uint32_t)(0x1ULL);
 L_750000f5a0: c->x[20] = (uint64_t)(c->x[8] + (c->x[19] >> 2));
-L_750000f5a4: c->x[30] = (SDK_BASE + 0x0000f5a8ULL); sdk_host_call(c, 1);
+L_750000f5a4: c->x[30] = (SDK_BASE + 0x0000f5a8ULL); fl_out(c, &fl); sdk_host_call(c, 1); fl_in(c, &fl);
 L_750000f5a8: goto L_750000f680;
-L_750000f5ac: (void)(adds32(c, (uint32_t)c->x[8], ~(uint32_t)5ULL, 1));
-L_750000f5b0: if (cond(c, 12)) goto L_750000f5f4;
-L_750000f5b4: (void)(adds32(c, (uint32_t)c->x[8], ~(uint32_t)4ULL, 1));
-L_750000f5b8: if (cond(c, 0)) goto L_750000f62c;
-L_750000f5bc: (void)(adds32(c, (uint32_t)c->x[8], ~(uint32_t)5ULL, 1));
-L_750000f5c0: if (cond(c, 1)) goto L_750000f674;
+L_750000f5ac: (void)(adds32_f(&fl, (uint32_t)c->x[8], ~(uint32_t)5ULL, 1));
+L_750000f5b0: if (cond_f(&fl, 12)) goto L_750000f5f4;
+L_750000f5b4: (void)(adds32_f(&fl, (uint32_t)c->x[8], ~(uint32_t)4ULL, 1));
+L_750000f5b8: if (cond_f(&fl, 0)) goto L_750000f62c;
+L_750000f5bc: (void)(adds32_f(&fl, (uint32_t)c->x[8], ~(uint32_t)5ULL, 1));
+L_750000f5c0: if (cond_f(&fl, 1)) goto L_750000f674;
 L_750000f5c4: c->x[8] = (uint32_t)(0x52ULL);
 L_750000f5c8: c->x[8] = (uint64_t)(0ULL + c->x[0] * c->x[8]);
 L_750000f5cc: c->x[20] = (uint64_t)(c->x[8] + (c->x[19] >> 5));
 L_750000f5d0: goto L_750000f680;
-L_750000f5d4: (void)(adds32(c, (uint32_t)c->x[8], ~(uint32_t)2ULL, 1));
-L_750000f5d8: if (cond(c, 0)) goto L_750000f644;
-L_750000f5dc: (void)(adds32(c, (uint32_t)c->x[8], ~(uint32_t)3ULL, 1));
-L_750000f5e0: if (cond(c, 1)) goto L_750000f674;
+L_750000f5d4: (void)(adds32_f(&fl, (uint32_t)c->x[8], ~(uint32_t)2ULL, 1));
+L_750000f5d8: if (cond_f(&fl, 0)) goto L_750000f644;
+L_750000f5dc: (void)(adds32_f(&fl, (uint32_t)c->x[8], ~(uint32_t)3ULL, 1));
+L_750000f5e0: if (cond_f(&fl, 1)) goto L_750000f674;
 L_750000f5e4: c->x[8] = (uint32_t)(0x35ULL);
 L_750000f5e8: c->x[8] = (uint64_t)(0ULL + c->x[0] * c->x[8]);
 L_750000f5ec: c->x[0] = (uint32_t)(0x3ULL);
 L_750000f5f0: goto L_750000f650;
-L_750000f5f4: (void)(adds32(c, (uint32_t)c->x[8], ~(uint32_t)6ULL, 1));
-L_750000f5f8: if (cond(c, 0)) goto L_750000f65c;
-L_750000f5fc: (void)(adds32(c, (uint32_t)c->x[8], ~(uint32_t)7ULL, 1));
-L_750000f600: if (cond(c, 1)) goto L_750000f674;
+L_750000f5f4: (void)(adds32_f(&fl, (uint32_t)c->x[8], ~(uint32_t)6ULL, 1));
+L_750000f5f8: if (cond_f(&fl, 0)) goto L_750000f65c;
+L_750000f5fc: (void)(adds32_f(&fl, (uint32_t)c->x[8], ~(uint32_t)7ULL, 1));
+L_750000f600: if (cond_f(&fl, 1)) goto L_750000f674;
 L_750000f604: c->x[8] = (uint32_t)(0x6ULL);
 L_750000f608: c->x[8] = (uint64_t)(0ULL + c->x[0] * c->x[8]);
 L_750000f60c: c->x[0] = (uint32_t)(0x7ULL);
@@ -493,25 +506,25 @@ L_750000f614: c->x[8] = (uint32_t)(0x54ULL);
 L_750000f618: c->x[8] = (uint64_t)(0ULL + c->x[0] * c->x[8]);
 L_750000f61c: c->x[0] = (uint32_t)(0U | 0U);
 L_750000f620: c->x[20] = (uint64_t)(c->x[8] + (c->x[19] >> 32));
-L_750000f624: c->x[30] = (SDK_BASE + 0x0000f628ULL); sdk_host_call(c, 1);
+L_750000f624: c->x[30] = (SDK_BASE + 0x0000f628ULL); fl_out(c, &fl); sdk_host_call(c, 1); fl_in(c, &fl);
 L_750000f628: goto L_750000f680;
 L_750000f62c: c->x[8] = (uint32_t)(0x13ULL);
 L_750000f630: c->x[8] = (uint64_t)(0ULL + c->x[0] * c->x[8]);
 L_750000f634: c->x[0] = (uint32_t)(0x4ULL);
 L_750000f638: c->x[20] = (uint64_t)(c->x[8] + (c->x[19] >> 1));
-L_750000f63c: c->x[30] = (SDK_BASE + 0x0000f640ULL); sdk_host_call(c, 1);
+L_750000f63c: c->x[30] = (SDK_BASE + 0x0000f640ULL); fl_out(c, &fl); sdk_host_call(c, 1); fl_in(c, &fl);
 L_750000f640: goto L_750000f680;
 L_750000f644: c->x[8] = (uint32_t)(0x18ULL);
 L_750000f648: c->x[8] = (uint64_t)(0ULL + c->x[0] * c->x[8]);
 L_750000f64c: c->x[0] = (uint32_t)(0x2ULL);
 L_750000f650: c->x[20] = (uint64_t)(c->x[8] + (c->x[19] >> 27));
-L_750000f654: c->x[30] = (SDK_BASE + 0x0000f658ULL); sdk_host_call(c, 1);
+L_750000f654: c->x[30] = (SDK_BASE + 0x0000f658ULL); fl_out(c, &fl); sdk_host_call(c, 1); fl_in(c, &fl);
 L_750000f658: goto L_750000f680;
 L_750000f65c: c->x[8] = (uint32_t)(0x45ULL);
 L_750000f660: c->x[8] = (uint64_t)(0ULL + c->x[0] * c->x[8]);
 L_750000f664: c->x[0] = (uint32_t)(0x6ULL);
 L_750000f668: c->x[20] = (uint64_t)(c->x[8] + (c->x[19] >> 20));
-L_750000f66c: c->x[30] = (SDK_BASE + 0x0000f670ULL); sdk_host_call(c, 1);
+L_750000f66c: c->x[30] = (SDK_BASE + 0x0000f670ULL); fl_out(c, &fl); sdk_host_call(c, 1); fl_in(c, &fl);
 L_750000f670: goto L_750000f680;
 L_750000f674: c->x[8] = (uint32_t)(0xbe52ULL);
 L_750000f678: c->x[8] = (uint32_t)(((uint32_t)c->x[8] & ~0xffff0000ULL) | 0x5aed0000ULL);
@@ -524,44 +537,47 @@ L_750000f690: c->x[0] = (uint64_t)(c->x[8] + c->x[20]);
 L_750000f694: {  uint64_t a = c->x[31] + (uint64_t)32LL; uint64_t t1 = rd64(a), t2 = rd64(a + 8); c->x[20] = (uint64_t)(t1); c->x[19] = (uint64_t)(t2);  }
 L_750000f698: {  uint64_t a = c->x[31] + (uint64_t)16LL; uint64_t t1 = rd64(a), t2 = rd64(a + 8); c->x[29] = (uint64_t)(t1); c->x[30] = (uint64_t)(t2);  }
 L_750000f69c: {  uint64_t a = c->x[31] + (uint64_t)0LL; V128 t1 = rdv(a, 8), t2 = rdv(a + 8, 8); c->v[9] = t1; c->v[8] = t2; c->x[31] += (uint64_t)48LL; }
-L_750000f6a0: return;
-  return;
+L_750000f6a0: { fl_out(c, &fl); return; }
+  fl_out(c, &fl); return;
 }
 
 static void f_7500000654(Ctx *c) {
   c->fn = (SDK_BASE + 0x00000654ULL);
+  RcFlags fl = {c->N, c->Z, c->C, c->V};
 L_7500000654: { c->x[31] += (uint64_t)-16LL; uint64_t a = c->x[31] + (uint64_t)0LL; wr64(a, c->x[29]); wr64(a + 8, c->x[30]);  }
 L_7500000658: c->x[29] = (uint64_t)(c->x[31] + 0ULL);
-L_750000065c: c->x[30] = (SDK_BASE + 0x00000660ULL); sdk_host_call(c, 4);
-L_7500000660: c->x[30] = (SDK_BASE + 0x00000664ULL); sdk_host_call(c, 9);
-  f_7500000664(c); return;
+L_750000065c: c->x[30] = (SDK_BASE + 0x00000660ULL); fl_out(c, &fl); sdk_host_call(c, 4); fl_in(c, &fl);
+L_7500000660: c->x[30] = (SDK_BASE + 0x00000664ULL); fl_out(c, &fl); sdk_host_call(c, 9); fl_in(c, &fl);
+  fl_out(c, &fl); f_7500000664(c); return;
 }
 
 static void f_750000056c(Ctx *c) {
   c->fn = (SDK_BASE + 0x0000056cULL);
+  RcFlags fl = {c->N, c->Z, c->C, c->V};
 L_750000056c: { c->x[31] += (uint64_t)-32LL; uint64_t a = c->x[31] + (uint64_t)0LL; wr64(a, c->x[29]); wr64(a + 8, c->x[30]);  }
 L_7500000570: {  uint64_t a = c->x[31] + (uint64_t)16LL; wr64(a, c->x[20]); wr64(a + 8, c->x[19]);  }
 L_7500000574: c->x[29] = (uint64_t)(c->x[31] + 0ULL);
 L_7500000578: c->x[19] = (uint32_t)(0U | (uint32_t)c->x[0]);
-L_750000057c: c->x[30] = (SDK_BASE + 0x00000580ULL); sdk_host_call(c, 0);
+L_750000057c: c->x[30] = (SDK_BASE + 0x00000580ULL); fl_out(c, &fl); sdk_host_call(c, 0); fl_in(c, &fl);
 L_7500000580: c->x[20] = (uint32_t)(0U | (uint32_t)c->x[0]);
 L_7500000584: c->x[0] = (uint32_t)(0U | (uint32_t)c->x[19]);
-L_7500000588: c->x[30] = (SDK_BASE + 0x0000058cULL); sdk_host_call(c, 1);
+L_7500000588: c->x[30] = (SDK_BASE + 0x0000058cULL); fl_out(c, &fl); sdk_host_call(c, 1); fl_in(c, &fl);
 L_750000058c: c->x[0] = (uint32_t)((uint32_t)c->x[20] + (uint32_t)c->x[19]);
 L_7500000590: {  uint64_t a = c->x[31] + (uint64_t)16LL; uint64_t t1 = rd64(a), t2 = rd64(a + 8); c->x[20] = (uint64_t)(t1); c->x[19] = (uint64_t)(t2);  }
 L_7500000594: {  uint64_t a = c->x[31] + (uint64_t)0LL; uint64_t t1 = rd64(a), t2 = rd64(a + 8); c->x[29] = (uint64_t)(t1); c->x[30] = (uint64_t)(t2); c->x[31] += (uint64_t)32LL; }
-L_7500000598: return;
-L_750000059c: c->x[30] = (SDK_BASE + 0x000005a0ULL); f_7500000654(c);
-L_75000005a0: c->x[30] = (SDK_BASE + 0x000005a4ULL); f_7500000654(c);
-  f_75000005a4(c); return;
+L_7500000598: { fl_out(c, &fl); return; }
+L_750000059c: c->x[30] = (SDK_BASE + 0x000005a0ULL); fl_out(c, &fl); f_7500000654(c); fl_in(c, &fl);
+L_75000005a0: c->x[30] = (SDK_BASE + 0x000005a4ULL); fl_out(c, &fl); f_7500000654(c); fl_in(c, &fl);
+  fl_out(c, &fl); f_75000005a4(c); return;
 }
 
 static void f_7500011060(Ctx *c) {
   c->fn = (SDK_BASE + 0x00011060ULL);
+  RcFlags fl = {c->N, c->Z, c->C, c->V};
   uint64_t jt = 0;
 L_7500011060: c->x[9] = (uint32_t)((uint32_t)c->x[0] - 1ULL);
-L_7500011064: (void)(adds32(c, (uint32_t)c->x[9], ~(uint32_t)68ULL, 1));
-L_7500011068: if (cond(c, 8)) goto L_7500011094;
+L_7500011064: (void)(adds32_f(&fl, (uint32_t)c->x[9], ~(uint32_t)68ULL, 1));
+L_7500011068: if (cond_f(&fl, 8)) goto L_7500011094;
 L_750001106c: c->x[10] = (uint64_t)((SDK_BASE + 0x00312000ULL));
 L_7500011070: c->x[10] = (uint64_t)(c->x[10] + 957ULL);
 L_7500011074: c->x[11] = (uint64_t)((SDK_BASE + 0x00011088ULL));
@@ -571,9 +587,9 @@ L_7500011080: c->x[8] = (uint32_t)(0x1000ULL);
 L_7500011084: { jt = c->x[11]; goto L_dispatch; }
 L_7500011088: {  uint64_t a = c->x[1] + 0ULL; wr32(a, (uint32_t)c->x[8]);  }
 L_750001108c: c->x[0] = (uint32_t)(0x1ULL);
-L_7500011090: return;
+L_7500011090: { fl_out(c, &fl); return; }
 L_7500011094: c->x[0] = (uint32_t)(0x0ULL);
-L_7500011098: return;
+L_7500011098: { fl_out(c, &fl); return; }
 L_750001109c: c->x[8] = (uint32_t)(0U | 0xf0f0f0f0ULL);
 L_75000110a0: goto L_7500011088;
 L_75000110a4: c->x[8] = (uint32_t)(0x18b8ULL);
@@ -587,7 +603,7 @@ L_75000110c0: goto L_7500011088;
 L_75000110c4: c->x[8] = (uint32_t)(0xd61aULL);
 L_75000110c8: goto L_7500011088;
 L_75000110cc: c->x[0] = (uint32_t)(0x0ULL);
-L_75000110d0: return;
+L_75000110d0: { fl_out(c, &fl); return; }
 L_75000110d4: c->x[8] = (uint32_t)(0x20ULL);
 L_75000110d8: goto L_7500011088;
 L_75000110dc: c->x[8] = (uint32_t)(0x1e43ULL);
@@ -595,19 +611,19 @@ L_75000110e0: goto L_7500011088;
 L_75000110e4: c->x[8] = (uint32_t)(0x3f62ULL);
 L_75000110e8: goto L_7500011088;
 L_75000110ec: c->x[0] = (uint32_t)(0x0ULL);
-L_75000110f0: return;
+L_75000110f0: { fl_out(c, &fl); return; }
 L_75000110f4: c->x[8] = (uint32_t)(0x1facULL);
 L_75000110f8: goto L_7500011088;
 L_75000110fc: c->x[8] = (uint32_t)(0xcb19ULL);
 L_7500011100: goto L_7500011088;
 L_7500011104: c->x[0] = (uint32_t)(0x0ULL);
-L_7500011108: return;
+L_7500011108: { fl_out(c, &fl); return; }
 L_750001110c: c->x[8] = (uint32_t)(0x442fULL);
 L_7500011110: goto L_7500011088;
 L_7500011114: c->x[8] = (uint32_t)(0U | 0x7ffffffeULL);
 L_7500011118: goto L_7500011088;
 L_750001111c: c->x[0] = (uint32_t)(0x0ULL);
-L_7500011120: return;
+L_7500011120: { fl_out(c, &fl); return; }
 L_7500011124: c->x[8] = (uint32_t)(0x3c4fULL);
 L_7500011128: goto L_7500011088;
 L_750001112c: c->x[8] = (uint32_t)(0x9df1ULL);
@@ -635,11 +651,11 @@ L_7500011180: goto L_7500011088;
 L_7500011184: c->x[8] = (uint32_t)(0U | 0x55555555ULL);
 L_7500011188: goto L_7500011088;
 L_750001118c: c->x[0] = (uint32_t)(0x0ULL);
-L_7500011190: return;
+L_7500011190: { fl_out(c, &fl); return; }
 L_7500011194: c->x[0] = (uint32_t)(0x0ULL);
-L_7500011198: return;
+L_7500011198: { fl_out(c, &fl); return; }
 L_750001119c: c->x[0] = (uint32_t)(0x0ULL);
-L_75000111a0: return;
+L_75000111a0: { fl_out(c, &fl); return; }
 L_75000111a4: c->x[8] = (uint32_t)(0x99baULL);
 L_75000111a8: goto L_7500011088;
 L_75000111ac: c->x[8] = (uint32_t)(0xfd7fULL);
@@ -651,7 +667,7 @@ L_75000111c0: goto L_7500011088;
 L_75000111c4: c->x[8] = (uint32_t)(0xd614ULL);
 L_75000111c8: goto L_7500011088;
 L_75000111cc: c->x[0] = (uint32_t)(0x0ULL);
-L_75000111d0: return;
+L_75000111d0: { fl_out(c, &fl); return; }
 L_75000111d4: c->x[8] = (uint32_t)(0U | 0xf0f0f0f0ULL);
 L_75000111d8: goto L_7500011088;
 L_75000111dc: c->x[8] = (uint32_t)(0xd7e8ULL);
@@ -672,7 +688,7 @@ L_7500011214: c->x[8] = (uint32_t)(0x91b6ULL);
 L_7500011218: goto L_7500011088;
 L_750001121c: c->x[8] = (uint32_t)(0xb1aaULL);
 L_7500011220: goto L_7500011088;
-  return;
+  fl_out(c, &fl); return;
 L_dispatch: switch (jt) {
   case (SDK_BASE + 0x00011088ULL): goto L_7500011088;
   case (SDK_BASE + 0x0001109cULL): goto L_750001109c;
@@ -724,29 +740,32 @@ L_dispatch: switch (jt) {
   case (SDK_BASE + 0x0001120cULL): goto L_750001120c;
   case (SDK_BASE + 0x00011214ULL): goto L_7500011214;
   case (SDK_BASE + 0x0001121cULL): goto L_750001121c;
-  default: call_indirect(c, jt); return; }
+  default: fl_out(c, &fl); call_indirect(c, jt); return; }
 }
 
 static void f_7500000fe8(Ctx *c) {
   c->fn = (SDK_BASE + 0x00000fe8ULL);
+  RcFlags fl = {c->N, c->Z, c->C, c->V};
 L_7500000fe8: { double t = (double)c->v[9].f[0]; vzero(&c->v[2]); c->v[2].df[0] = t; }
 L_7500000fec: { double t = fnan64(fma(c->v[10].df[0], c->v[1].df[0], c->v[2].df[0])); vzero(&c->v[10]); c->v[10].df[0] = t; }
 L_7500000ff0: { float t = (float)(uint32_t)c->x[12]; vzero(&c->v[2]); c->v[2].f[0] = t; }
 L_7500000ff4: c->x[12] = (uint32_t)((uint32_t)c->x[12] + 1ULL);
-L_7500000ff8: (void)(adds32(c, (uint32_t)c->x[10], ~((uint32_t)c->x[12]), 1));
+L_7500000ff8: (void)(adds32_f(&fl, (uint32_t)c->x[10], ~((uint32_t)c->x[12]), 1));
 L_7500000ffc: c->x[11] = (uint64_t)(f2s64(trunc((double)c->v[10].df[0])));
-  f_7500001000(c); return;
+  fl_out(c, &fl); f_7500001000(c); return;
 }
 
 static void f_7500011364(Ctx *c) {
   c->fn = (SDK_BASE + 0x00011364ULL);
+  RcFlags fl = {c->N, c->Z, c->C, c->V};
 L_7500011364: { uint64_t s = c->x[0]; uint64_t bot = (0 & ~0xfffffffffffffffcULL) | (ror64(s, 62) & 0xfffffffffffffffcULL); uint64_t top = 0; c->x[0] = (uint64_t)((top & ~0xffffffffffffffffULL) | (bot & 0xffffffffffffffffULL)); }
-L_7500011368: return;
-  return;
+L_7500011368: { fl_out(c, &fl); return; }
+  fl_out(c, &fl); return;
 }
 
 static void f_7500000664(Ctx *c) {
   c->fn = (SDK_BASE + 0x00000664ULL);
+  RcFlags fl = {c->N, c->Z, c->C, c->V};
 L_7500000664: { c->x[31] += (uint64_t)-32LL; uint64_t a = c->x[31] + (uint64_t)0LL; wr64(a, c->x[29]); wr64(a + 8, c->x[30]);  }
 L_7500000668: {  uint64_t a = c->x[31] + 16ULL; wr64(a, c->x[19]);  }
 L_750000066c: c->x[29] = (uint64_t)(c->x[31] + 0ULL);
@@ -762,9 +781,9 @@ L_7500000690: c->x[9] = (uint64_t)(c->x[9] + c->x[10]);
 L_7500000694: c->x[0] = (uint64_t)(c->x[9] + c->x[8]);
 L_7500000698: goto L_75000006d4;
 L_750000069c: { double t = fnan64(-c->v[0].df[0]); vzero(&c->v[1]); c->v[1].df[0] = t; }
-L_75000006a0: fcmp(c, (double)c->v[0].df[0], (double)0);
-L_75000006a4: { double t = fnan64(cond(c, 4) ? c->v[1].df[0] : c->v[0].df[0]); vzero(&c->v[0]); c->v[0].df[0] = t; }
-L_75000006a8: c->x[30] = (SDK_BASE + 0x000006acULL); sdk_host_call(c, 8);
+L_75000006a0: fcmp_f(&fl, (double)c->v[0].df[0], (double)0);
+L_75000006a4: { double t = fnan64(cond_f(&fl, 4) ? c->v[1].df[0] : c->v[0].df[0]); vzero(&c->v[0]); c->v[0].df[0] = t; }
+L_75000006a8: c->x[30] = (SDK_BASE + 0x000006acULL); fl_out(c, &fl); sdk_host_call(c, 8); fl_in(c, &fl);
 L_75000006ac: c->x[8] = (uint64_t)(0x1aa3ULL);
 L_75000006b0: c->x[9] = (uint32_t)(0x15aULL);
 L_75000006b4: c->x[8] = (uint64_t)((c->x[8] & ~0xffff0000ULL) | 0x7660000ULL);
@@ -777,57 +796,58 @@ L_75000006cc: c->x[9] = (uint64_t)(f2s64(trunc((double)c->v[0].df[0])));
 L_75000006d0: c->x[0] = (uint64_t)(c->x[8] + c->x[9]);
 L_75000006d4: {  uint64_t a = c->x[31] + 16ULL; c->x[19] = (uint64_t)(rd64(a));  }
 L_75000006d8: {  uint64_t a = c->x[31] + (uint64_t)0LL; uint64_t t1 = rd64(a), t2 = rd64(a + 8); c->x[29] = (uint64_t)(t1); c->x[30] = (uint64_t)(t2); c->x[31] += (uint64_t)32LL; }
-L_75000006dc: return;
-  return;
+L_75000006dc: { fl_out(c, &fl); return; }
+  fl_out(c, &fl); return;
 }
 
 static void f_75000005a4(Ctx *c) {
   c->fn = (SDK_BASE + 0x000005a4ULL);
+  RcFlags fl = {c->N, c->Z, c->C, c->V};
 L_75000005a4: { c->x[31] += (uint64_t)-48LL; uint64_t a = c->x[31] + (uint64_t)0LL; wr64(a, c->x[29]); wr64(a + 8, c->x[30]);  }
 L_75000005a8: {  uint64_t a = c->x[31] + 16ULL; wr64(a, c->x[21]);  }
 L_75000005ac: {  uint64_t a = c->x[31] + (uint64_t)32LL; wr64(a, c->x[20]); wr64(a + 8, c->x[19]);  }
 L_75000005b0: c->x[29] = (uint64_t)(c->x[31] + 0ULL);
 L_75000005b4: c->x[19] = (uint32_t)(0U | (uint32_t)c->x[0]);
-L_75000005b8: (void)(adds32(c, (uint32_t)c->x[0], ~(uint32_t)10ULL, 1));
-L_75000005bc: if (cond(c, 10)) goto L_7500000604;
-L_75000005c0: c->x[30] = (SDK_BASE + 0x000005c4ULL); sdk_host_call(c, 0);
+L_75000005b8: (void)(adds32_f(&fl, (uint32_t)c->x[0], ~(uint32_t)10ULL, 1));
+L_75000005bc: if (cond_f(&fl, 10)) goto L_7500000604;
+L_75000005c0: c->x[30] = (SDK_BASE + 0x000005c4ULL); fl_out(c, &fl); sdk_host_call(c, 0); fl_in(c, &fl);
 L_75000005c4: c->x[20] = (uint32_t)(0U | (uint32_t)c->x[0]);
 L_75000005c8: c->x[0] = (uint32_t)(0U | (uint32_t)c->x[19]);
-L_75000005cc: c->x[30] = (SDK_BASE + 0x000005d0ULL); sdk_host_call(c, 1);
+L_75000005cc: c->x[30] = (SDK_BASE + 0x000005d0ULL); fl_out(c, &fl); sdk_host_call(c, 1); fl_in(c, &fl);
 L_75000005d0: c->x[0] = (uint32_t)(0U | (uint32_t)c->x[19]);
-L_75000005d4: c->x[30] = (SDK_BASE + 0x000005d8ULL); f_75000004b4(c);
+L_75000005d4: c->x[30] = (SDK_BASE + 0x000005d8ULL); fl_out(c, &fl); f_75000004b4(c); fl_in(c, &fl);
 L_75000005d8: c->x[21] = (uint32_t)(0U | (uint32_t)c->x[0]);
 L_75000005dc: c->x[0] = (uint32_t)(0x2ULL);
-L_75000005e0: c->x[30] = (SDK_BASE + 0x000005e4ULL); sdk_host_call(c, 1);
+L_75000005e0: c->x[30] = (SDK_BASE + 0x000005e4ULL); fl_out(c, &fl); sdk_host_call(c, 1); fl_in(c, &fl);
 L_75000005e4: c->x[0] = (uint32_t)(0x1ULL);
-L_75000005e8: c->x[30] = (SDK_BASE + 0x000005ecULL); sdk_host_call(c, 1);
+L_75000005e8: c->x[30] = (SDK_BASE + 0x000005ecULL); fl_out(c, &fl); sdk_host_call(c, 1); fl_in(c, &fl);
 L_75000005ec: c->x[8] = (uint32_t)((uint32_t)c->x[20] + (uint32_t)c->x[19]);
 L_75000005f0: c->x[0] = (uint32_t)((uint32_t)c->x[8] + (uint32_t)c->x[21]);
 L_75000005f4: {  uint64_t a = c->x[31] + (uint64_t)32LL; uint64_t t1 = rd64(a), t2 = rd64(a + 8); c->x[20] = (uint64_t)(t1); c->x[19] = (uint64_t)(t2);  }
 L_75000005f8: {  uint64_t a = c->x[31] + 16ULL; c->x[21] = (uint64_t)(rd64(a));  }
 L_75000005fc: {  uint64_t a = c->x[31] + (uint64_t)0LL; uint64_t t1 = rd64(a), t2 = rd64(a + 8); c->x[29] = (uint64_t)(t1); c->x[30] = (uint64_t)(t2); c->x[31] += (uint64_t)48LL; }
-L_7500000600: return;
+L_7500000600: { fl_out(c, &fl); return; }
 L_7500000604: c->x[0] = (uint32_t)(0x4ULL);
-L_7500000608: c->x[30] = (SDK_BASE + 0x0000060cULL); sdk_host_call(c, 2);
+L_7500000608: c->x[30] = (SDK_BASE + 0x0000060cULL); fl_out(c, &fl); sdk_host_call(c, 2); fl_in(c, &fl);
 L_750000060c: {  uint64_t a = c->x[0] + 0ULL; wr32(a, (uint32_t)c->x[19]);  }
 L_7500000610: c->x[1] = (uint64_t)((SDK_BASE + 0x0031c000ULL));
 L_7500000614: c->x[2] = (uint64_t)(0ULL | 0ULL);
 L_7500000618: {  uint64_t a = c->x[1] + 1624ULL; c->x[1] = (uint64_t)(rd64(a));  }
-L_750000061c: c->x[30] = (SDK_BASE + 0x00000620ULL); sdk_host_call(c, 3);
-L_7500000620: c->x[30] = (SDK_BASE + 0x00000624ULL); f_7500000654(c);
-L_7500000624: c->x[30] = (SDK_BASE + 0x00000628ULL); f_7500000654(c);
-L_7500000628: c->x[30] = (SDK_BASE + 0x0000062cULL); f_7500000654(c);
-L_750000062c: c->x[30] = (SDK_BASE + 0x00000630ULL); f_7500000654(c);
+L_750000061c: c->x[30] = (SDK_BASE + 0x00000620ULL); fl_out(c, &fl); sdk_host_call(c, 3); fl_in(c, &fl);
+L_7500000620: c->x[30] = (SDK_BASE + 0x00000624ULL); fl_out(c, &fl); f_7500000654(c); fl_in(c, &fl);
+L_7500000624: c->x[30] = (SDK_BASE + 0x00000628ULL); fl_out(c, &fl); f_7500000654(c); fl_in(c, &fl);
+L_7500000628: c->x[30] = (SDK_BASE + 0x0000062cULL); fl_out(c, &fl); f_7500000654(c); fl_in(c, &fl);
+L_750000062c: c->x[30] = (SDK_BASE + 0x00000630ULL); fl_out(c, &fl); f_7500000654(c); fl_in(c, &fl);
 L_7500000630: c->x[19] = (uint64_t)(0ULL | c->x[0]);
 L_7500000634: c->x[0] = (uint32_t)(0x2ULL);
-L_7500000638: c->x[30] = (SDK_BASE + 0x0000063cULL); sdk_host_call(c, 1);
+L_7500000638: c->x[30] = (SDK_BASE + 0x0000063cULL); fl_out(c, &fl); sdk_host_call(c, 1); fl_in(c, &fl);
 L_750000063c: c->x[0] = (uint32_t)(0x1ULL);
-L_7500000640: c->x[30] = (SDK_BASE + 0x00000644ULL); sdk_host_call(c, 1);
+L_7500000640: c->x[30] = (SDK_BASE + 0x00000644ULL); fl_out(c, &fl); sdk_host_call(c, 1); fl_in(c, &fl);
 L_7500000644: c->x[0] = (uint64_t)(0ULL | c->x[19]);
-L_7500000648: c->x[30] = (SDK_BASE + 0x0000064cULL); sdk_host_call(c, 7);
-L_750000064c: c->x[30] = (SDK_BASE + 0x00000650ULL); f_7500000654(c);
-L_7500000650: c->x[30] = (SDK_BASE + 0x00000654ULL); f_7500000654(c);
-  f_7500000654(c); return;
+L_7500000648: c->x[30] = (SDK_BASE + 0x0000064cULL); fl_out(c, &fl); sdk_host_call(c, 7); fl_in(c, &fl);
+L_750000064c: c->x[30] = (SDK_BASE + 0x00000650ULL); fl_out(c, &fl); f_7500000654(c); fl_in(c, &fl);
+L_7500000650: c->x[30] = (SDK_BASE + 0x00000654ULL); fl_out(c, &fl); f_7500000654(c); fl_in(c, &fl);
+  fl_out(c, &fl); f_7500000654(c); return;
 }
 
 #undef call_indirect
