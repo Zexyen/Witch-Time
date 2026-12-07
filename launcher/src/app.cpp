@@ -118,6 +118,10 @@ const std::vector<SettingDef>& setting_defs()
 		{"swap_confirm", "Swap Confirm", "Menus only: B confirms, A goes back", {{"off", "Off"}, {"on", "On"}}, 3, nullptr, "/controllers.ini", "general"},
 		{"layout", "Face buttons", "By position (Switch) or by printed letter",
 			{{"auto", "Auto"}, {"positional", "Position"}, {"labels", "Printed letter"}}, 3, nullptr, "/controllers.ini", "general"},
+		{"deadzone", "Stick dead zone", "Raise it if a stick drifts on its own",
+			{{"0.00", "0 %"}, {"0.05", "5 %"}, {"0.10", "10 %"}, {"0.15", "15 %"}, {"0.20", "20 %"},
+			 {"0.25", "25 %"}, {"0.30", "30 %"}, {"0.35", "35 %"}, {"0.40", "40 %"}, {"0.45", "45 %"}, {"0.50", "50 %"}},
+			3, "0.10", "/controllers.ini", "general"},
 		{"mouse_spin", "Mouse spin", "Circle the mouse for spins and Bullet Climax",
 			{{"on", "On"}, {"off", "Off"}}, 3, nullptr, "/controllers.ini", "keyboard"},
 		{"language", "Language", "Auto follows your system language; next start",
@@ -1378,7 +1382,10 @@ void App::refresh_settings(int bumped)
 		std::string v = read_setting(paths.config, d);
 		int i = option_index(d, v);
 		const int b = n < 64 ? bump_count[n] : 0;   // the value nudges the way it went; two names a direction, so a second change the same way starts it again
-		settings.push_back({d.name, d.note, i >= 0 ? d.options[size_t(i)].second : v, int(n),
+		std::string shown = i >= 0 ? d.options[size_t(i)].second : v;
+		if (i >= 0 && !std::strcmp(d.key, "resolution_scale") && ini_get(paths.config + "/graphics.ini", "", "console_mode", "docked") == "handheld")
+			shown = std::to_string(int(std::atof(v.c_str()) * 496 + 0.5)) + "p";   // the names are docked heights; handheld scenes are 496 high
+		settings.push_back({d.name, d.note, shown, int(n),
 			b == 0 ? Rml::String("none") : Rml::String("0.25s cubic-out bump-") + (b < 0 ? "l" : "r") + (std::abs(b) % 2 ? "-a" : "-b"), setting_off(paths.config, d)});
 	}
 	// the staircase: every row steps right by the diagonal's own slope (22 degrees over a 50 dp row), so the slivers at the

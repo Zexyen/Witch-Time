@@ -10,7 +10,7 @@ typedef struct {
     char gpu[64];            /* "" = discrete first; an index of the printed list, or a part of the device name   env WT_VK_DEVICE wins */
     int system_gpu_driver;   /* [witchtime] Android: 1 = the phone's own Vulkan driver instead of the Turnip the app carries */
     float scale;             /* internal resolution scale asked for (Vulkan: nvn_vk_draw.c rs_scale, 0.25 .. 2.0 since PR #8 (stephenjayakar); env WT_VK_SCALE wins) */
-    int handheld;            /* 1: the game is told it runs handheld = it makes its own 1280x720 render targets instead of 1920x1080 */
+    int handheld;            /* 1: the game is told it runs handheld = it makes its own 896x496 scene targets (in a 1280x720 picture) instead of 1600x900 */
     int aniso;               /* 0 = the game's own value; 2, 4, 8, 16 = at least that on samplers that filter between mip levels */
     int overlay;             /* 1: frame time in the title bar and a "frame-time:" log line every second */
     int shader_skip;         /* shader_wait: 0 hold (a draw waits for its shader or pipeline: the frame is late), 1 skip (near a fight the draw is left out until they are ready; nvn_vk_m4.c skip_on; env WT_VK_NOHOLD wins) */

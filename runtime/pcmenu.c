@@ -21,10 +21,10 @@
  * subsets of Marcellus and Source Sans 3 (SIL OFL 1.1, third_party/OFL-*.txt), embedded with #embed, the pictures from
  * runtime/art the same way; opaque, the whole window: the launcher's look (launcher/ui/witch.rcss). The same drawing
  * makes the first-start screen (draw_prep) for nvn_vk_draw.c.
- * Some rows are not graphics.ini's: button_prompts, swap_confirm and layout, of controllers.ini, shown by the game when it runs on (prompts.c).
+ * Some rows are not graphics.ini's: button_prompts, swap_confirm, layout and deadzone, of controllers.ini, shown by the game when it runs on (prompts.c).
  * Two pages, Graphics and Controls, as tabs by the title: L / R on the pad, Q / E on the keyboard or a click change page.
  * A page of more than 10 rows scrolls with the chosen row (a bar at the right shows where; the mouse: press or drag on it).
- * Controls has the three rows of controllers.ini and Rebind buttons, which opens a page under it (back returns) with the
+ * Controls has the four rows of controllers.ini and Rebind buttons, which opens a page under it (back returns) with the
  * buttons of gameplay by character (docs/RE_NOTES.md section 9): A on a row, then the button
  * to use for it, or left / right to go through them (for a player without a pad to press). A button already in use changes
  * places with the row's: a layout stays one button per action. From the game's Options, Controller, Controls the panel
@@ -85,6 +85,8 @@ int nnpad_menu_swap_set(const char *val);
 int nnpad_menu_swapped(void);
 const char *nnpad_layout_setting(void);
 int nnpad_layout_set(const char *val);
+const char *nnpad_deadzone_setting(void);
+int nnpad_deadzone_set(const char *val);
 const char *nnpad_mouse_spin_setting(void);
 int nnpad_mouse_spin_set(const char *val);
 int nnpad_button_prompts(void);
@@ -93,8 +95,8 @@ int nnpad_bind_get(int ch, unsigned char *out);
 int nnpad_bind_set(int ch, const unsigned char *b);
 int options_control_type(int ch);                          /* options_row.c */
 
-/* A_QUIT: ends the game. From A_PROMPTS on the Controls page's rows: A_PROMPTS, A_MENU_SWAP, A_LAYOUT keys of controllers.ini (A_MOUSE_CAM .. A_MOUSE_SPIN too, on the keys' page), A_PAGE opens a page of its own (slot: 2 the pad's buttons, rows from A_CHAR on; 3 the keyboard and mouse, issue 338, rows from A_KB_RESET on) */
-enum { A_LIVE, A_MODEL, A_VSYNC, A_WINDOW, A_SIZE, A_SCALE, A_RESTART, A_HUD, A_QUIT, A_PROMPTS, A_MENU_SWAP, A_LAYOUT, A_PAGE, A_CHAR, A_PRESET, A_BIND, A_KB_RESET, A_MOUSE_CAM, A_MOUSE_SENS, A_MOUSE_INV, A_MOUSE_SPIN, A_KB };
+/* A_QUIT: ends the game. From A_PROMPTS on the Controls page's rows: A_PROMPTS, A_MENU_SWAP, A_LAYOUT, A_DEADZONE keys of controllers.ini (A_MOUSE_CAM .. A_MOUSE_SPIN too, on the keys' page), A_PAGE opens a page of its own (slot: 2 the pad's buttons, rows from A_CHAR on; 3 the keyboard and mouse, issue 338, rows from A_KB_RESET on) */
+enum { A_LIVE, A_MODEL, A_VSYNC, A_WINDOW, A_SIZE, A_SCALE, A_RESTART, A_HUD, A_QUIT, A_PROMPTS, A_MENU_SWAP, A_LAYOUT, A_DEADZONE, A_PAGE, A_CHAR, A_PRESET, A_BIND, A_KB_RESET, A_MOUSE_CAM, A_MOUSE_SENS, A_MOUSE_INV, A_MOUSE_SPIN, A_KB };
 #define ROW_VALUES 21
 typedef struct {
     const char *key, *label, *help, *env, *dflt;           /* dflt: the reader's value when the key is not in the file */
@@ -113,7 +115,7 @@ static const Row k_rows[] = {
      {"auto", "display", "clock", "off", "on", "mailbox"}, {"Auto", "Display", "Clock", "Off", "On", "Mailbox"}},
     {"frame_rate", "Frame rate (experimental)", "Target frame rate (30 to 960 in graphics.ini), keeping real time down to 15 fps. Below 60 caps cleanly for weaker hardware; above 60 some effects, input windows and countdowns may still differ from 60. Applies at the next start.", NULL, "60", A_RESTART, 0,
      {"30", "40", "60", "90", "120", "144", "165", "240"}, {"30 fps", "40 fps", "60 fps", "90 fps", "120 fps", "144 fps", "165 fps", "240 fps"}},
-    {"resolution_scale", "Internal resolution", "The size the game renders at (900p is its own). Applies when this panel closes. The first time away from 900p the game may stop for a while as its shaders are prepared.", "WT_VK_SCALE", "1.0", A_SCALE, 0,
+    {"resolution_scale", "Internal resolution", "The size the game renders at (900p is its own; 496p with console_mode = handheld). Applies when this panel closes. The first time away from 900p the game may stop for a while as its shaders are prepared.", "WT_VK_SCALE", "1.0", A_SCALE, 0,
      {"0.4", "0.5", "0.6", "0.75", "0.8", "1.0", "1.2", "1.6", "2.0", "2.4", "3.0"},
      {"360p", "450p", "540p", "675p", "720p", "900p", "1080p", "1440p", "1800p", "2160p", "2700p"}},
     {"model_lod", "Model detail", "Highest: models keep their finest detail at any distance and far ones stay drawn. Weaker GPUs may lose frame rate.", "WT_MODEL_LOD", "game", A_MODEL, 0,
@@ -170,6 +172,9 @@ static const Row k_rows[] = {
      {"off", "on"}, {"Off", "On"}},
     {"layout", "Face buttons", "Position: the right button acts as A, as on a Switch. Printed letter: the button marked A, Cross as A on PlayStation pads. Prompts follow.", NULL, "auto", A_LAYOUT, 0,
      {"auto", "positional", "labels"}, {"Auto", "Position", "Printed letter"}},
+    {"deadzone", "Stick dead zone", "How far a stick moves before the game sees it, both sticks. Raise it if the character or the camera moves on its own.", NULL, "0.10", A_DEADZONE, 0,
+     {"0.00", "0.05", "0.10", "0.15", "0.20", "0.25", "0.30", "0.35", "0.40", "0.45", "0.50"},
+     {"0 %", "5 %", "10 %", "15 %", "20 %", "25 %", "30 %", "35 %", "40 %", "45 %", "50 %"}},
     {"controls", "Rebind buttons", "Rebind every button of gameplay, for Bayonetta and for Viola. Menus keep theirs, and the game's prompts show yours.", NULL, "open", A_PAGE, 0,
      {"open"}, {"Open"}, 2},
     {"kb_controls", "Rebind keys", "Rebind the keyboard and the mouse buttons, two keys an action, and set the mouse camera. The game's prompts show the first key.", NULL, "open", A_PAGE, 0,
@@ -297,6 +302,7 @@ static void menu_init(void) {                              /* the first opening:
         else if (r->apply == A_PROMPTS) snprintf(v, sizeof v, "%s", nnpad_prompts_setting());
         else if (r->apply == A_MENU_SWAP) snprintf(v, sizeof v, "%s", nnpad_menu_swap_setting());
         else if (r->apply == A_LAYOUT) snprintf(v, sizeof v, "%s", nnpad_layout_setting());
+        else if (r->apply == A_DEADZONE) snprintf(v, sizeof v, "%s", nnpad_deadzone_setting());
         else if (r->apply == A_MOUSE_SPIN) snprintf(v, sizeof v, "%s", nnpad_mouse_spin_setting());
         else if (r->apply == A_BIND || r->apply == A_KB) { g_shown[i] = 1; continue; }
         else if (!have || r->apply >= A_QUIT) snprintf(v, sizeof v, "%s", r->dflt);
@@ -751,6 +757,7 @@ static const char *kb_vk_label(int vk, char *out, size_t cap) {
     case 0xDE:        snprintf(out, cap, "'"); return out;
     default:
         if (vk >= VK_NUMPAD0 && vk <= VK_NUMPAD0 + 9) { snprintf(out, cap, "Num %d", vk - VK_NUMPAD0); return out; }
+        if (vk >= 0x6A && vk <= 0x6F && vk != 0x6C) { snprintf(out, cap, "Num %c", "*+ -./"[vk - 0x6A]); return out; }
         if (vk >= VK_F1 && vk <= VK_F1 + 11) { snprintf(out, cap, "F%d", vk - VK_F1 + 1); return out; }
         snprintf(out, cap, "0x%02X", vk);
         return out;
@@ -762,6 +769,11 @@ static const char *val_name(int i) {
     if (k_rows[i].apply == A_KB_RESET && g_quit_ask) return "Press again to reset";
     if (k_rows[i].apply == A_KB) return "";               /* (its two boxes are drawn by the row) */
     if (k_rows[i].apply == A_BIND) return pad_name(g_cur[i]);
+    if (g_cur[i] >= 0 && k_rows[i].apply == A_SCALE && !strcmp(k_rows[i].key, "resolution_scale") && gfx_options()->handheld) {      /* the names are docked heights; handheld scenes are 496 high (nvn_vk_draw.c rs_handheld) */
+        static char b[16];
+        snprintf(b, sizeof b, "%dp", (int)(atof(k_rows[i].val[g_cur[i]]) * 496 + 0.5));
+        return b;
+    }
     return g_cur[i] >= 0 ? k_rows[i].name[g_cur[i]] : g_raw[i];
 }
 static int row_restart(int i) {                            /* a value that is not the running one yet */
@@ -1308,6 +1320,7 @@ static void set_value(int i, int k) {                    /* value k of row i: wr
     else if (r->apply == A_PROMPTS) { ok = nnpad_prompts_set(r->val[k]); g_fam = nnpad_button_prompts(); g_letter = nnpad_prompts_by_letter(); }      /* the hints and the bind names follow */
     else if (r->apply == A_MENU_SWAP) ok = nnpad_menu_swap_set(r->val[k]);
     else if (r->apply == A_LAYOUT) { ok = nnpad_layout_set(r->val[k]); g_letter = nnpad_prompts_by_letter(); }
+    else if (r->apply == A_DEADZONE) ok = nnpad_deadzone_set(r->val[k]);
     else if (r->apply == A_CHAR) { g_ch = k; binds_show(); return; }
     else if (r->apply == A_BIND) { if (bind_assign(r->slot, k)) printf("pcmenu: %s = %s (%s)\n", r->key, pad_name(k), g_ch ? "Viola" : "Bayonetta"); binds_show(); return; }
     else if (r->apply == A_PRESET) {

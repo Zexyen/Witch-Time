@@ -46,6 +46,9 @@ int nnpad_menu_swapped(void) { return !strcmp(g_menu_swap, "on"); }
 static const char *g_layout = "auto";
 const char *nnpad_layout_setting(void) { return g_layout; }
 int nnpad_layout_set(const char *val) { g_layout = val; return 1; }
+static const char *g_deadzone = "0.10";
+const char *nnpad_deadzone_setting(void) { return g_deadzone; }
+int nnpad_deadzone_set(const char *val) { g_deadzone = val; return 1; }
 const char *nnpad_mouse_spin_setting(void) { return g_mouse_spin; }
 int nnpad_mouse_spin_set(const char *val) { g_mouse_spin = val; return 1; }
 int nnpad_button_prompts(void) { return 3; }
@@ -145,6 +148,7 @@ int main(int argc, char **argv) {
     g_type[1] = 2;                                         /* Viola on the game's Type C */
     menu_open("test", 0, 0);                              /* (its thread runs on with the stubs' idle input) */
     assert(g_cur[4] == 7 && !strcmp(val_name(4), "1440p"));
+    { GfxOptions *go = (GfxOptions *)gfx_options(); go->handheld = 1; assert(!strcmp(val_name(4), "794p")); go->handheld = 0; }      /* 1.6 of handheld's 496 */
     assert(gfx_options()->aniso == 16 && gfx_options()->texture_lod_bias == -1.0f);      /* fixed: the file's anisotropic_filtering = 8 is not used */
     assert(!gfx_options()->model_lod_high && g_cur[5] == 0);
     change(5, 1, 0); assert(gfx_options()->model_lod_high && game_model_lod == 2 && !row_restart(5));
@@ -239,8 +243,20 @@ int main(int argc, char **argv) {
     int bp = row_of("button_prompts"), rb = row_of("controls");      /* the Controls page: the pad's rows and the way to the buttons, nothing else */
     assert(!row_on(row[RB_ZR]) && row_on(0) && !row_on(bp) && !row_on(rb));
     AcquireSRWLockExclusive(&g_lock); page_go(1); g_ver++; ReleaseSRWLockExclusive(&g_lock);
-    { int n = 0; for (int i = 0; i < NROW; i++) n += row_on(i); assert(n == 5 && row_on(bp) && row_on(rb) && g_sel == bp); }
+    { int n = 0; for (int i = 0; i < NROW; i++) n += row_on(i); assert(n == 6 && row_on(bp) && row_on(rb) && g_sel == bp); }
     panel(dir, "controls_tab_1280x720", 1280, 720);
+    {   /* the dead zone row: its names and help in the fonts' subsets, applied at once, a hand-written value between two */
+        int dz = row_of("deadzone");
+        assert(dz >= 0 && row_on(dz) && row_count(dz) == 11 && k_rows[dz].apply == A_DEADZONE);
+        for (int k = 0; k < row_count(dz); k++) for (const char *c = k_rows[dz].name[k]; *c; c++) assert(*c == ' ' || stbtt_FindGlyphIndex(&g_f_uib, *c));
+        for (const char *c = k_rows[dz].help; *c; c++) assert(*c == ' ' || stbtt_FindGlyphIndex(&g_f_ui, *c));
+        assert(g_cur[dz] == 2 && !row_restart(dz));
+        change(dz, 1, 0); change(dz, 1, 0);                        /* 0.10 -> 0.15 -> 0.20 */
+        assert(!strcmp(k_rows[dz].val[g_cur[dz]], "0.20") && !strcmp(g_deadzone, "0.20") && !row_restart(dz));
+        snprintf(g_raw[dz], sizeof g_raw[dz], "0.12");
+        assert(!strcmp(k_rows[dz].val[nearest(dz, -1, 0)], "0.10") && !strcmp(k_rows[dz].val[nearest(dz, 1, 0)], "0.15"));
+        g_raw[dz][0] = 0;
+    }
     AcquireSRWLockExclusive(&g_lock); assert(activate(rb, 1) && g_page == 2); g_ver++; ReleaseSRWLockExclusive(&g_lock);
     assert(row_on(row[RB_ZR]) && !row_on(0) && !row_on(bp) && g_sel == chr && g_cur[preset] == 0);
     panel(dir, "controls_1920x1080", 1920, 1080);

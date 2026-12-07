@@ -198,33 +198,35 @@ static const char *const g_default_ini =
 "; The environment variable WT_KEYBOARD_PLAYER (0 = none, 1..8) overrides this line. The keyboard counts only while the game window has the focus.\r\n"
 "player = auto\r\n"
 "; Keys: a letter or digit, LEFT UP RIGHT DOWN ENTER BACKSPACE SPACE TAB ESC SHIFT CTRL ALT LSHIFT RSHIFT LCTRL RCTRL LALT RALT F1..F12,\r\n"
-"; NUM0..NUM9, MOUSE1..MOUSE5 (left, right, middle, back, forward), or 0x<virtual key code>; none = unbound. Two keys for one\r\n"
-"; button: separated by a comma (A = MOUSE2, ENTER). Pad and keyboard work at the same time (no switch needed). The Pro buttons\r\n"
-"; as Bayonetta 3 uses them (the game's Options, Controller page, Type A; another Type there changes them on top of these):\r\n"
-"X = MOUSE1\r\n"
+"; NUM0..NUM9 NUMPLUS NUMMINUS NUMMUL NUMDIV NUMDOT, MOUSE1..MOUSE5 (left, right, middle, back, forward), INS DEL HOME END PAGEUP\r\n"
+"; PAGEDOWN CAPSLOCK, punctuation (e.g. + - . / ; [ ] ', PLUS MINUS COMMA), or 0x<virtual key code>; none = unbound (a key name\r\n"
+"; it does not know keeps the button's key). Two keys for one button: separated by a comma (A = MOUSE2, ENTER). Pad and keyboard\r\n"
+"; work at the same time (no switch needed). The Pro buttons as Bayonetta 3 uses them (the game's Options, Controller page,\r\n"
+"; Type A; another Type there changes them on top of these):\r\n"
 "; punch\r\n"
-"A = MOUSE2, ENTER\r\n"
+"X = MOUSE1\r\n"
 "; kick; confirm in menus\r\n"
-"B = SPACE, BACKSPACE\r\n"
+"A = MOUSE2, ENTER\r\n"
 "; jump; back in menus\r\n"
-"Y = E\r\n"
+"B = SPACE, BACKSPACE\r\n"
 "; shoot (hold)\r\n"
-"ZR = LSHIFT\r\n"
+"Y = E\r\n"
 "; dodge\r\n"
-"ZL = Q, MOUSE4\r\n"
+"ZR = LSHIFT\r\n"
 "; Demon Slave (hold, with the attack keys)\r\n"
-"L = R\r\n"
+"ZL = Q, MOUSE4\r\n"
 "; weapon switch\r\n"
-"R = F\r\n"
+"L = R\r\n"
 "; stance change\r\n"
-"STICK_R = MOUSE3, V\r\n"
+"R = F\r\n"
 "; camera / lock-on\r\n"
-"STICK_L = C\r\n"
+"STICK_R = MOUSE3, V\r\n"
 "; waypoint\r\n"
-"PLUS = ESC\r\n"
+"STICK_L = C\r\n"
 "; pause (also lets the mouse go)\r\n"
-"MINUS = TAB\r\n"
+"PLUS = ESC\r\n"
 "; subscreen\r\n"
+"MINUS = TAB\r\n"
 "; D-pad: left / up / right = Demon Select, down = taunt; moves in menus\r\n"
 "LEFT = LEFT, 1\r\nUP = UP, 2\r\nRIGHT = RIGHT, 3\r\nDOWN = DOWN, T\r\n"
 "; Left stick (moving; the menus too). A diagonal is as long as a straight push; WALK held = 0.4 of the travel (walking).\r\n"
@@ -277,7 +279,7 @@ static int parse_vk1(const char *t) {
         if (ch >= 'a' && ch <= 'z') return ch - 32;
         if ((ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9')) return ch;
         switch (ch) {
-        case ';': return 0xBA; case '=': return 0xBB; case '-': return 0xBD; case '.': return 0xBE;
+        case ';': return 0xBA; case '=': case '+': return 0xBB; case '-': return 0xBD; case '.': return 0xBE;
         case '/': return 0xBF; case '`': return 0xC0; case '[': return 0xDB; case '\\': return 0xDC;
         case ']': return 0xDD; case '\'': return 0xDE;
         default: return 0;
@@ -302,27 +304,44 @@ static int parse_vk1(const char *t) {
     if (!_stricmp(b, "END")) return 0x23; if (!_stricmp(b, "HOME")) return 0x24;
     if (!_stricmp(b, "INS") || !_stricmp(b, "INSERT")) return 0x2D; if (!_stricmp(b, "DEL") || !_stricmp(b, "DELETE")) return 0x2E;
     if (!_stricmp(b, "COMMA")) return 0xBC;
+    if (!_stricmp(b, "PLUS") || !_stricmp(b, "EQUALS") || !_stricmp(b, "EQUAL")) return 0xBB;      /* the =/+ key of a US layout */
+    if (!_stricmp(b, "MINUS")) return 0xBD;
     if ((b[0] == 'F' || b[0] == 'f') && atoi(b + 1) >= 1 && atoi(b + 1) <= 12) return VK_F1 + atoi(b + 1) - 1;
-    if (!_strnicmp(b, "NUM", 3) && b[3] >= '0' && b[3] <= '9') return VK_NUMPAD0 + b[3] - '0';
+    if (!_strnicmp(b, "NUMPAD", 6) || !_strnicmp(b, "NUM", 3) || !_strnicmp(b, "KP_", 3)) {      /* NUM4, NUMPAD4, KP_4; NUMPLUS, NUM+, KP_MINUS ... */
+        const char *s = !_strnicmp(b, "NUMPAD", 6) ? b + 6 : b + 3;
+        if (*s == '_') s++;
+        if (s[0] >= '0' && s[0] <= '9' && !s[1]) return VK_NUMPAD0 + s[0] - '0';
+        if (!_stricmp(s, "PLUS") || !_stricmp(s, "ADD") || !strcmp(s, "+")) return 0x6B;
+        if (!_stricmp(s, "MINUS") || !_stricmp(s, "SUB") || !_stricmp(s, "SUBTRACT") || !strcmp(s, "-")) return 0x6D;
+        if (!_stricmp(s, "MUL") || !_stricmp(s, "MULTIPLY") || !strcmp(s, "*")) return 0x6A;
+        if (!_stricmp(s, "DIV") || !_stricmp(s, "DIVIDE") || !strcmp(s, "/")) return 0x6F;
+        if (!_stricmp(s, "DOT") || !_stricmp(s, "PERIOD") || !_stricmp(s, "DECIMAL") || !strcmp(s, ".")) return 0x6E;
+    }
     if (b[0] == '0' && (b[1] == 'x' || b[1] == 'X')) return (int)strtol(b, NULL, 16);
     return 0;
 }
-static int parse_vk_tok(const char *t, const char *bind) {
+static int parse_vk_tok(const char *t, const char *bind, int *is_none) {
     char b[24];
     snprintf(b, sizeof b, "%s", t);
     while (b[0] == ' ' || b[0] == '\t') memmove(b, b + 1, strlen(b));
     for (char *p = b + strlen(b); p > b && (p[-1] == ' ' || p[-1] == '\t' || p[-1] == '\r' || p[-1] == '\n'); ) *--p = 0;
+    if (!_stricmp(b, "none")) { *is_none = 1; return 0; }
     int vk = parse_vk1(b);
-    if (bind && !vk && b[0] && _stricmp(b, "none")) say("nn::pad: [keyboard] %s: unknown key \"%s\" (ignored)\n", bind, b);
+    if (bind && !vk && b[0]) say("nn::pad: [keyboard] %s: unknown key \"%s\" (ignored)\n", bind, b);
     return vk;
 }
-static int parse_vk(const char *t, const char *bind) {           /* [Recomps#1] one key, or two separated by a comma ("E, MOUSE3"): vk | vk2 << 8 */
+/* [Recomps#1] one key, or two separated by a comma ("E, MOUSE3"): vk | vk2 << 8. A line of only unknown names keeps fallback
+ * (the default, or an earlier line's) instead of unbinding the button; "none" still unbinds */
+static int parse_vk(const char *t, const char *bind, int fallback) {
     char b[48];
     snprintf(b, sizeof b, "%s", t);
+    int is_none = 0, v1, v2 = 0;
     char *c = strchr(b, ',');
-    if (!c) return parse_vk_tok(b, bind);
-    *c = 0;
-    return parse_vk_tok(b, bind) | parse_vk_tok(c + 1, bind) << 8;
+    if (c) *c = 0;
+    v1 = parse_vk_tok(b, bind, &is_none);
+    if (c) v2 = parse_vk_tok(c + 1, bind, &is_none);
+    if (!v1) { v1 = v2; v2 = 0; }
+    return v1 || is_none ? v1 | v2 << 8 : fallback;
 }
 static int parse_bool(const char *v) { return !(_stricmp(v, "off") && _stricmp(v, "0") && _stricmp(v, "no") && _stricmp(v, "false")) ? 0 : 1; }
 
@@ -335,7 +354,7 @@ static DevCfg *cfg_find(Cfg *c, const char *guid, int create) {
 }
 static void cfg_set(Cfg *c, DevCfg *d, int in_dev, const char *key, char *val) {
     if (!_stricmp(key, "layout")) d->layout = !_stricmp(val, "labels") || !_stricmp(val, "label") ? 1 : !_stricmp(val, "auto") ? 2 : 0;
-    else if (!_stricmp(key, "deadzone")) d->dz = (float)atof(val);
+    else if (!_stricmp(key, "deadzone")) { char *e = NULL; float v = strtof(val, &e); if (e != val && isfinite(v)) d->dz = v < 0.0f ? 0.0f : v > 0.90f ? 0.90f : v; }      /* a hand-written -1 or 5 no longer takes the stick away */
     else if (!_stricmp(key, "outer_zone")) d->outer = (float)atof(val);
     else if (!_stricmp(key, "trigger_threshold")) d->trig = (float)atof(val);
     else if (!_stricmp(key, "rumble")) d->rumble = parse_bool(val);
@@ -429,7 +448,7 @@ static void cfg_parse(Cfg *c, char *text) {
             else if (!_stricmp(key, "mouse_sensitivity")) { float v = (float)atof(val); if (v > 0.01f && v <= 20.0f) c->mouse_sens = v; }
             else if (!_stricmp(key, "mouse_invert_y")) c->mouse_inv = parse_bool(val);
             else if (!_stricmp(key, "mouse_spin")) c->mouse_spin = parse_bool(val);
-            else for (int i = 0; i < KB_N; i++) if (!_stricmp(key, g_kbn[i])) c->kb_vk[i] = parse_vk(val, g_kbn[i]);
+            else for (int i = 0; i < KB_N; i++) if (!_stricmp(key, g_kbn[i])) c->kb_vk[i] = parse_vk(val, g_kbn[i], c->kb_vk[i]);
         }
     }
 }
@@ -642,8 +661,13 @@ static void reassign_all(void) {                  /* [players] changed in the fi
     }
 }
 #define RUMBLE_MIN_MS   40                        /* <= 25 Hz: avoids flooding synchronous HIDAPI Steam Deck USB EP0 rumble reports */
+#define RUMBLE_SURGE_MS   12                      /* a big upward jump goes out sooner: a hit whose small ramp-in started the motors would else lose its peak in the 40 ms window */
+#define RUMBLE_SURGE_STEP 8192                    /* ~12.5% of 65535 up on either motor */
 #define RUMBLE_DEADBAND 512                       /* ~0.8% of 65535: skip tiny waveform jitter while motors are already running */
 static int rumble_diff(Uint16 a, Uint16 b) { return a > b ? (int)(a - b) : (int)(b - a); }
+static int rumble_surge(Uint16 rl, Uint16 rh, Uint16 prev_l, Uint16 prev_h) {
+    return (int)rl - (int)prev_l >= RUMBLE_SURGE_STEP || (int)rh - (int)prev_h >= RUMBLE_SURGE_STEP;
+}
 static void dev_rumble_send(Dev *d, Uint16 rl, Uint16 rh, ULONGLONG now) {     /* lock held */
     d->rl = rl; d->rh = rh; d->rpend = 0; d->rsent = now;
     if (d->gp) SDL_RumbleGamepad(d->gp, rl, rh, rl || rh ? 30000 : 0);
@@ -651,12 +675,13 @@ static void dev_rumble_send(Dev *d, Uint16 rl, Uint16 rh, ULONGLONG now) {     /
 }
 static void dev_rumble_flush(Dev *d, ULONGLONG now) {                          /* lock held */
     if (!d->rpend || (!d->gp && !d->js) || g_cfg.input == 1) return;
-    if (now - d->rsent < RUMBLE_MIN_MS) return;
     Uint16 rl = d->rwant_l, rh = d->rwant_h;
+    ULONGLONG dt = now >= d->rsent ? now - d->rsent : 0;
+    if (dt < (rumble_surge(rl, rh, d->rl, d->rh) ? RUMBLE_SURGE_MS : RUMBLE_MIN_MS)) return;
     int active = rl || rh, was = d->rl || d->rh;
     if (!active && !was) { d->rpend = 0; return; }
     if (active && was && rumble_diff(rl, d->rl) < RUMBLE_DEADBAND && rumble_diff(rh, d->rh) < RUMBLE_DEADBAND) {
-        if (now - d->rsent > 20000) dev_rumble_send(d, rl, rh, now);
+        if (dt > 20000) dev_rumble_send(d, rl, rh, now);
         else d->rpend = 0;
         return;
     }
@@ -917,14 +942,14 @@ void nnpad_rumble(int player, float low, float high) {
         float s = eff_rumble(d) ? EFF(d, rstr) : 0.0f;
         float l = low * s, h = high * s;
         Uint16 rl = (Uint16)(l >= 1 ? 65535 : l <= 0 ? 0 : (int)(l * 65535.0f)), rh = (Uint16)(h >= 1 ? 65535 : h <= 0 ? 0 : (int)(h * 65535.0f));
-        ULONGLONG now = GetTickCount64();
+        ULONGLONG now = GetTickCount64(), dt = now >= d->rsent ? now - d->rsent : 0;
         int active = rl || rh, was = d->rl || d->rh;
         if (!active) {
             d->rpend = 0;
             if (was) dev_rumble_send(d, 0, 0, now);                                    /* stop immediately */
-        } else if (!was || now - d->rsent > 20000) {
+        } else if (!was || dt > 20000) {
             dev_rumble_send(d, rl, rh, now);                                           /* start from rest or keep-alive immediately */
-        } else if (now - d->rsent >= RUMBLE_MIN_MS) {
+        } else if (dt >= RUMBLE_MIN_MS || (dt >= RUMBLE_SURGE_MS && rumble_surge(rl, rh, d->rl, d->rh))) {
             if (rumble_diff(rl, d->rl) >= RUMBLE_DEADBAND || rumble_diff(rh, d->rh) >= RUMBLE_DEADBAND)
                 dev_rumble_send(d, rl, rh, now);
             else d->rpend = 0;
@@ -1052,6 +1077,28 @@ int nnpad_layout_set(const char *val) {
     lock();
     int ok = cfg_key_set("layout", val);
     if (ok) g_cfg.def.layout = !_stricmp(val, "labels") ? 1 : !_stricmp(val, "auto") ? 2 : 0;
+    unlock();
+    return ok;
+}
+/* [witchtime] deadzone ([general] stick dead zone), the same way; a [device] deadzone still wins for its pad */
+const char *nnpad_deadzone_setting(void) {
+    static char buf[16];
+    lock();
+    if (!g_cfg.path[0]) cfg_load(1);
+    float dz = g_cfg.def.dz;
+    if (fabsf(dz * 100.0f - roundf(dz * 100.0f)) < 1e-3f) snprintf(buf, sizeof buf, "%.2f", dz);
+    else snprintf(buf, sizeof buf, "%.4g", (double)dz);
+    unlock();
+    return buf;
+}
+int nnpad_deadzone_set(const char *val) {
+    if (!val || !val[0]) return 0;
+    char *e = NULL;
+    float dz = strtof(val, &e);
+    if (e == val || *e || !isfinite(dz) || dz < 0.0f || dz > 0.90f) return 0;
+    lock();
+    int ok = cfg_key_set("deadzone", val);
+    if (ok) g_cfg.def.dz = dz;
     unlock();
     return ok;
 }
@@ -1564,6 +1611,18 @@ int nnpad_selftest(const NnHidHooks *h) {
         check(g_vj[0].calls > 0 && near_(g_vj[0].lo, 32767, 2) && near_(g_vj[0].hi, 16383, 2), "rumble: the game's low band 0.5 / high band 0.25 reach the pad as 32767 / 16383");
         h->vibrate(0, 0, 0);
         check(g_vj[0].lo == 0 && g_vj[0].hi == 0, "rumble stop reaches the pad");
+        {   /* a small ramp-in starts the motors, the big jump right after is held, then goes out at RUMBLE_SURGE_MS, not 40 ms */
+            int c0 = g_vj[0].calls;
+            h->vibrate(0, 0.02f, 0.0f);
+            int started = g_vj[0].calls == c0 + 1;
+            h->vibrate(0, 0.85f, 0.60f);
+            int held = g_vj[0].calls == c0 + 1;
+            Sleep(RUMBLE_SURGE_MS + 6);
+            nnpad_poll(1);
+            int surged = g_vj[0].calls == c0 + 2 && near_(g_vj[0].lo, (int)(0.85f * 65535.0f), 4) && near_(g_vj[0].hi, (int)(0.60f * 65535.0f), 4);
+            h->vibrate(0, 0, 0);
+            check(started && held && surged && g_vj[0].lo == 0, "rumble surge: a big upward jump after a small ramp-in reaches the pad after RUMBLE_SURGE_MS");
+        }
         float a[3] = {9, 9, 9}, g[3] = {9, 9, 9}; int rest = 0;
         float acc[3] = {0, 0, SDL_STANDARD_GRAVITY}, gy[3] = {0, 0, 0};
         SDL_SendJoystickVirtualSensorData(js[0], SDL_SENSOR_ACCEL, SDL_GetTicksNS(), acc, 3);
@@ -1634,6 +1693,19 @@ int nnpad_selftest(const NnHidHooks *h) {
         check(ok, "rebound in the file while running: X = U (left mouse no longer punches), ZR = MOUSE5 or O, WALK = none");
         h->state(0, &btn, st, &attr); Sleep(20); h->mouse(6, 6); h->state(0, &btn, st, &attr);
         check(st[3] > 0 && st[2] > rx1 * 3 / 2, "mouse_invert_y = on: mouse down = stick up; mouse_sensitivity = 2: about twice the deflection");
+        /* numpad operators and PLUS / MINUS by name; a line of unknown names keeps the default, "none" still unbinds */
+        Sleep(1100);
+        write_text(path, "[keyboard]\r\nplayer = none\r\nPLUS = PLUS\r\nMINUS = NUMMINUS\r\nX = NOTAKEY\r\nY = NOTAKEY, F\r\nSTICK_L = none\r\n");
+        Sleep(1100); nnpad_poll(1);
+        ok = nnpad_kb_vk(10) == 0xBB && nnpad_kb_vk(11) == 0x6D && nnpad_kb_vk(2) == VK_LBUTTON && nnpad_kb_vk(3) == 'F' && nnpad_kb_vk(4) == 0;
+        h->key(0x6D, 1); h->state(0, &btn, st, &attr); ok = ok && (btn & 0xffff) == 1ull << 11; h->key(0x6D, 0);
+        h->key(0xBB, 1); h->state(0, &btn, st, &attr); ok = ok && (btn & 0xffff) == 1ull << 10; h->key(0xBB, 0);
+        ok = ok && nnpad_key_vk("+") == 0xBB && nnpad_key_vk("PLUS") == 0xBB && nnpad_key_vk("EQUALS") == 0xBB && nnpad_key_vk("MINUS") == 0xBD &&
+             nnpad_key_vk("NUMPLUS") == 0x6B && nnpad_key_vk("NUMADD") == 0x6B && nnpad_key_vk("NUM+") == 0x6B &&
+             nnpad_key_vk("NUMMINUS") == 0x6D && nnpad_key_vk("NUMSUB") == 0x6D && nnpad_key_vk("NUM-") == 0x6D &&
+             nnpad_key_vk("NUMMUL") == 0x6A && nnpad_key_vk("NUMDIV") == 0x6F && nnpad_key_vk("NUMDOT") == 0x6E &&
+             nnpad_key_vk("NUMPAD4") == VK_NUMPAD0 + 4 && nnpad_key_vk("KP_MINUS") == 0x6D && nnpad_key_vk("NUM4") == VK_NUMPAD0 + 4 && nnpad_key_vk("NUM12") == 0;
+        check(ok, "NUMMINUS / PLUS and the numpad operators parse and press MINUS / PLUS; unknown key names keep the default, none unbinds");
         h->kb(0);
         h->state(0, &btn, st, &attr);
         check(btn == 0 && st[0] == 0 && st[1] == 0, "keyboard off again: player 1 is the pad alone");
@@ -1699,6 +1771,18 @@ int nnpad_selftest(const NnHidHooks *h) {
         int ok = !strcmp(nnpad_menu_swap_setting(), "on") && nnpad_menu_swap_set("off") && !strcmp(nnpad_menu_swap_setting(), "off");
         { size_t n = 0; char *t = read_file(g_cfg.path, &n); ok = ok && t && strstr(t, "swap_confirm = off\r\n[keyboard]") && strstr(t, "deadzone = 0.10\r\n"); free(t); }
         check(ok, "swap_confirm read from the ini; set keeps the file's other lines");
+        {   /* deadzone: the panel's setter checks the range, writes [general] and applies live (axis.RX = leftx above: st[2]) */
+            int dz_ok = !strcmp(nnpad_deadzone_setting(), "0.10") && !nnpad_deadzone_set("-0.05") && !nnpad_deadzone_set("0.95") && !nnpad_deadzone_set("abc");
+            SDL_SetJoystickVirtualAxis(js[0], SDL_GAMEPAD_AXIS_LEFTX, 6553); settle(); h->state(0, &btn, st, &attr);      /* ~0.20 > 0.10 */
+            dz_ok = dz_ok && st[2] > 0;
+            dz_ok = dz_ok && nnpad_deadzone_set("0.25") && !strcmp(nnpad_deadzone_setting(), "0.25");
+            settle(); h->state(0, &btn, st, &attr);
+            dz_ok = dz_ok && st[2] == 0;                                                                                 /* 0.20 < 0.25 */
+            { size_t n = 0; char *t = read_file(g_cfg.path, &n); dz_ok = dz_ok && t && strstr(t, "deadzone = 0.25\r\n"); free(t); }
+            dz_ok = dz_ok && nnpad_deadzone_set("0.10") && !strcmp(nnpad_deadzone_setting(), "0.10");
+            SDL_SetJoystickVirtualAxis(js[0], SDL_GAMEPAD_AXIS_LEFTX, 0);
+            check(dz_ok, "deadzone setting checks the range, writes [general] deadzone and takes effect live");
+        }
         ok = !strcmp(nnpad_mouse_spin_setting(), "on") && nnpad_mouse_spin_set("off") && !strcmp(nnpad_mouse_spin_setting(), "off") && !nnpad_mouse_spin();
         { size_t n = 0; char *t = read_file(g_cfg.path, &n); ok = ok && t && strstr(t, "[keyboard]\r\nplayer = none\r\nmouse_spin = off\r\n[device "); free(t); }
         ok = ok && nnpad_mouse_spin_set("on") && nnpad_mouse_spin();

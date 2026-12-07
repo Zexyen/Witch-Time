@@ -83,8 +83,8 @@ static const char *const k_default_ini =
 "\r\n"
 #endif
 "; console_mode = docked | handheld\r\n"
-";   What nn::oe::GetOperationMode answers. It does not set the render size (resolution_scale does); kept for study,\r\n"
-";   leave it at docked.\r\n"
+";   What nn::oe::GetOperationMode answers, and the game's scenes follow it: 1600x900 docked, 896x496 handheld (in a\r\n"
+";   1280x720 picture); resolution_scale multiplies either. Handheld on a PC is kept for study: leave it at docked.\r\n"
 #ifdef __ANDROID__
 ";   Android: handheld, as on the console in the hand (measured on an Adreno 740: about a third less GPU time).\r\n"
 "console_mode = handheld\r\n"
