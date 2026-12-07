@@ -29,6 +29,7 @@ public:
 	std::map<std::string, std::string> took;   // and how long each took, as the build says it
 	std::string failed;                  // the step that failed
 	std::vector<std::string> lines;      // the output, without the step lines
+	bool runtimes_failed = false;        // setup --accept-licenses could not download a vendor's files (kept past the lines' cap)
 	int compiled = 0, to_compile = 0;    // the compile step's progress ([n/total] in build/logs/compile.log), or which archive `textures` is at
 	double started_at = 0;
 
