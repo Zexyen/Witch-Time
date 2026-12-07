@@ -56,14 +56,16 @@
  * (extracted copy in movie_samples\).  FFmpeg decodes in software, so no codec of the system's and no GPU is needed. A movie
  * that cannot start must not happen: the game gives up on it, and without the opening New Game falls for ever (#68).
  *
- * How this file maps the protocol onto FFmpeg: the extractor reads the whole file through the game's ClientStreamReader into
- * memory and opens it there.  src_read demuxes AND decodes, so the "compressed sample" handed to the game in Extractor::Read
- * is only a token {magic, Sample*, time} written into the decoder's input slot; Decoder::SendInputBufferForDecode moves that
+ * How this file maps the protocol onto FFmpeg: FFmpeg reads the file through the game's ClientStreamReader on demand (its
+ * read callback calls ReadAt, as android::FileSource does; WT_MOVIE_STREAM=0, or a file FFmpeg cannot open that way: the
+ * whole file is read into memory first, as before).  src_read demuxes AND decodes, so the "compressed sample" handed to the
+ * game in Extractor::Read is only a token {magic, Sample*, time} written into the decoder's input slot; Decoder::SendInputBufferForDecode moves that
  * sample to the output queue, GetOutputBuffer copies the decoded NV12 / PCM data into the game's buffer and
  * ReleaseOutputBufferIndex frees the slot.
  *
  * Environment: WT_MOVIE=0 keeps the failing placeholder (nnmovie.c); WT_MOVIE_SAVE=<file> saves what the game's
- * reader returned; WT_MOVIE_LOG=1 logs every decoder call. */
+ * reader returned (reads the whole file); WT_MOVIE_STREAM=0 reads the whole file before FFmpeg starts; WT_MOVIE_LOG=1
+ * logs every decoder call. */
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #endif
@@ -230,6 +232,7 @@ typedef struct Ext {
     struct { int have; Sample *s; int64_t us; } ahead[MAX_TRACKS];    /* next decoded sample of each selected track */
     char path[260];
     unsigned long long samples_read;
+    LARGE_INTEGER t_source;                           /* when SetDataSource was called: the start latency */
     volatile uint64_t gen;                            /* bumped by SeekTo: samples read before it are refused by the decoders */
 } Ext;
 
@@ -302,12 +305,13 @@ static void release_ahead(Ext *e, int track) {        /* track < 0: all */
 }
 
 /* ---------------------------------------------------------------- FFmpeg
- * The whole file the game's reader returned stays in memory and is read through an AVIOContext. Each selected track has its
- * own decoder; packets of a selected track read while another track's sample was wanted wait in that track's queue, so each
+ * The file is read through an AVIOContext: on demand through the game's reader (data == NULL), or from memory (data).
+ * Each selected track has its own decoder; packets of a selected track read while another track's sample was wanted wait in that track's queue, so each
  * track is read ahead by one decoded sample (see ext_fill). */
 #define QMAX 512
 struct AvSrc {
     unsigned char *data; size_t size, pos;
+    Ctx *c; uint64_t reader, vt, handle;              /* c: the guest thread now inside FFmpeg (set under the extractor's lock) */
     AVIOContext *io; AVFormatContext *fmt; AVFrame *fr; AVPacket *pk;
     AVCodecContext *dec[MAX_TRACKS]; struct SwsContext *sws[MAX_TRACKS]; SwrContext *swr[MAX_TRACKS];
     AVPacket *q[MAX_TRACKS][QMAX]; int qn[MAX_TRACKS], flushed[MAX_TRACKS], file_eof;
@@ -316,7 +320,13 @@ static int av_read_cb(void *o, uint8_t *buf, int n) {
     struct AvSrc *a = o;
     if (a->pos >= a->size) return AVERROR_EOF;
     size_t k = a->size - a->pos < (size_t)n ? a->size - a->pos : (size_t)n;
-    memcpy(buf, a->data + a->pos, k); a->pos += k;
+    if (a->data) memcpy(buf, a->data + a->pos, k);
+    else {
+        int64_t got = (int64_t)gcall(a->c, rd64(a->vt + 0x18), a->reader, a->handle, (uint64_t)a->pos, (uint64_t)(uintptr_t)buf, k);
+        if (got <= 0) { printf("movie: ReadAt(%zu, %zu) -> %lld\n", a->pos, k, (long long)got); return got < 0 ? AVERROR(EIO) : AVERROR_EOF; }
+        k = (size_t)got < k ? (size_t)got : k;
+    }
+    a->pos += k;
     return (int)k;
 }
 static int64_t av_seek_cb(void *o, int64_t off, int whence) {
@@ -341,11 +351,10 @@ static const char *av_mime(enum AVCodecID id) {
     }
 }
 static void q_clear(struct AvSrc *a, int i) { for (int k = 0; k < a->qn[i]; k++) av_packet_free(&a->q[i][k]); a->qn[i] = 0; }
-/* Takes over data (freed with the extractor). */
-static int ext_open_bytes(Ext *e, unsigned char *data, size_t size) {
-    struct AvSrc *a = calloc(1, sizeof *a);
+/* Takes over a (and a->data; a->handle is closed by src_close once open, by the caller on failure). */
+static int ext_open(Ext *e, struct AvSrc *a) {
+    size_t size = a->size;
     unsigned char *iobuf = av_malloc(65536);
-    a->data = data; a->size = size;
     a->io = avio_alloc_context(iobuf, 65536, 0, a, av_read_cb, NULL, av_seek_cb);
     a->fmt = avformat_alloc_context();
     a->fmt->pb = a->io;
@@ -377,7 +386,7 @@ static int ext_open_bytes(Ext *e, unsigned char *data, size_t size) {
         }
         a->fmt->streams[i]->discard = AVDISCARD_ALL;                       /* the game selects what it decodes */
     }
-    printf("movie: opened %s with FFmpeg: %zu bytes, %.1f s, %d tracks:", e->path, size, e->duration_us / 1e6, e->ntracks);
+    printf("movie: opened %s with FFmpeg: %zu bytes%s, %.1f s, %d tracks:", e->path, size, a->data ? "" : " read on demand", e->duration_us / 1e6, e->ntracks);
     for (int i = 0; i < e->ntracks; i++) {
         Track *tr = &e->tr[i];
         if (tr->kind == 0) printf("  [%d] %s %dx%d %.2f fps", i, tr->mime, tr->w, tr->h, tr->fps);
@@ -386,6 +395,11 @@ static int ext_open_bytes(Ext *e, unsigned char *data, size_t size) {
     }
     printf("\n");
     return 1;
+}
+static int ext_open_bytes(Ext *e, unsigned char *data, size_t size) {    /* takes over data (freed with the extractor) */
+    struct AvSrc *a = calloc(1, sizeof *a);
+    a->data = data; a->size = size;
+    return ext_open(e, a);
 }
 static void dec_close(struct AvSrc *a, int i) {
     avcodec_free_context(&a->dec[i]); sws_freeContext(a->sws[i]); a->sws[i] = NULL; swr_free(&a->swr[i]); q_clear(a, i); a->flushed[i] = 0;
@@ -487,6 +501,7 @@ static void src_close(Ext *e) {
     av_frame_free(&a->fr); av_packet_free(&a->pk);
     avformat_close_input(&a->fmt);
     if (a->io) { av_freep(&a->io->buffer); avio_context_free(&a->io); }
+    if (a->handle) gcall(a->c, rd64(a->vt + 0x20), a->reader, a->handle, 0, 0, 0);     /* the reader's Close */
     free(a->data); free(a);
     e->rd = NULL;
 }
@@ -497,8 +512,9 @@ static void src_close(Ext *e) {
  * which changes from run to run - and the game's two feed threads each wait for THEIR track to be the current one, so
  * a burst of one track fills that decoder's buffers and starves the other (the start-up stall).
  * Returns 0 with a pending sample, or ST_END. Caller holds the lock. */
-static int ext_fill(Ext *e) {
+static int ext_fill(Ctx *c, Ext *e) {
     if (e->have_pending) return ST_OK;
+    if (e->rd) e->rd->c = c;                          /* FFmpeg may call the game's reader from this thread */
     {   /* TEST ONLY, WT_SKIP_MOVIES=1 (tests\DEBUG_MODE.md): every movie ends at once, as a stream with no samples left */
         static int skip = -1;
         if (skip < 0) { const char *v = getenv("WT_SKIP_MOVIES"); skip = v && atoi(v) != 0; }
@@ -528,7 +544,10 @@ static int ext_fill(Ext *e) {
             if (r > 0) { tr->eos = 1; break; }
             if (!s) continue;                             /* a tick or a format change without data */
             e->ahead[i].have = 1; e->ahead[i].s = s; e->ahead[i].us = us;
-            e->samples_read++;
+            if (!e->samples_read++ && e->t_source.QuadPart) {      /* set by SetDataSource(reader) */
+                LARGE_INTEGER f, t; QueryPerformanceFrequency(&f); QueryPerformanceCounter(&t);
+                printf("movie: %s: first frame decoded %.3f s after SetDataSource\n", e->path, (double)(t.QuadPart - e->t_source.QuadPart) / f.QuadPart);
+            }
         }
         if (e->ahead[i].have && (best < 0 || e->ahead[i].us < e->ahead[best].us)) best = i;
     }
@@ -544,6 +563,7 @@ static void ext_dtor_common(Ctx *c, int deleting) {
         ext_lock(e);
         release_pending(e);
         release_ahead(e, -1);
+        if (e->rd) e->rd->c = c;
         src_close(e);
         ext_unlock(e);
         DeleteCriticalSection(&e->cs);
@@ -569,6 +589,7 @@ static void ext_SetDataSource_reader(Ctx *c) {       /* (ClientStreamReader *rea
     const char *path = (const char *)(uintptr_t)A2;
     if (!e || !reader) { RET(ST_INVALID); return; }
     strncpy(e->path, path ? path : "", sizeof e->path - 1);
+    QueryPerformanceCounter(&e->t_source);
     uint64_t vt = rd64(reader);
     uint64_t handle = 0;
     uint64_t ok = gcall(c, rd64(vt + 0x10), reader, (uint64_t)(uintptr_t)path, (uint64_t)(uintptr_t)&handle, 0, 0);
@@ -579,6 +600,17 @@ static void ext_SetDataSource_reader(Ctx *c) {       /* (ClientStreamReader *rea
         printf("movie: SetDataSource(%s): GetSize -> %llx, size %lld\n", path, (unsigned long long)r, (long long)size);
         gcall(c, rd64(vt + 0x20), reader, handle, 0, 0, 0);
         RET(ST_FAILED); return;
+    }
+    /* Read on demand, as the SDK does: android::FileSource keeps the reader and its handle until it is destroyed (Close in
+     * its destructor [subsdk 0x2beff0]) and its readAt [subsdk 0x2bf114] calls ReadAt under its own mutex, on whichever
+     * thread reads (NuMediaExtractor holds its lock across it too). Here FFmpeg reads only inside the extractor's calls,
+     * under the extractor's lock, with the Ctx of the game's thread that makes the call (AvSrc::c, set before each). */
+    const char *stream = getenv("WT_MOVIE_STREAM");
+    if (!(stream && atoi(stream) == 0) && !getenv("WT_MOVIE_SAVE")) {
+        struct AvSrc *a = calloc(1, sizeof *a);
+        a->size = (size_t)size; a->c = c; a->reader = reader; a->vt = vt; a->handle = handle;
+        if (ext_open(e, a)) { RET(ST_OK); return; }
+        printf("movie: SetDataSource(%s): FFmpeg cannot read it on demand, reading the whole file\n", path);
     }
     unsigned char *data = malloc((size_t)size);
     if (!data) { gcall(c, rd64(vt + 0x20), reader, handle, 0, 0, 0); RET(ST_FAILED); return; }
@@ -661,6 +693,7 @@ static void ext_SeekTo(Ctx *c) {                      /* (int64 timeUs) */
     release_pending(e);
     release_ahead(e, -1);
     e->gen++;
+    e->rd->c = c;
     int ok = src_seek(e, (int64_t)A1);
     e->eos = 0;
     for (int i = 0; i < e->ntracks; i++) e->tr[i].eos = 0;
@@ -673,7 +706,7 @@ static void ext_GetTrackIndexForAvailableData(Ctx *c) {   /* (size_t *track) */
     Ext *e = ext_of(A0);
     if (!e || !A1) { RET(ST_INVALID); return; }
     ext_lock(e);
-    int r = ext_fill(e);
+    int r = ext_fill(c, e);
     if (r == ST_OK) wr64(A1, (uint64_t)e->pend_track);
     ext_unlock(e);
     RET(r);
@@ -684,7 +717,7 @@ static void ext_Read(Ctx *c) {                        /* (Buffer *out): the samp
     uint64_t b = A1;
     if (!e || !b) { RET(ST_INVALID); return; }
     ext_lock(e);
-    int r = ext_fill(e);
+    int r = ext_fill(c, e);
     if (r == ST_OK) {
         uint64_t base = rd64(b + B_BASE), cap = rd64(b + B_CAP);
         if (base && cap >= sizeof(Token) && !e->pend_consumed) {
@@ -715,7 +748,7 @@ static void ext_GetSampleTime(Ctx *c) {               /* (int64 *timeUs) */
     Ext *e = ext_of(A0);
     if (!e || !A1) { RET(ST_INVALID); return; }
     ext_lock(e);
-    int r = e->have_pending ? ST_OK : ext_fill(e);
+    int r = e->have_pending ? ST_OK : ext_fill(c, e);
     wr64(A1, (uint64_t)(r == ST_OK ? e->pend_us : -1));
     ext_unlock(e);
     RET(r);
