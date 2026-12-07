@@ -367,7 +367,7 @@ static void fsr_resize(int w, int h, int uw, int uh, VkFormat col) {      /* the
             double pi = 3.14159265358979, x = 2.0 * i / 127.0, y = x < 1e-6 ? 1.0 : (sin(pi * x) / (pi * x)) * (sin(0.5 * pi * x) / (0.5 * pi * x));
             lut[i] = (int16_t)lround(y * 32767.0);
         }
-        uint64_t off = ring_raw(lut, sizeof lut);
+        uint64_t off = ring_raw_host(lut, sizeof lut);
         VkBufferImageCopy c = {0};
         c.bufferOffset = off; c.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT; c.imageSubresource.layerCount = 1; c.imageExtent.width = 128; c.imageExtent.height = 1; c.imageExtent.depth = 1;
         cmd_begin();
@@ -702,7 +702,7 @@ static VkImageView fsr_dither_view(int s, unsigned u, Tex *t, VTex *vt, const Vi
         if (!fsr_dither_is_pattern(px)) { printf("nvn_vk_fsr: dither pattern %d is not the game's kind (R 1 .. 254, G = 255 - R): left as it is\n", i + 1); return NULL; }
         for (int k = 0; k < FSR_DN; k++) {
             fsr_dither_phase(px, ph, k);
-            c.bufferOffset = ring_raw(ph, sizeof ph);      /* (may submit: before the commands that use it) */
+            c.bufferOffset = ring_raw_host(ph, sizeof ph);      /* (may submit: before the commands that use it) */
             cmd_begin();
             FImg im;
             fsr_img(&im, vt->fmt, 64, 64, 1, 0);
@@ -979,13 +979,13 @@ static void fsr_mv_record(const MvPrep *q, VStage *vs, const BufRef *bufs, uint3
     for (unsigned n = 1, ib = 0; n < 18; n++) {    /* the vertex stage's buffers lead draw_prepare's list, in this order */
         if (!(vs->cbufs >> n & 1)) continue;
         const BufRef *b = &bufs[ib++];
-        if (!b->zero && b->buf != R.ring) return;
+        if (!b->zero && b->buf != R.ring_gpu) return;
         e->b[e->nb].binding = n; e->b[e->nb].buf = b->zero ? R.zero : b->buf; e->b[e->nb].off = b->zero ? 0 : b->off; e->b[e->nb].range = b->zero ? 65536 : b->size;
         if (D.cb_ubo && e->b[e->nb].range > 65536) e->b[e->nb].range = 65536;      /* as draw_prepare: the block is uvec4 c[4096] */
         e->nb++;
     }
-    e->b[e->nb].binding = 54; e->b[e->nb].buf = R.ring; e->b[e->nb].off = q->p14; e->b[e->nb].range = q->n14; e->nb++;
-    if (q->prev >> 3 & 1) { e->b[e->nb].binding = 43; e->b[e->nb].buf = R.ring; e->b[e->nb].off = q->p3; e->b[e->nb].range = q->n3; e->nb++; }
+    e->b[e->nb].binding = 54; e->b[e->nb].buf = R.ring_gpu; e->b[e->nb].off = q->p14; e->b[e->nb].range = q->n14; e->nb++;
+    if (q->prev >> 3 & 1) { e->b[e->nb].binding = 43; e->b[e->nb].buf = R.ring_gpu; e->b[e->nb].off = q->p3; e->b[e->nb].range = q->n3; e->nb++; }
     e->vnb = vnb; e->vna = vna;
     memcpy(e->vbd, vbd, vnb * sizeof *vbd); memcpy(e->vad, vad, vna * sizeof *vad); memcpy(e->vb, vb, vnb * sizeof *vb); memcpy(e->vo, vo, vnb * sizeof *vo);
     for (int i = 0; i < 16; i++) if (vkept[i] && vkept[i]->busy < R.serial + 256) vkept[i]->busy = R.serial + 256;      /* a kept buffer dropped before the pass stays until it has run (vrc_collect) */
@@ -998,7 +998,7 @@ static void fsr_mv_record(const MvPrep *q, VStage *vs, const BufRef *bufs, uint3
 static void fsr_mv_commit(int indexed, VkBuffer ib, VkDeviceSize iboff, VkIndexType it, uint32_t count, uint32_t inst, uint32_t first, int32_t base, uint32_t first_inst, VRes *ikept) {
     if (!g_mvd.open) return;
     g_mvd.open = 0;
-    if (indexed && ib != R.ring && !ikept) return;
+    if (indexed && ib != R.ring_gpu && !ikept) return;
     if (ikept && ikept->busy < R.serial + 256) ikept->busy = R.serial + 256;      /* issue 283: indices in a kept buffer (PR 276) stay until the pass has run, as the kept vertex streams do */
     MvDraw *e = &g_mvd.d[g_mvd.n++];
     e->indexed = indexed; e->ib = ib; e->iboff = iboff; e->it = it; e->count = count; e->inst = inst; e->first = first; e->base = base; e->first_inst = first_inst;

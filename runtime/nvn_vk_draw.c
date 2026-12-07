@@ -396,7 +396,7 @@ static struct {
     Slot slot[NSLOT]; int cur, recording; uint64_t serial, done;      /* serial: number of the last submission; done: every submission up to here has finished */
     VkCommandBuffer cmd;
     /* stream ring */
-    VkBuffer ring; VMem ring_mem; uint64_t ring_pos, ring_size; uint32_t gen, ring_gen, tex_mem_gen, vrc_gen;
+    VkBuffer ring, ring_dev, ring_gpu; VMem ring_mem, ring_dev_mem; uint64_t ring_pos, ring_sub_pos, ring_size; uint32_t gen, ring_gen, tex_mem_gen, vrc_gen;      /* ring_gpu: what the GPU reads (ring_dev, the VRAM mirror, or ring); ring_sub_pos: ring bytes from here not mirrored yet */
     struct { uint64_t addr, size, off; uint32_t gen; } acache[8192];
     uint16_t acache_used[8192]; int acache_n; uint64_t acache_lo, acache_hi;
     VkBuffer zero; VMem zero_mem;
@@ -727,6 +727,7 @@ static int dsh_on(void) { if (g_dsh_on < 0) g_dsh_on = !(getenv("WT_VK_DYNSHADOW
 static int g_cb_lazy_bar;                        /* [witchtime] cb_defer_pending: the next command buffer starts with a full barrier */
 static uint64_t g_gpu_writes, g_gpu_writes_cmd;    /* [witchtime] g_gpu_writes (below) when the command buffer being recorded began */
 static int g_gce_n; static void gce_flush(void);   /* [witchtime] counts of indirect draws the GPU applies without drawIndirectCount (gce_add, below) */
+static int ring_dev_sync(void);
 static void cmd_begin(void) {
     if (R.recording) return;
     g_gpu_writes_cmd = g_gpu_writes;
@@ -799,13 +800,15 @@ static uint64_t cmd_submit(VkSemaphore wait, VkSemaphore signal) {
     if (g_pt_on > 0 && g_pt_slot[R.cur].n) g_pt_draws[g_pt_slot[R.cur].kind[g_pt_slot[R.cur].n - 1]] += g_cmd_draws - g_pt_slot[R.cur].d0;
     if (g_tl_t0) { LONG64 now = tk(); if (!g_tl_first) g_tl_first = now; g_tl_last = now; }
     VKC(vkEndCommandBuffer(s->cmd));
+    ring_dev_sync();                               /* before gce_flush: its first barrier (all writes before it) orders the mirror's copy */
     if (g_gce_n) gce_flush();
     VkCommandBuffer cbs[2];
     uint32_t ncb = 0;
     if (s->up_rec) {                               /* [Recomps#1] finding 140: the copies into vertex buffers kept on the GPU, before the draws that read them */
         VkMemoryBarrier mb = {VK_STRUCTURE_TYPE_MEMORY_BARRIER};
-        mb.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT; mb.dstAccessMask = s->up_ovl ? VK_ACCESS_MEMORY_READ_BIT : VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT | VK_ACCESS_INDEX_READ_BIT;
-        vkCmdPipelineBarrier(s->up, VK_PIPELINE_STAGE_TRANSFER_BIT, s->up_ovl ? VK_PIPELINE_STAGE_ALL_COMMANDS_BIT : VK_PIPELINE_STAGE_VERTEX_INPUT_BIT, 0, 1, &mb, 0, NULL, 0, NULL);      /* up_ovl: GPU copies into the ring (gcp_patch), read by any stage */
+        int any = s->up_ovl || R.ring_dev;         /* up_ovl: GPU copies into the ring (gcp_patch); ring_dev: the mirror's copy (ring_dev_sync); both read by any stage */
+        mb.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT; mb.dstAccessMask = any ? VK_ACCESS_MEMORY_READ_BIT : VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT | VK_ACCESS_INDEX_READ_BIT;
+        vkCmdPipelineBarrier(s->up, VK_PIPELINE_STAGE_TRANSFER_BIT, any ? VK_PIPELINE_STAGE_ALL_COMMANDS_BIT : VK_PIPELINE_STAGE_VERTEX_INPUT_BIT, 0, 1, &mb, 0, NULL, 0, NULL);
         s->up_ovl = 0;
         VKC(vkEndCommandBuffer(s->up));
         cbs[ncb++] = s->up; s->up_rec = 0;
@@ -886,6 +889,18 @@ static void ring_enter(int s) {                    /* the ring moves into segmen
     R.ring_gen++; ring_inval_all();
     if (!s) R.ring_wraps++;
 }
+/* WT_VK_RING_DEV (default on, =0 off): a discrete GPU whose ring stayed in system memory (no resizable BAR) reads every
+ * draw's streams and UBOs over the bus, once per pass. The bytes written since the last copy go to a device-local mirror
+ * once per submission, in `up` (before the command buffer that reads them). The fenced ring needs nothing more: a segment
+ * is written again only after its readers have finished, and the copy is submitted after the write. */
+static VkCommandBuffer up_cmd(void);
+static int ring_dev_sync(void) {                   /* 1: a copy was recorded */
+    if (!R.ring_dev || R.ring_pos <= R.ring_sub_pos) return 0;
+    VkBufferCopy c = {R.ring_sub_pos, R.ring_sub_pos, R.ring_pos - R.ring_sub_pos};
+    vkCmdCopyBuffer(up_cmd(), R.ring, R.ring_dev, 1, &c);
+    R.ring_sub_pos = R.ring_pos;
+    return 1;
+}
 static uint64_t ring_raw(const void *p, uint64_t n) {
     R.ring_pos = (R.ring_pos + RING_ALIGN - 1) & ~(uint64_t)(RING_ALIGN - 1);
     if (n > R.ring_size / 4) vkd_fail("a range of %llu bytes does not fit the stream ring (%llu MB)", (unsigned long long)n, (unsigned long long)(R.ring_size >> 20));
@@ -893,16 +908,23 @@ static uint64_t ring_raw(const void *p, uint64_t n) {
         uint64_t seg = R.ring_size / RING_NSEG;
         if ((R.ring_pos + (n ? n : 1) - 1) / seg != (uint64_t)g_ring_seg) {      /* past this segment (a 0-byte range at its very end too) */
             int s = (g_ring_seg + 1) % RING_NSEG;
-            ring_enter(s); R.ring_pos = (uint64_t)s * seg;
+            ring_dev_sync();                       /* this segment's bytes, in the submission ring_enter stamps it with */
+            ring_enter(s); R.ring_pos = R.ring_sub_pos = (uint64_t)s * seg;
         }
     } else if (R.ring_pos + n > R.ring_size) {     /* everything that reads the ring has finished */
         LONG64 t0 = tk();
-        cmd_wait_all(); cb_ring_wrap(); R.ring_pos = 0; R.ring_gen++; ring_inval_all(); R.ring_wraps++;
+        cmd_wait_all(); cb_ring_wrap(); R.ring_pos = R.ring_sub_pos = 0; R.ring_gen++; ring_inval_all(); R.ring_wraps++;
         R.ring_waits++; R.ring_wait_ticks += tk() - t0;
     }
     uint64_t off = R.ring_pos;
     if (p) memcpy((uint8_t *)R.ring_mem.map + off, p, (size_t)n);
     R.ring_pos += n;
+    return off;
+}
+static uint64_t ring_raw_host(const void *p, uint64_t n) {      /* a slice only copies read from R.ring (texture uploads, vrc_fill): not mirrored */
+    ring_dev_sync();
+    uint64_t off = ring_raw(p, n);
+    if (R.ring_dev) R.ring_sub_pos = R.ring_pos;
     return off;
 }
 static LONG64 g_rp_asked, g_rp_hits, g_rp_bytes;     /* finding 138: the range cache of ring_put ("nvn_vk_ring:" line) */
@@ -1553,7 +1575,7 @@ static void vt_put(Tex *t, int level, int layer, int w, int h, int d, const void
             for (size_t x = 0; x < (size_t)w; x++) { uint8_t *o = tmp + (y * w + x) * 4 * cs; memcpy(o, (const uint8_t *)data + y * stride + x * 3 * cs, 3 * (size_t)cs); memcpy(o + 3 * cs, &one[vt->expand - 1], (size_t)cs); }
         data = tmp; size = n * 4 * cs; row_stride = 0;
     }
-    uint64_t off = ring_raw(data, size);           /* may submit what was recorded so far */
+    uint64_t off = ring_raw_host(data, size);      /* may submit what was recorded so far */
     free(tmp);
     pass_end(); cmd_begin();
     if (vt->rs) {                                  /* track O: the texture's own memory holds the game's size */
@@ -3433,21 +3455,26 @@ static int gcp_add(uint64_t src, uint64_t dst, uint64_t size) {      /* 1 = the 
     return 1;
 }
 static void gcp_patch(uint64_t addr, uint64_t size, uint64_t off) {      /* ring_put copied [addr, +size) to the ring at off: the GPU copies go over it */
-    for (int i = 0; i < g_ngcp; i++) {
+    for (int i = 0, synced = 0; i < g_ngcp; i++) {
         if (!gcp_hits(i, addr, size)) continue;
         GCopy *o = &g_gcp[i];
         uint64_t x0 = o->dst > addr ? o->dst : addr, x1 = o->dst + o->size < addr + size ? o->dst + o->size : addr + size;
+        if (!synced++ && ring_dev_sync()) {        /* the mirror's copy of these bytes first, the patch over it */
+            VkMemoryBarrier mb = {VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+            mb.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT; mb.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+            vkCmdPipelineBarrier(up_cmd(), VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &mb, 0, NULL, 0, NULL);
+        }
         VkCommandBuffer up = up_cmd();
         Slot *sl = &R.slot[R.cur];
         gcp_up_barrier(sl, up);
         if (o->side >= 0) {                        /* its bytes are in the side slot: written earlier in this `up` or by an earlier submission */
             VkBufferCopy r = {(uint64_t)o->side * GCP_SIDE + (x0 - o->dst), off + (x0 - addr), x1 - x0};
-            vkCmdCopyBuffer(up, g_gcp_sbuf, R.ring, 1, &r);
+            vkCmdCopyBuffer(up, g_gcp_sbuf, R.ring_gpu, 1, &r);
             g_gcp_patches++;
             continue;
         }
         VkBufferCopy r = {o->soff + (x0 - o->dst), off + (x0 - addr), x1 - x0};
-        vkCmdCopyBuffer(up, g_cb[o->src].buf, R.ring, 1, &r);
+        vkCmdCopyBuffer(up, g_cb[o->src].buf, R.ring_gpu, 1, &r);
         g_cb[o->src].touch = 1;                    /* named by a command of this batch: not given out before it has run (cb_kept_land, cb_kept_discard) */
         g_gcp_patches++;
     }
@@ -4200,7 +4227,7 @@ static int buf_ref(uint64_t addr, uint64_t size, uint64_t align, BufRef *b) {
             for (int n = 0; n < g_live_n; n++) { CB *c = &g_cb[g_live_idx[n]]; if (c->state == 1 && addr < c->addr + c->size && c->addr < addr + size && !said++) printf("nvn_vk_cbpf: FAILED: range %llx +%llx is in live buffer %llx +%llx\n", (unsigned long long)addr, (unsigned long long)size, (unsigned long long)c->addr, (unsigned long long)c->size); }
             for (int n = 0; n < g_kept_n; n++) { CB *c = &g_cb[g_kept_idx[n]]; if (c->state >= 3 && addr < c->addr + c->size && c->addr < addr + size && !said++) printf("nvn_vk_cbpf: FAILED: range %llx +%llx is in kept buffer %llx +%llx\n", (unsigned long long)addr, (unsigned long long)size, (unsigned long long)c->addr, (unsigned long long)c->size); }
         }
-        b->off = ring_put(addr, size); b->buf = R.ring;      /* in this order: a ring wrap submits */
+        b->off = ring_put(addr, size); b->buf = R.ring_gpu;      /* in this order: a ring wrap submits */
         return 0;
     }
     if (g_cb_bound < 0) g_cb_bound = !(getenv("WT_VK_CBBOUND") && !atoi(getenv("WT_VK_CBBOUND")));      /* round 16, default 1 (=0: cb_inside / cb_overlap are asked for every range as before): a range outside the bounds of the live buffers cannot be inside or overlap one. Proof of the picture: run p16_h_bf5 (old path + this) = p16_d_bfd (this off), all pixels, three frames. NOTE for picture tests on battle_field: the picture has two forms that alternate with the PRESENTED frame number (17-19 % of the pixels, small differences): compare shots whose "saved at presented frame" numbers have the same parity. */
@@ -4243,7 +4270,7 @@ buf_ref_kept:
         }
         cb_kept_range_nopf(addr, size, 1);
     }
-    b->off = ring_put(addr, size); b->buf = R.ring;      /* in this order: a ring wrap submits */
+    b->off = ring_put(addr, size); b->buf = R.ring_gpu;      /* in this order: a ring wrap submits */
     return 0;
 }
 /* ---------------------------------------------------------------- [Recomps#1] finding 140: vertex buffers kept on the GPU
@@ -4427,7 +4454,7 @@ static void gce_flush(void) {                       /* cmd_submit: the requests 
     VkMemoryBarrier mb = {VK_STRUCTURE_TYPE_MEMORY_BARRIER};
     mb.srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT; mb.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
     vkCmdPipelineBarrier(up, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &mb, 0, NULL, 0, NULL);
-    VkDescriptorBufferInfo bi[3] = {{R.ring, 0, VK_WHOLE_SIZE}, {GE.cnt, 0, VK_WHOLE_SIZE}, {GE.req[R.cur], 0, VK_WHOLE_SIZE}};
+    VkDescriptorBufferInfo bi[3] = {{R.ring_gpu, 0, VK_WHOLE_SIZE}, {GE.cnt, 0, VK_WHOLE_SIZE}, {GE.req[R.cur], 0, VK_WHOLE_SIZE}};
     VkWriteDescriptorSet w[3];
     for (uint32_t i = 0; i < 3; i++) { VkWriteDescriptorSet x = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET}; x.dstBinding = i; x.descriptorCount = 1; x.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER; x.pBufferInfo = &bi[i]; w[i] = x; }
     uint32_t n = (uint32_t)g_gce_n;
@@ -4460,7 +4487,7 @@ static void vrc_fill(VRes *e) {
     VKC(vkBindBufferMemory(V.device, e->buf, e->mem.mem, e->mem.off));
     if (g_vrc_direct) memcpy(e->mem.map, P(e->addr), (size_t)e->size);
     else {
-        uint64_t off = ring_raw(P(e->addr), e->size);      /* first: a ring wrap submits */
+        uint64_t off = ring_raw_host(P(e->addr), e->size);      /* first: a ring wrap submits */
         VkBufferCopy c = {off, 0, e->size};
         vkCmdCopyBuffer(up_cmd(), R.ring, e->buf, 1, &c);
     }
@@ -4515,7 +4542,7 @@ static VRes *vrc_ref(uint64_t addr, uint64_t size, BufRef *b) {
         else if (e->state != VR_KEPT) { e = NULL; g_vs[2]++; g_vs[3] += (LONG64)size; }
     }
     b->zero = 0; b->size = size;
-    if (!e) { b->off = ring_put(addr, size); b->buf = R.ring; return NULL; }
+    if (!e) { b->off = ring_put(addr, size); b->buf = R.ring_gpu; return NULL; }
     b->off = 0; b->buf = e->buf;
     g_vs[0]++; if (first) g_vs[1] += (LONG64)size;      /* bytes: what the ring would have copied (once per batch) */
     return e;
@@ -4637,7 +4664,7 @@ static int test_skip(int serial, int compute) {
     return strstr(list, me) || strstr(list, compute ? ",cs," : ",draw,");
 }
 static uint64_t wm_alloc(void) {                   /* [issue 251] 16-byte zeroed write-mask slot: in R.wmbuf (BAR VRAM) when R.ring is in host memory, else R.ring */
-    if (!R.wmbuf) { static const uint32_t zero[4]; return ring_raw(zero, 16); }
+    if (!R.wmbuf) { static const uint32_t zero[4]; return ring_raw_host(zero, 16); }      /* bound as R.ring: the CPU reads it back */
     uint64_t al = V.props.limits.minStorageBufferOffsetAlignment;
     if (al < 16) al = 16;
     R.wm_pos = (R.wm_pos + al - 1) & ~(al - 1);
@@ -4667,7 +4694,7 @@ static void compute_dispatch_run(Prog *p, Stage *st, VStage *v, uint32_t gx, uin
         for (unsigned n = 0; n < 18; n++) {
             if (!(v->cbufs >> n & 1)) continue;
             BufRef *b = &bufs[nbuf++];
-            b->zero = 0; b->buf = R.ring;
+            b->zero = 0; b->buf = R.ring_gpu;
             if (n == 2) { b->off = ring_raw(R.c2[5], sizeof R.c2[5]); b->size = sizeof R.c2[5]; }
             else if (n == 1 && st->ctl[3] && st->ctl[4]) { b->size = st->ctl[3]; b->off = ring_put((uint64_t)(uintptr_t)(st->code + st->ctl[4]), b->size); }
             else if (n >= 3 && R.ubo[5][n - 3].addr && R.ubo[5][n - 3].size) buf_ref(R.ubo[5][n - 3].addr, R.ubo[5][n - 3].size, al, b);
@@ -4677,7 +4704,7 @@ static void compute_dispatch_run(Prog *p, Stage *st, VStage *v, uint32_t gx, uin
             if (!(v->ssbos >> k & 1)) continue;
             BufRef *b = &bufs[nbuf++];
             Range r = R.ssbo[5][k];
-            b->zero = !(r.addr && r.size); b->buf = R.ring;
+            b->zero = !(r.addr && r.size); b->buf = R.ring_gpu;
             if (b->zero) continue;
             if (!(v->ssbo_w >> k & 1)) { buf_ref(r.addr, r.size, al, b); continue; }
             CB *c = g_cb_live ? cb_inside(r.addr, r.size) : NULL;
@@ -4876,7 +4903,7 @@ static int draw_prepare(unsigned prim) {
         for (uint32_t cm = v->cbufs & 0x3fffeu; cm; cm &= cm - 1) {
             unsigned n = (unsigned)__builtin_ctz(cm);
             BufRef *b = &bufs[nbuf++];
-            b->zero = 0; b->buf = R.ring;
+            b->zero = 0; b->buf = R.ring_gpu;
             if (n == 2) { b->off = c2_ref(s); b->size = sizeof R.c2[s]; }
             else if (n == 1 && st->ctl[3] && st->ctl[4]) { b->size = st->ctl[3]; b->off = ring_put((uint64_t)(uintptr_t)(st->code - 0x30 + st->ctl[4]), b->size); }
             else if (n >= 3 && R.ubo[s][n - 3].addr && R.ubo[s][n - 3].size) buf_ref(R.ubo[s][n - 3].addr, R.ubo[s][n - 3].size, D.cb_ubo ? RING_ALIGN : sal, b);      /* (a uniform buffer's offset: RING_ALIGN is a multiple of the device's alignment) */
@@ -4885,7 +4912,7 @@ static int draw_prepare(unsigned prim) {
         for (uint32_t sm = v->ssbos & 0xffffu; sm; sm &= sm - 1) {
             unsigned k = (unsigned)__builtin_ctz(sm);
             BufRef *b = &bufs[nbuf++];
-            b->zero = !(R.ssbo[s][k].addr && R.ssbo[s][k].size); b->buf = R.ring;
+            b->zero = !(R.ssbo[s][k].addr && R.ssbo[s][k].size); b->buf = R.ring_gpu;
             if (b->zero) { b->buf = R.zero; b->off = 0; b->size = 65536; }
             if (!b->zero && (v->ssbo_w >> k & 1)) {   /* [witchtime] the draw stores to it: a compute buffer (CB) of this batch, copied back like a dispatch's */
                 Range r = R.ssbo[s][k];
@@ -4916,7 +4943,7 @@ static int draw_prepare(unsigned prim) {
         if (vk) vkept_mask |= 1u << i;
         present |= 1u << i;
     }
-    if (nvn_front_draw_tag()) { for (int i = 0; i < 16; i++) { g_dt_voff[i] = (present >> i & 1) ? voff[i] : ~0ull; g_dt_vb[i] = (present >> i & 1) ? vbufs[i] : R.ring; } }      /* round 17, test (WT_DRAWTAG) */
+    if (nvn_front_draw_tag()) { for (int i = 0; i < 16; i++) { g_dt_voff[i] = (present >> i & 1) ? voff[i] : ~0ull; g_dt_vb[i] = (present >> i & 1) ? vbufs[i] : R.ring_gpu; } }      /* round 17, test (WT_DRAWTAG) */
     R.cb_draws += from_cb;
     fsr_mv_streams(from_cb, vs);                   /* [witchtime] TEST ONLY (WT_FSR_MVLOG) */
     PT(3);
@@ -5243,7 +5270,7 @@ static void write_region(Tex *t, const View *vp, const int *r, const void *data,
     if (t->b.target != 2 && t->b.target != 4 && t->b.target != 9 && t->b.target != 8) layer = 0; else if (t->b.target != 2) layer += r[2];
     uint64_t rowlen = row_stride && vt->bw == 1 ? (uint64_t)(row_stride / vt->bpb) : 0, rows = image_stride && row_stride && vt->bw == 1 ? (uint64_t)(image_stride / row_stride) : 0;
     uint64_t bw = ((uint64_t)(rowlen ? rowlen : (uint64_t)r[3]) + vt->bw - 1) / vt->bw, bh = ((uint64_t)(rows ? rows : (uint64_t)r[4]) + vt->bh - 1) / vt->bh, size = bw * bh * vt->bpb * (uint64_t)depth;
-    uint64_t off = ring_raw(data, size);
+    uint64_t off = ring_raw_host(data, size);
     pass_end(); cmd_begin();
     if (vt->rs) { rs_upload(vt, level, layer, off, (uint32_t)rowlen, (uint32_t)rows, r[0], r[1], r[3], r[4]); t->gpu_written = 1; t->uploaded = 1; return; }      /* track O */
     vt_layout(vt, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
@@ -5388,7 +5415,7 @@ int nvn_front_draw_tag(void); int nvn_front_draw_tag_next(void); void nvn_front_
 static uint64_t g_dt_voff[16];
 static VkBuffer g_dt_vb[16];
 static void *dt_host(uint64_t a) { return P(a); }
-static const uint8_t *dt_map(VkBuffer b) { if (b == R.ring) return R.ring_mem.map; for (int i = 0; i < CB_N; i++) if (g_cb[i].state && g_cb[i].buf == b) return g_cb[i].mem.map; return NULL; }
+static const uint8_t *dt_map(VkBuffer b) { if (b == R.ring || b == R.ring_gpu) return R.ring_mem.map; for (int i = 0; i < CB_N; i++) if (g_cb[i].state && g_cb[i].buf == b) return g_cb[i].mem.map; return NULL; }
 static void dt_vk(int fight, int idx, int ok, const Cmd *m, int indexed, const BufRef *ib) {
     const uint64_t *a = m->a;
     unsigned t = (unsigned)a[1] < 3 ? (unsigned)a[1] : 1;
@@ -5397,12 +5424,12 @@ static void dt_vk(int fight, int idx, int ok, const Cmd *m, int indexed, const B
     printf("DTV %d %d", fight, idx);
     if (indexed && ib) {
         const uint8_t *map = dt_map(ib->buf);
-        printf(" ib_bound=%s@%llu:%016llx", ib->buf == R.ring ? "ring" : "cb", (unsigned long long)ib->off, (unsigned long long)(map ? dt_fnv(map + ib->off, (size_t)ib->size) : 0));
+        printf(" ib_bound=%s@%llu:%016llx", ib->buf == R.ring_gpu ? "ring" : "cb", (unsigned long long)ib->off, (unsigned long long)(map ? dt_fnv(map + ib->off, (size_t)ib->size) : 0));
     }
     if (ok) for (int i = 0; i < 16; i++) {
         if (g_dt_voff[i] == ~0ull) continue;
         const uint8_t *map = dt_map(g_dt_vb[i]);
-        printf(" s%d_bound=%s@%llu:%016llx", i, g_dt_vb[i] == R.ring ? "ring" : "cb", (unsigned long long)g_dt_voff[i], (unsigned long long)(map ? dt_fnv(map + g_dt_voff[i], (size_t)R.vbuf[i].size) : 0));
+        printf(" s%d_bound=%s@%llu:%016llx", i, g_dt_vb[i] == R.ring_gpu ? "ring" : "cb", (unsigned long long)g_dt_voff[i], (unsigned long long)(map ? dt_fnv(map + g_dt_voff[i], (size_t)R.vbuf[i].size) : 0));
     }
     printf(" | vkfmt");
     for (int i = 0; i < 16 && i < R.nattr; i++) if (R.vattr[i] & 0xff) {
@@ -5935,13 +5962,13 @@ static void exec(const Cmd *m, int depth) {
         CB *pc = gcount && g_cb_live ? cb_inside(param, 4) : NULL, *rc = grecs && g_cb_live ? cb_inside(a[3], span) : NULL;      /* still live: draw_prepare may have landed them (cb_sync); then guest memory has the bytes */
         if (g_gpucount == 2 && gcount && pc) {     /* a store of this very draw (draw_prepare) comes after its count is read */
             if (!gce_add(pc, param, roff, n, sz)) { R.frame_skipped += n; nvn_front_count(1, n); break; }      /* cannot happen: there was room before draw_prepare */
-            if (elements) vkCmdDrawIndexedIndirect(R.cmd, R.ring, roff, n, sz); else vkCmdDrawIndirect(R.cmd, R.ring, roff, n, sz);
+            if (elements) vkCmdDrawIndexedIndirect(R.cmd, R.ring_gpu, roff, n, sz); else vkCmdDrawIndirect(R.cmd, R.ring_gpu, roff, n, sz);
             g_gc_calls++; g_gc_draws += n; R.frame_draws += n; g_cmd_draws += n; nvn_front_count(0, n);
             ckpt(2, NULL, NULL, NULL);
             break;
         }
         if ((!gcount || pc) && (!grecs || rc) && (gcount || grecs)) {
-            VkBuffer rb = grecs ? rc->buf : R.ring;
+            VkBuffer rb = grecs ? rc->buf : R.ring_gpu;
             uint64_t ro = grecs ? a[3] - rc->addr : roff, rs = grecs ? stride : sz;
             if (gcount) { if (elements) vkCmdDrawIndexedIndirectCount_(R.cmd, rb, ro, pc->buf, param - pc->addr, n, (uint32_t)rs); else vkCmdDrawIndirectCount_(R.cmd, rb, ro, pc->buf, param - pc->addr, n, (uint32_t)rs); }
             else if (elements) vkCmdDrawIndexedIndirect(R.cmd, rb, ro, n, (uint32_t)rs);
@@ -7504,6 +7531,31 @@ static void vkd_init(void) {
             }
         }
     }
+    R.ring_gpu = R.ring;
+    {   /* WT_VK_RING_DEV (ring_dev_sync): the mirror in video memory the CPU cannot map, on a discrete GPU with 3 GB of it to spare */
+        const char *e = getenv("WT_VK_RING_DEV");
+        int ring_dl = (D.mp.memoryTypes[g_blk[R.ring_mem.block]->type].propertyFlags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) != 0;
+        VkBufferCreateInfo bi = {VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
+        VkMemoryRequirements rq;
+        VkBuffer db = VK_NULL_HANDLE;
+        bi.size = R.ring_size; bi.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+        bi.usage = VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT;      /* the ring's, for WT_VK_CBUBO too */
+        if ((e ? atoi(e) : !ring_dl && V.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU) > 0 && vkCreateBuffer(V.device, &bi, NULL, &db) == VK_SUCCESS) {
+            uint32_t dt = 32;
+            vkGetBufferMemoryRequirements(V.device, db, &rq);
+            for (uint32_t i = 0; i < D.mp.memoryTypeCount && dt == 32; i++)
+                if ((rq.memoryTypeBits >> i & 1) && (D.mp.memoryTypes[i].propertyFlags & (VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT | VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT)) == VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT &&
+                    D.mp.memoryHeaps[D.mp.memoryTypes[i].heapIndex].size >= (3ull << 30)) dt = i;
+            if (dt < 32 && !vmem_over_budget(dt, rq.size)) {
+                rq.memoryTypeBits = 1u << dt;
+                R.ring_dev_mem = vmem_alloc(rq, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 1);
+                VKC(vkBindBufferMemory(V.device, db, R.ring_dev_mem.mem, R.ring_dev_mem.off));
+                R.ring_dev = R.ring_gpu = db;
+                printf("nvn_vk: WT_VK_RING_DEV: the stream ring is mirrored in video memory (%llu MB, memory type %u, heap %llu MB; WT_VK_RING_DEV=0: read from system memory)\n",
+                       (unsigned long long)(R.ring_size >> 20), dt, (unsigned long long)(D.mp.memoryHeaps[D.mp.memoryTypes[dt].heapIndex].size >> 20));
+            } else vkDestroyBuffer(V.device, db, NULL);
+        }
+    }
     R.zero = vbuf_new(65536 + 64, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, &R.zero_mem);
     memset(R.zero_mem.map, 0, 65536 + 64);
     { float f1 = 1.0f; uint32_t i1 = 1; memcpy((uint8_t *)R.zero_mem.map + 65536 + 12, &f1, 4); memcpy((uint8_t *)R.zero_mem.map + 65536 + 28, &i1, 4); }
@@ -7661,6 +7713,7 @@ static void vkd_shutdown(void) {
         s->buf_used = s->buf_count = s->buf_full = 0;
         vkDestroyFence(V.device, s->fence, NULL);
     }
+    if (R.ring_dev) { vkDestroyBuffer(V.device, R.ring_dev, NULL); R.ring_dev = R.ring_gpu = VK_NULL_HANDLE; }
     vkDestroyBuffer(V.device, R.ring, NULL); vkDestroyBuffer(V.device, R.zero, NULL);
     if (R.wmbuf) { vkDestroyBuffer(V.device, R.wmbuf, NULL); vkFreeMemory(V.device, R.wm_devmem, NULL); R.wmbuf = VK_NULL_HANDLE; R.wm_devmem = VK_NULL_HANDLE; R.wm_map = NULL; }
     if (GE.ok > 0) { for (int i = 0; i < NSLOT; i++) vkDestroyBuffer(V.device, GE.req[i], NULL); vkDestroyPipeline(V.device, GE.pipe, NULL); vkDestroyPipelineLayout(V.device, GE.pl, NULL); vkDestroyDescriptorSetLayout(V.device, GE.dl, NULL); printf("nvn_vk: the stand-in for drawIndirectCount: %lld compute passes for %lld records, %lld draws it could not take\n", (long long)g_gce_flushes, (long long)g_gce_reqs, (long long)g_gce_splits); memset(&GE, 0, sizeof GE); }
