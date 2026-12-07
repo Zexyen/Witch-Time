@@ -34,7 +34,8 @@ typedef struct {
     int hud_centre;         /* [witchtime] hud_area = screen (0: at another shape than 16:9 the HUD's corners go to the screen's edges) | 16:9 (1: kept in the middle);
                              * handed on as RECOMPS_HUD_CENTRE=1 (game_shim_eh.c h_ui_element) */
     int upscaler;           /* [witchtime] issue 118: upscaler = off (0) | fsr3 (1: FSR 3.1 as anti-aliasing, nvn_vk_fsr.c) | fsr3_quality (2) | fsr3_balanced (3)
-                               | fsr3_performance (4) | fsr3_ultra_performance (5): FSR 3.1 upscaling to the internal resolution; env WT_UPSCALER wins */
+                               | fsr3_performance (4) | fsr3_ultra_performance (5): FSR 3.1 upscaling to the internal resolution; 6 .. 10 DLSS,
+                               11 .. 15 FSR 4, 16 .. 20 XeSS (native AA .. ultra performance); env WT_UPSCALER wins */
     float sharpness;        /* [witchtime] issue 119: sharpness = 0 .. 100 in the file, 0 .. 1 here; 0 = off. The upscaled picture is sharpened (nvn_vk_fsr.c fsr_run: any upscaler mode); env WT_SHARPNESS wins */
     int frame_gen_no_hud;   /* [witchtime] frame_generation_hud = on | off: off = the generator is not given the picture without the HUD (nvn_vk_fg.c fg_draw) */
     int frame_gen_on, frame_gen_kind;      /* [witchtime] the file's frame_generation = off | on and frame_generator = fsr (1) | dlss (2) */

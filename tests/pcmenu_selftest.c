@@ -60,7 +60,7 @@ uint32_t nnhid_menu_pad(void) { return g_pad; }
 int display_mouse_pixels(int *x, int *y) { *x = *y = -1; return 0; }
 SHORT GetAsyncKeyState(int vk) { (void)vk; return 0; }
 
-static char *slurp(const char *path) { FILE *f = fopen(path, "rb"); static char b[16384]; size_t n = fread(b, 1, sizeof b - 1, f); fclose(f); b[n] = 0; return strdup(b); }
+static char *slurp(const char *path) { FILE *f = fopen(path, "rb"); fseek(f, 0, SEEK_END); long z = ftell(f); fseek(f, 0, SEEK_SET); char *b = malloc((size_t)z + 1); size_t n = fread(b, 1, (size_t)z, f); fclose(f); b[n] = 0; return b; }      /* whole: graphics.ini is past 16 KB */
 static void spit(const char *path, const char *s) { FILE *f = fopen(path, "wb"); fputs(s, f); fclose(f); }
 static void save_bmp(const char *path, const uint8_t *px, int w, int h) {
     FILE *f = fopen(path, "wb");
@@ -159,10 +159,13 @@ int main(int argc, char **argv) {
     assert(gfx_ini_get("upscaler", buf, sizeof buf) && !strcmp(buf, "fsr3"));
     change(7, 1, 0); change(7, 1, 0); change(7, 1, 0); change(7, 1, 0); assert(gfx_options()->upscaler == 5 && !strcmp(val_name(7), "FSR 3 Ultra Performance"));
     assert(gfx_ini_get("upscaler", buf, sizeof buf) && !strcmp(buf, "fsr3_ultra_performance"));
-    for (int i = 0; i < 10; i++) change(7, 1, 0);      /* DLSS (6 .. 10), then FSR 4 (11 .. 15): the last of the 16 values */
+    for (int i = 0; i < 10; i++) change(7, 1, 0);      /* DLSS (6 .. 10), then FSR 4 (11 .. 15) */
     assert(gfx_options()->upscaler == 15 && !strcmp(val_name(7), "FSR 4 Ultra Performance"));
     assert(gfx_ini_get("upscaler", buf, sizeof buf) && !strcmp(buf, "fsr4_ultra_performance"));
-    for (int k = 0; k < 15; k++) change(7, -1, 0);
+    for (int i = 0; i < 5; i++) change(7, 1, 0);       /* XeSS (16 .. 20): the last of the 21 values */
+    assert(gfx_options()->upscaler == 20 && !strcmp(val_name(7), "XeSS Ultra Performance"));
+    assert(gfx_ini_get("upscaler", buf, sizeof buf) && !strcmp(buf, "xess_ultra_performance"));
+    for (int k = 0; k < 20; k++) change(7, -1, 0);
     assert(!gfx_options()->upscaler);
     assert(gfx_options()->sharpness == 0.0f && g_cur[8] == 0);      /* issue 119: not in the file: off */
     change(8, 1, 0); change(8, 1, 0); assert(fabsf(gfx_options()->sharpness - 0.4f) < 1e-6f && !row_restart(8) && !strcmp(val_name(8), "40 %"));      /* applies while the game runs */

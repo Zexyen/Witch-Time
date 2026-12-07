@@ -245,7 +245,7 @@
 		<p data-if="tab == 3">Every button of gameplay is rebound in the game's panel, under Controls.</p>
 		<p class="small" data-if="tab == 1">{{ tex_note }}</p>
 		<p class="small" data-if="tab == 2 &amp;&amp; vendor_why != ''">{{ vendor_why }}</p>
-		<p class="small" data-if="tab == 2 &amp;&amp; (get_dlss || get_fsr4)"><span data-if="get_dlss">Get DLSS accepts the NVIDIA RTX SDKs license (github.com/NVIDIA/DLSS) and downloads NVIDIA's files. </span><span data-if="get_fsr4">Get FSR 4 accepts the AMD FSR SDK license (github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK) and downloads AMD's files. </span>They stay in this folder: never share it with them.</p>
+		<p class="small" data-if="tab == 2 &amp;&amp; (get_dlss || get_fsr4 || get_xess)"><span data-if="get_dlss">Get DLSS accepts the NVIDIA RTX SDKs license (github.com/NVIDIA/DLSS) and downloads NVIDIA's files. </span><span data-if="get_fsr4">Get FSR 4 accepts the AMD FSR SDK license (github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK) and downloads AMD's files. </span><span data-if="get_xess">Get XeSS accepts the Intel Simplified Software License (github.com/intel/xess) and downloads Intel's file. </span>They stay in this folder: never share it with them.</p>
 	</div>
 	<div class="tabs">
 		<img class="gl" data-attr-src="glyph_tab_l" data-event-click="tab(tab - 1)"/>
@@ -281,6 +281,7 @@
 		<span class="v">
 			<div class="btn light side" data-if="get_dlss" data-event-click="get_dlss()"><div class="fill"></div><span>Get DLSS</span></div>
 			<div class="btn light side" data-if="get_fsr4" data-event-click="get_fsr4()"><div class="fill"></div><span>Get FSR 4</span></div>
+			<div class="btn light side" data-if="get_xess" data-event-click="get_xess()"><div class="fill"></div><span>Get XeSS</span></div>
 		</span>
 	</div>
 	<div class="band">{{ tab == 2 ? 'All experimental.' : '' }}</div>

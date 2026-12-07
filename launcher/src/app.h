@@ -101,7 +101,7 @@ private:
 	Rml::String shortcut_note = "Starts the game without the launcher";   // settings: the desktop shortcut (#143), then where it is
 	Rml::String vendor_note;               // settings, Upscaling: the vendors' upscaler files (wtbuild runtimes), or the download's state
 	Rml::String vendor_why;                // why the last download failed, whole
-	bool get_dlss = false, get_fsr4 = false, vendor_row = false;   // their Get buttons; vendor_row: this system uses one of them
+	bool get_dlss = false, get_fsr4 = false, get_xess = false, vendor_row = false;   // their Get buttons; vendor_row: this system uses one of them
 	int vendor_seen = 0;                   // the download's state as the row last showed it
 
 	// work for the main loop

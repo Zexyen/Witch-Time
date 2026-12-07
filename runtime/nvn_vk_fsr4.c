@@ -201,7 +201,7 @@ static int fsr4_run(VTex *vc, VTex *vd, int w, int h, int uw, int uh, int reset)
 }
 static void fsr4_present(void) {                   /* fsr_present: replaced contexts whose frames are done; the one in use when FSR 4 was turned off */
     if (A4.ok != 1) return;
-    if (A4.cur && g_rs_mode < 11) fsr4_retire();
+    if (A4.cur && (g_rs_mode < 11 || g_rs_mode > 15)) fsr4_retire();
     for (int i = 0; i < 8; i++) if (A4.old[i] && F.frame - A4.old[i]->frame > 4) { A4.destroy(&A4.old[i]->c, NULL); free(A4.old[i]); A4.old[i] = NULL; }
 }
 static void fsr4_shutdown(void) {                  /* fsr_shutdown: the GPU is idle */

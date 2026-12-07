@@ -1,9 +1,10 @@
-//! `wtbuild runtimes --accept-licenses nvidia,amd`: the vendors' upscaler files, which Witch Time never commits or ships
-//! (NOTICE.md), downloaded on the player's PC once the player accepted that vendor's licence (the launcher's Get DLSS /
-//! Get FSR 4, or RecompLauncher's ticks, which pass the flag to `wtbuild setup`). Each file comes from its vendor's GitHub
-//! repository at one pinned commit, is checked against its SHA-256 and goes in the install folder, beside witch-time(.exe):
-//! where runtime/nvn_vk_dlss.c, nvn_vk_fsr4.c and nvn_vk_fg.c look first. A file already there with the pinned SHA-256 is
-//! not downloaded again; a vendor whose files are there in another version (the player's own) is left as it is.
+//! `wtbuild runtimes --accept-licenses nvidia,amd,intel`: the vendors' upscaler files, which Witch Time never commits or
+//! ships (NOTICE.md), downloaded on the player's PC once the player accepted that vendor's licence (the launcher's Get DLSS
+//! / Get FSR 4 / Get XeSS, or RecompLauncher's ticks, which pass the flag to `wtbuild setup`). Each file comes from its
+//! vendor's GitHub repository at one pinned commit, is checked against its SHA-256 and goes in the install folder, beside
+//! witch-time(.exe): where runtime/nvn_vk_dlss.c, nvn_vk_fsr4.c, nvn_vk_xess.c and nvn_vk_fg.c look first. A file already
+//! there with the pinned SHA-256 is not downloaded again; a vendor whose files are there in another version (the
+//! player's own) is left as it is.
 
 use crate::util::sha256_file;
 use std::fs;
@@ -14,6 +15,8 @@ use std::process::Command;
 const DLSS_REPO: (&str, &str) = ("NVIDIA/DLSS", "9981c6350dc58c0ce21f024fd65e31e851c31689");
 /// AMD's FidelityFX SDK v2.4.0: FSR 4.1.2 and its frame generation, for Vulkan.
 const FSR_REPO: (&str, &str) = ("GPUOpen-LibrariesAndSDKs/FidelityFX-SDK", "7539ae8b6568ad29ed78a753404351daf3b5cca7");
+/// Intel's XeSS SDK v3.0.2: XeSS Super Resolution 2.0.2 (libxess.dll, which has the Vulkan interface).
+const XESS_REPO: (&str, &str) = ("intel/xess", "8fe81bdbbaf00b3c1b733fd0d830c333dc84e6f0");
 
 /// a file of a vendor's repository: its path there, its SHA-256, its name in the install folder
 struct File(&'static str, &'static str, &'static str);
@@ -77,10 +80,28 @@ const AMD: &[File] = &[
 #[cfg(not(windows))]
 const AMD: &[File] = &[];
 
+#[cfg(windows)]
+const INTEL: &[File] = &[
+    File(
+        "bin/libxess.dll",
+        "251659dd84a3e84de67c886a4186e01f3eca49b00641906fe38bb6b807e5d5b7",
+        "libxess.dll",
+    ),
+    File(
+        "LICENSE.txt",
+        "784be42c39a4a4d03cf85d88e15e59d75828fca773ce45b8dbfffbd7eaf208df",
+        "LICENSE-INTEL-XESS-SDK.txt",
+    ),
+];
+// XeSS runs on Windows only (nvn_vk_xess.c)
+#[cfg(not(windows))]
+const INTEL: &[File] = &[];
+
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Vendor {
     Nvidia,
     Amd,
+    Intel,
 }
 
 impl Vendor {
@@ -88,18 +109,21 @@ impl Vendor {
         match self {
             Vendor::Nvidia => DLSS_REPO,
             Vendor::Amd => FSR_REPO,
+            Vendor::Intel => XESS_REPO,
         }
     }
     fn files(self) -> &'static [File] {
         match self {
             Vendor::Nvidia => NVIDIA,
             Vendor::Amd => AMD,
+            Vendor::Intel => INTEL,
         }
     }
     fn what(self) -> &'static str {
         match self {
             Vendor::Nvidia => "NVIDIA DLSS (DLSS SDK v310.9.16)",
             Vendor::Amd => "AMD FSR 4 (FSR SDK v2.4.0)",
+            Vendor::Intel => "Intel XeSS (XeSS SDK v3.0.2)",
         }
     }
 }
@@ -111,7 +135,8 @@ pub fn parse_list(text: &str) -> Result<Vec<Vendor>, String> {
         let v = match n.to_ascii_lowercase().as_str() {
             "nvidia" => Vendor::Nvidia,
             "amd" => Vendor::Amd,
-            _ => return Err(format!("--accept-licenses: {:?} is not nvidia or amd", n)),
+            "intel" => Vendor::Intel,
+            _ => return Err(format!("--accept-licenses: {:?} is not nvidia, amd or intel", n)),
         };
         if !out.contains(&v) {
             out.push(v);
@@ -237,7 +262,7 @@ fn download(url: &str, to: &Path) -> Result<(), String> {
     }
 }
 
-/// wtbuild runtimes --accept-licenses <nvidia,amd> [--repo <folder>]
+/// wtbuild runtimes --accept-licenses <nvidia,amd,intel> [--repo <folder>]
 pub fn main(root: &Path, args: &[String]) -> i32 {
     let mut vendors = Vec::new();
     let mut it = args.iter();
@@ -264,7 +289,7 @@ pub fn main(root: &Path, args: &[String]) -> i32 {
         }
     }
     if vendors.is_empty() {
-        eprintln!("usage: wtbuild runtimes --accept-licenses <nvidia,amd> [--repo <folder>]");
+        eprintln!("usage: wtbuild runtimes --accept-licenses <nvidia,amd,intel> [--repo <folder>]");
         return 2;
     }
     match fetch(root, &vendors, &mut |l| println!("{}", l)) {
@@ -279,13 +304,16 @@ mod tests {
 
     #[test]
     fn parses_vendor_lists() {
-        assert_eq!(parse_list("nvidia, AMD,nvidia,").unwrap(), vec![Vendor::Nvidia, Vendor::Amd]);
-        assert!(parse_list("intel").is_err());
+        assert_eq!(
+            parse_list("nvidia, AMD,nvidia,intel").unwrap(),
+            vec![Vendor::Nvidia, Vendor::Amd, Vendor::Intel]
+        );
+        assert!(parse_list("qualcomm").is_err());
     }
 
     #[test]
     fn pins_are_whole() {
-        for v in [Vendor::Nvidia, Vendor::Amd] {
+        for v in [Vendor::Nvidia, Vendor::Amd, Vendor::Intel] {
             for f in v.files() {
                 assert!(f.1.len() == 64 && f.1.bytes().all(|b| b.is_ascii_hexdigit()), "{}", f.2);
             }
@@ -296,7 +324,7 @@ mod tests {
     fn players_own_copy_is_left_alone() {
         let dir = std::env::temp_dir().join(format!("wt-runtimes-test-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
-        for v in [Vendor::Nvidia, Vendor::Amd] {
+        for v in [Vendor::Nvidia, Vendor::Amd, Vendor::Intel] {
             if let Some(f) = v.files().iter().find(|f| !f.2.starts_with("LICENSE")) {
                 fs::write(dir.join(f.2), b"the player's own").unwrap();
             }
@@ -304,7 +332,7 @@ mod tests {
         #[cfg(target_os = "linux")]
         fs::write(dir.join("libnvidia-ngx-dlss.so.1.2.3"), b"the player's own, another version").unwrap();
         let mut lines = Vec::new();
-        assert!(fetch(&dir, &[Vendor::Nvidia, Vendor::Amd], &mut |l| lines.push(l.to_string())).is_ok());
+        assert!(fetch(&dir, &[Vendor::Nvidia, Vendor::Amd, Vendor::Intel], &mut |l| lines.push(l.to_string())).is_ok());
         assert!(lines.iter().all(|l| !l.contains("downloading")), "{:?}", lines);
         fs::remove_dir_all(&dir).unwrap();
     }
