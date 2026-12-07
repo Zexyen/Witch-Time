@@ -55,6 +55,15 @@
         "default": false,
         "args": ["--accept-licenses", "amd"],
         "license": { "name": "AMD FidelityFX SDK license", "url": "https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/blob/7539ae8b6568ad29ed78a753404351daf3b5cca7/Kits/FidelityFX/docs/license.md" }
+      },
+      {
+        "id": "xess_files",
+        "label": "Intel XeSS",
+        "note": "Downloads Intel's XeSS file from Intel's GitHub during the build, so Upscaling can use XeSS (best on Intel Arc, slower on other cards). It stays on this PC: never share the game folder with it.",
+        "os": ["windows"],
+        "default": false,
+        "args": ["--accept-licenses", "intel"],
+        "license": { "name": "Intel Simplified Software License", "url": "https://github.com/intel/xess/blob/8fe81bdbbaf00b3c1b733fd0d830c333dc84e6f0/LICENSE.txt" }
       }
     ]
   },
@@ -274,7 +283,7 @@
     },
     {
       "id": "upscaler", "label": "Upscaling", "group": "Upscaling",
-      "help": "FSR 3 works on any card. DLSS (NVIDIA RTX) and FSR 4 (AMD, Windows) need their files: tick them when you prepare the game.",
+      "help": "FSR 3 works on any card. DLSS (NVIDIA RTX), FSR 4 (AMD, Windows) and XeSS (Windows) need their files: tick them when you prepare the game.",
       "choices": [
         { "label": "Off", "set": { "upscaler": "off" } },
         { "label": "FSR 3 Native AA", "set": { "upscaler": "fsr3" } },
@@ -291,7 +300,12 @@
         { "label": "FSR 4 Quality", "set": { "upscaler": "fsr4_quality" } },
         { "label": "FSR 4 Balanced", "set": { "upscaler": "fsr4_balanced" } },
         { "label": "FSR 4 Performance", "set": { "upscaler": "fsr4_performance" } },
-        { "label": "FSR 4 Ultra Performance", "set": { "upscaler": "fsr4_ultra_performance" } }
+        { "label": "FSR 4 Ultra Performance", "set": { "upscaler": "fsr4_ultra_performance" } },
+        { "label": "XeSS Native AA", "set": { "upscaler": "xess" } },
+        { "label": "XeSS Quality", "set": { "upscaler": "xess_quality" } },
+        { "label": "XeSS Balanced", "set": { "upscaler": "xess_balanced" } },
+        { "label": "XeSS Performance", "set": { "upscaler": "xess_performance" } },
+        { "label": "XeSS Ultra Performance", "set": { "upscaler": "xess_ultra_performance" } }
       ],
       "defaults": { "upscaler": "off" }
     },
