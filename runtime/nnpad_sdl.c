@@ -198,33 +198,35 @@ static const char *const g_default_ini =
 "; The environment variable WT_KEYBOARD_PLAYER (0 = none, 1..8) overrides this line. The keyboard counts only while the game window has the focus.\r\n"
 "player = auto\r\n"
 "; Keys: a letter or digit, LEFT UP RIGHT DOWN ENTER BACKSPACE SPACE TAB ESC SHIFT CTRL ALT LSHIFT RSHIFT LCTRL RCTRL LALT RALT F1..F12,\r\n"
-"; NUM0..NUM9, MOUSE1..MOUSE5 (left, right, middle, back, forward), or 0x<virtual key code>; none = unbound. Two keys for one\r\n"
-"; button: separated by a comma (A = MOUSE2, ENTER). Pad and keyboard work at the same time (no switch needed). The Pro buttons\r\n"
-"; as Bayonetta 3 uses them (the game's Options, Controller page, Type A; another Type there changes them on top of these):\r\n"
-"X = MOUSE1\r\n"
+"; NUM0..NUM9 NUMPLUS NUMMINUS NUMMUL NUMDIV NUMDOT, MOUSE1..MOUSE5 (left, right, middle, back, forward), INS DEL HOME END PAGEUP\r\n"
+"; PAGEDOWN CAPSLOCK, punctuation (e.g. + - . / ; [ ] ', PLUS MINUS COMMA), or 0x<virtual key code>; none = unbound (a key name\r\n"
+"; it does not know keeps the button's key). Two keys for one button: separated by a comma (A = MOUSE2, ENTER). Pad and keyboard\r\n"
+"; work at the same time (no switch needed). The Pro buttons as Bayonetta 3 uses them (the game's Options, Controller page,\r\n"
+"; Type A; another Type there changes them on top of these):\r\n"
 "; punch\r\n"
-"A = MOUSE2, ENTER\r\n"
+"X = MOUSE1\r\n"
 "; kick; confirm in menus\r\n"
-"B = SPACE, BACKSPACE\r\n"
+"A = MOUSE2, ENTER\r\n"
 "; jump; back in menus\r\n"
-"Y = E\r\n"
+"B = SPACE, BACKSPACE\r\n"
 "; shoot (hold)\r\n"
-"ZR = LSHIFT\r\n"
+"Y = E\r\n"
 "; dodge\r\n"
-"ZL = Q, MOUSE4\r\n"
+"ZR = LSHIFT\r\n"
 "; Demon Slave (hold, with the attack keys)\r\n"
-"L = R\r\n"
+"ZL = Q, MOUSE4\r\n"
 "; weapon switch\r\n"
-"R = F\r\n"
+"L = R\r\n"
 "; stance change\r\n"
-"STICK_R = MOUSE3, V\r\n"
+"R = F\r\n"
 "; camera / lock-on\r\n"
-"STICK_L = C\r\n"
+"STICK_R = MOUSE3, V\r\n"
 "; waypoint\r\n"
-"PLUS = ESC\r\n"
+"STICK_L = C\r\n"
 "; pause (also lets the mouse go)\r\n"
-"MINUS = TAB\r\n"
+"PLUS = ESC\r\n"
 "; subscreen\r\n"
+"MINUS = TAB\r\n"
 "; D-pad: left / up / right = Demon Select, down = taunt; moves in menus\r\n"
 "LEFT = LEFT, 1\r\nUP = UP, 2\r\nRIGHT = RIGHT, 3\r\nDOWN = DOWN, T\r\n"
 "; Left stick (moving; the menus too). A diagonal is as long as a straight push; WALK held = 0.4 of the travel (walking).\r\n"
@@ -277,7 +279,7 @@ static int parse_vk1(const char *t) {
         if (ch >= 'a' && ch <= 'z') return ch - 32;
         if ((ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9')) return ch;
         switch (ch) {
-        case ';': return 0xBA; case '=': return 0xBB; case '-': return 0xBD; case '.': return 0xBE;
+        case ';': return 0xBA; case '=': case '+': return 0xBB; case '-': return 0xBD; case '.': return 0xBE;
         case '/': return 0xBF; case '`': return 0xC0; case '[': return 0xDB; case '\\': return 0xDC;
         case ']': return 0xDD; case '\'': return 0xDE;
         default: return 0;
@@ -302,27 +304,44 @@ static int parse_vk1(const char *t) {
     if (!_stricmp(b, "END")) return 0x23; if (!_stricmp(b, "HOME")) return 0x24;
     if (!_stricmp(b, "INS") || !_stricmp(b, "INSERT")) return 0x2D; if (!_stricmp(b, "DEL") || !_stricmp(b, "DELETE")) return 0x2E;
     if (!_stricmp(b, "COMMA")) return 0xBC;
+    if (!_stricmp(b, "PLUS") || !_stricmp(b, "EQUALS") || !_stricmp(b, "EQUAL")) return 0xBB;      /* the =/+ key of a US layout */
+    if (!_stricmp(b, "MINUS")) return 0xBD;
     if ((b[0] == 'F' || b[0] == 'f') && atoi(b + 1) >= 1 && atoi(b + 1) <= 12) return VK_F1 + atoi(b + 1) - 1;
-    if (!_strnicmp(b, "NUM", 3) && b[3] >= '0' && b[3] <= '9') return VK_NUMPAD0 + b[3] - '0';
+    if (!_strnicmp(b, "NUMPAD", 6) || !_strnicmp(b, "NUM", 3) || !_strnicmp(b, "KP_", 3)) {      /* NUM4, NUMPAD4, KP_4; NUMPLUS, NUM+, KP_MINUS ... */
+        const char *s = !_strnicmp(b, "NUMPAD", 6) ? b + 6 : b + 3;
+        if (*s == '_') s++;
+        if (s[0] >= '0' && s[0] <= '9' && !s[1]) return VK_NUMPAD0 + s[0] - '0';
+        if (!_stricmp(s, "PLUS") || !_stricmp(s, "ADD") || !strcmp(s, "+")) return 0x6B;
+        if (!_stricmp(s, "MINUS") || !_stricmp(s, "SUB") || !_stricmp(s, "SUBTRACT") || !strcmp(s, "-")) return 0x6D;
+        if (!_stricmp(s, "MUL") || !_stricmp(s, "MULTIPLY") || !strcmp(s, "*")) return 0x6A;
+        if (!_stricmp(s, "DIV") || !_stricmp(s, "DIVIDE") || !strcmp(s, "/")) return 0x6F;
+        if (!_stricmp(s, "DOT") || !_stricmp(s, "PERIOD") || !_stricmp(s, "DECIMAL") || !strcmp(s, ".")) return 0x6E;
+    }
     if (b[0] == '0' && (b[1] == 'x' || b[1] == 'X')) return (int)strtol(b, NULL, 16);
     return 0;
 }
-static int parse_vk_tok(const char *t, const char *bind) {
+static int parse_vk_tok(const char *t, const char *bind, int *is_none) {
     char b[24];
     snprintf(b, sizeof b, "%s", t);
     while (b[0] == ' ' || b[0] == '\t') memmove(b, b + 1, strlen(b));
     for (char *p = b + strlen(b); p > b && (p[-1] == ' ' || p[-1] == '\t' || p[-1] == '\r' || p[-1] == '\n'); ) *--p = 0;
+    if (!_stricmp(b, "none")) { *is_none = 1; return 0; }
     int vk = parse_vk1(b);
-    if (bind && !vk && b[0] && _stricmp(b, "none")) say("nn::pad: [keyboard] %s: unknown key \"%s\" (ignored)\n", bind, b);
+    if (bind && !vk && b[0]) say("nn::pad: [keyboard] %s: unknown key \"%s\" (ignored)\n", bind, b);
     return vk;
 }
-static int parse_vk(const char *t, const char *bind) {           /* [Recomps#1] one key, or two separated by a comma ("E, MOUSE3"): vk | vk2 << 8 */
+/* [Recomps#1] one key, or two separated by a comma ("E, MOUSE3"): vk | vk2 << 8. A line of only unknown names keeps fallback
+ * (the default, or an earlier line's) instead of unbinding the button; "none" still unbinds */
+static int parse_vk(const char *t, const char *bind, int fallback) {
     char b[48];
     snprintf(b, sizeof b, "%s", t);
+    int is_none = 0, v1, v2 = 0;
     char *c = strchr(b, ',');
-    if (!c) return parse_vk_tok(b, bind);
-    *c = 0;
-    return parse_vk_tok(b, bind) | parse_vk_tok(c + 1, bind) << 8;
+    if (c) *c = 0;
+    v1 = parse_vk_tok(b, bind, &is_none);
+    if (c) v2 = parse_vk_tok(c + 1, bind, &is_none);
+    if (!v1) { v1 = v2; v2 = 0; }
+    return v1 || is_none ? v1 | v2 << 8 : fallback;
 }
 static int parse_bool(const char *v) { return !(_stricmp(v, "off") && _stricmp(v, "0") && _stricmp(v, "no") && _stricmp(v, "false")) ? 0 : 1; }
 
@@ -429,7 +448,7 @@ static void cfg_parse(Cfg *c, char *text) {
             else if (!_stricmp(key, "mouse_sensitivity")) { float v = (float)atof(val); if (v > 0.01f && v <= 20.0f) c->mouse_sens = v; }
             else if (!_stricmp(key, "mouse_invert_y")) c->mouse_inv = parse_bool(val);
             else if (!_stricmp(key, "mouse_spin")) c->mouse_spin = parse_bool(val);
-            else for (int i = 0; i < KB_N; i++) if (!_stricmp(key, g_kbn[i])) c->kb_vk[i] = parse_vk(val, g_kbn[i]);
+            else for (int i = 0; i < KB_N; i++) if (!_stricmp(key, g_kbn[i])) c->kb_vk[i] = parse_vk(val, g_kbn[i], c->kb_vk[i]);
         }
     }
 }
@@ -1656,6 +1675,19 @@ int nnpad_selftest(const NnHidHooks *h) {
         check(ok, "rebound in the file while running: X = U (left mouse no longer punches), ZR = MOUSE5 or O, WALK = none");
         h->state(0, &btn, st, &attr); Sleep(20); h->mouse(6, 6); h->state(0, &btn, st, &attr);
         check(st[3] > 0 && st[2] > rx1 * 3 / 2, "mouse_invert_y = on: mouse down = stick up; mouse_sensitivity = 2: about twice the deflection");
+        /* numpad operators and PLUS / MINUS by name; a line of unknown names keeps the default, "none" still unbinds */
+        Sleep(1100);
+        write_text(path, "[keyboard]\r\nplayer = none\r\nPLUS = PLUS\r\nMINUS = NUMMINUS\r\nX = NOTAKEY\r\nY = NOTAKEY, F\r\nSTICK_L = none\r\n");
+        Sleep(1100); nnpad_poll(1);
+        ok = nnpad_kb_vk(10) == 0xBB && nnpad_kb_vk(11) == 0x6D && nnpad_kb_vk(2) == VK_LBUTTON && nnpad_kb_vk(3) == 'F' && nnpad_kb_vk(4) == 0;
+        h->key(0x6D, 1); h->state(0, &btn, st, &attr); ok = ok && (btn & 0xffff) == 1ull << 11; h->key(0x6D, 0);
+        h->key(0xBB, 1); h->state(0, &btn, st, &attr); ok = ok && (btn & 0xffff) == 1ull << 10; h->key(0xBB, 0);
+        ok = ok && nnpad_key_vk("+") == 0xBB && nnpad_key_vk("PLUS") == 0xBB && nnpad_key_vk("EQUALS") == 0xBB && nnpad_key_vk("MINUS") == 0xBD &&
+             nnpad_key_vk("NUMPLUS") == 0x6B && nnpad_key_vk("NUMADD") == 0x6B && nnpad_key_vk("NUM+") == 0x6B &&
+             nnpad_key_vk("NUMMINUS") == 0x6D && nnpad_key_vk("NUMSUB") == 0x6D && nnpad_key_vk("NUM-") == 0x6D &&
+             nnpad_key_vk("NUMMUL") == 0x6A && nnpad_key_vk("NUMDIV") == 0x6F && nnpad_key_vk("NUMDOT") == 0x6E &&
+             nnpad_key_vk("NUMPAD4") == VK_NUMPAD0 + 4 && nnpad_key_vk("KP_MINUS") == 0x6D && nnpad_key_vk("NUM4") == VK_NUMPAD0 + 4 && nnpad_key_vk("NUM12") == 0;
+        check(ok, "NUMMINUS / PLUS and the numpad operators parse and press MINUS / PLUS; unknown key names keep the default, none unbinds");
         h->kb(0);
         h->state(0, &btn, st, &attr);
         check(btn == 0 && st[0] == 0 && st[1] == 0, "keyboard off again: player 1 is the pad alone");

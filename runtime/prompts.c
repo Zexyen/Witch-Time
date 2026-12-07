@@ -45,8 +45,10 @@ static const Stick STICK_R = {{56, 0, 52}, {0, 44, 52}, {112, 0, 46}, {0, 220}, 
 /* the name of a virtual key on a keycap, as in [keyboard]; 0 (unbound) = "" */
 void prompts_key_label(int vk, char *out) {
     static const struct { int vk; const char *s; } name[] = {{0x05, "M4"}, {0x06, "M5"}, {0x08, "BKS"}, {0x09, "TAB"}, {0x0d, "ENT"}, {0x10, "SFT"},
-        {0x11, "CTL"}, {0x12, "ALT"}, {0x1b, "ESC"}, {0x20, "SPC"}, {0x25, "LFT"}, {0x26, "UP"}, {0x27, "RGT"}, {0x28, "DWN"}, {0xa0, "SFT"},
-        {0xa1, "SFT"}, {0xa2, "CTL"}, {0xa3, "CTL"}, {0xa4, "ALT"}, {0xa5, "ALT"}};
+        {0x11, "CTL"}, {0x12, "ALT"}, {0x14, "CAP"}, {0x1b, "ESC"}, {0x20, "SPC"}, {0x21, "PGU"}, {0x22, "PGD"}, {0x23, "END"}, {0x24, "HOM"},
+        {0x25, "LFT"}, {0x26, "UP"}, {0x27, "RGT"}, {0x28, "DWN"}, {0x2d, "INS"}, {0x2e, "DEL"}, {0x6a, "N*"}, {0x6b, "N+"}, {0x6d, "N-"},
+        {0x6e, "N."}, {0x6f, "N/"}, {0xa0, "SFT"}, {0xa1, "SFT"}, {0xa2, "CTL"}, {0xa3, "CTL"}, {0xa4, "ALT"}, {0xa5, "ALT"},
+        {0xbb, "+"}, {0xbc, ","}, {0xbd, "-"}, {0xbe, "."}, {0xbf, "/"}};
     out[0] = 0;
     if (!vk) return;
     if ((vk >= '0' && vk <= '9') || (vk >= 'A' && vk <= 'Z')) { out[0] = (char)vk; out[1] = 0; return; }

@@ -757,6 +757,7 @@ static const char *kb_vk_label(int vk, char *out, size_t cap) {
     case 0xDE:        snprintf(out, cap, "'"); return out;
     default:
         if (vk >= VK_NUMPAD0 && vk <= VK_NUMPAD0 + 9) { snprintf(out, cap, "Num %d", vk - VK_NUMPAD0); return out; }
+        if (vk >= 0x6A && vk <= 0x6F && vk != 0x6C) { snprintf(out, cap, "Num %c", "*+ -./"[vk - 0x6A]); return out; }
         if (vk >= VK_F1 && vk <= VK_F1 + 11) { snprintf(out, cap, "F%d", vk - VK_F1 + 1); return out; }
         snprintf(out, cap, "0x%02X", vk);
         return out;

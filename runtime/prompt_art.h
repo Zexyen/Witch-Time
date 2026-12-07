@@ -46,7 +46,18 @@ static const char *letter(char c) {
         "20 60 83 89 6c 2c 09 03 20|5a 33", "22 50 5c", "03 20 60 83 0c 8c", "03 20 60 83 66 89 6c 2c 09|36 66", "60 08 88|60 6c",
         "80 10 05 65 88 6c 2c 09", "70 20 03 09 2c 6c 89 86 66 26 07", "00 80 3c", "20 60 83 66 26 03 20|26 09 2c 6c 89 66",
         "86 26 03 20 60 83 89 6c 1c"};
-    return c >= 'A' && c <= 'Z' ? az[c - 'A'] : c >= '0' && c <= '9' ? digit[c - '0'] : "";
+    if (c >= 'A' && c <= 'Z') return az[c - 'A'];
+    if (c >= '0' && c <= '9') return digit[c - '0'];
+    switch (c) {                                            /* the keycaps of the numpad's operators and the punctuation keys */
+    case '+': return "06 86|42 4a";
+    case '-': return "06 86";
+    case '=': return "04 84|08 88";
+    case '*': return "42 4a|14 78|74 18";
+    case '/': return "70 1c";
+    case '.': return "3b 5b";
+    case ',': return "5a 3c";
+    default: return "";
+    }
 }
 static int hex(char c) { return c <= '9' ? c - '0' : c - 'a' + 10; }
 static void text(uint8_t *s, const char *t) {               /* one to four letters, cut out at the centre */
