@@ -4825,8 +4825,13 @@ static int draw_prepare(unsigned prim) {
     if (!R.have_targets && !R.render_off) { R.null_w = (int)(R.viewport[0] + R.viewport[2] + 0.5f); R.null_h = (int)(R.viewport[1] + R.viewport[3] + 0.5f); }
     if ((!R.have_targets && (R.null_w <= 0 || R.null_h <= 0)) || R.render_off) { if (drawlog_on()) printf("DLS f%lld skipped: %s (vs #%d fs #%d, viewport %g,%g %gx%g)\n", nvn_front_frame_next(), R.render_off ? "rendering switched off (SetRenderEnable)" : "no render targets", R.prog[0] ? R.prog[0]->serial : -1, R.prog[1] ? R.prog[1]->serial : -1, (double)R.viewport[0], (double)R.viewport[1], (double)R.viewport[2], (double)R.viewport[3]); return 0; }      /* [witchtime] TEST ONLY log */
     int tess = R.prog[3] || R.prog[4];             /* [witchtime] NVN primitive 14 = patches, with a control and an evaluation stage */
+    if (tess && prim == 4 && R.patch == 3) prim = 14;  /* triangles with patch size 3 and both tessellation stages: the same vertices as 3-vertex patches (Hotel Luigi #126) */
     if (tess ? prim != 14 || !R.prog[3] || !R.prog[4] || !R.patch || R.patch > V.props.limits.maxTessellationPatchSize : prim > 6 || topo[prim] < 0) {
-        static char msg[96]; snprintf(msg, sizeof msg, "a draw with NVN primitive type %u%s", prim, tess ? " and a tessellation stage (without the other one, or not patches)" : ""); nvn_vk_missing(msg); return 0; }
+        static char msg[192];
+        if (tess) snprintf(msg, sizeof msg, "a draw with NVN primitive type %u and a tessellation stage (without the other one, or not patches): programs #%d / #%d / #%d (vertex / control / evaluation), patch size %u",
+                           prim, R.prog[0] ? R.prog[0]->serial : -1, R.prog[3] ? R.prog[3]->serial : -1, R.prog[4] ? R.prog[4]->serial : -1, R.patch);
+        else snprintf(msg, sizeof msg, "a draw with NVN primitive type %u", prim);
+        nvn_vk_missing(msg); return 0; }
     VkPrimitiveTopology vtopo = tess ? VK_PRIMITIVE_TOPOLOGY_PATCH_LIST : (VkPrimitiveTopology)topo[prim];
     /* TEST ONLY: WT_VK_TESS_ALT=1 leaves the tessellated draws out on odd frames, =2 draws them there with a magenta fragment
      * stage (with WT_SHOT_BURST=<period>,2: pictures with and without / marked) */
