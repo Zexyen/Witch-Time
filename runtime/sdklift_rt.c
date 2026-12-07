@@ -24,6 +24,7 @@ static uint8_t *g_file;                   /* sdk.elf as read from disk */
 static size_t g_file_size;
 static uint64_t g_symtab, g_strtab, g_nsym;
 static ImportFn *g_host_fn;               /* per sdk_host_names entry */
+static uint64_t *g_host_guest;            /* per sdk_host_names entry: main's address of a function the game defines */
 
 int sdk_image_ready(void) { return g_ready; }
 static SdkLayout g_layout;
@@ -39,6 +40,7 @@ static void die(const char *fmt, ...) {
     report_and_exit(3);
 }
 
+static uint64_t game_symbol(const char *name);
 static int load_image(void) {
     char path[1024];
     const char *env = getenv("WT_SDK_ELF");
@@ -103,7 +105,8 @@ static int load_image(void) {
             uint8_t *s = img + g_symtab + (uint64_t)sym * 24;
             uint16_t shndx = *(uint16_t *)(s + 6);
             uint64_t value = *(uint64_t *)(s + 8);
-            if (shndx) { wr64(SDK_BASE + off, SDK_BASE + value + (type == 0x101 ? addend : 0)); counts[1]++; }
+            uint64_t g = shndx && s[4] >> 4 == 2 ? game_symbol((const char *)img + g_strtab + *(uint32_t *)s) : 0;   /* a weak sdk definition main also has binds to main's, as on the Switch (operator new, delete) */
+            if (shndx) { wr64(SDK_BASE + off, (g ? g : SDK_BASE + value) + (type == 0x101 ? addend : 0)); counts[1]++; }
             else { wr64(SDK_BASE + off, 0); counts[2]++; }
         }
     trace_printf("sdklift: SDK image mapped at %llx (%lu relative, %lu symbolic, %lu undefined relocations)\n",
@@ -185,7 +188,7 @@ ImportFn sdk_host_handler(const char *name) {
 }
 
 /* Address of a function the game itself defines (the SDK module imports malloc, free, calloc, realloc and
- * aligned_alloc from the application). */
+ * aligned_alloc from the application, and main overrides the weak SDK operator new and delete: sdklift.rs resolve). */
 static uint64_t game_symbol(const char *name) {
     for (int i = 0; i < dyn_sym_count; i++)
         if (dyn_syms[i].defined && strcmp(dyn_syms[i].name, name) == 0) return GUEST_BASE + dyn_syms[i].value;
@@ -193,14 +196,16 @@ static uint64_t game_symbol(const char *name) {
 }
 
 void sdk_host_call(Ctx *c, int index) {
+    uint64_t g = g_host_guest[index];                       /* game_symbol scans every dynamic symbol: once per name */
+    if (g) { call_indirect(c, g); return; }
     ImportFn f = g_host_fn[index];
     if (!f) {
         const char *name = sdk_host_names[index];
         for (int i = 0; i < g_override_count && !f; i++) if (strcmp(g_override[i].name, name) == 0) f = g_override[i].fn;
         if (!f) f = import_lookup_any(name);
-        if (!f) {                                           /* malloc & co: functions the GAME defines and the SDK imports */
-            uint64_t g = game_symbol(name);
-            if (g) { call_indirect(c, g); return; }
+        if (!f) {                                           /* malloc, _Znwm, _ZdlPv & co: functions the GAME defines */
+            g = game_symbol(name);
+            if (g) { g_host_guest[index] = g; call_indirect(c, g); return; }
         }
         if (!f) {
             printf("\nsdklift: lifted SDK code (f_%llx) calls %s, which has no host handler.\n", (unsigned long long)c->fn, name);
@@ -285,6 +290,7 @@ int sdk_missing_host_callees(FILE *out) {
 
 void register_sdklift_imports(void) {
     g_host_fn = calloc((size_t)sdk_host_name_count + 1, sizeof *g_host_fn);
+    g_host_guest = calloc((size_t)sdk_host_name_count + 1, sizeof *g_host_guest);
     g_ready = load_image();
     if (!g_ready) return;
     {   /* close5 (c5b): the SDK's .eh_frame_hdr (through its MOD0 header at +8) is given to the exception runtime, so a

@@ -5,7 +5,7 @@
 use crate::nso;
 use crate::sdklift;
 use crate::util::{cstr, sext, u16_at, u32_at, u64_at};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::fs;
 use std::path::Path;
@@ -221,9 +221,10 @@ pub fn run(root: &Path, log: &mut dyn FnMut(String)) -> Result<(), String> {
     for n in STATIC {
         wr(n, &rd(&st.join(n))?)?;
     }
-    // sdklift_install.h, then the SDK lift
+    // sdklift_install.h, then the SDK lift (main's exports: a weak SDK function main also defines, _Znwm/_ZdlPv, is main's)
     wr("sdklift_install.h", &install_header(root)?)?;
-    sdklift::gen(&sdk_elf, &root.join("lifter").join("sdklift_roots.txt"), &gen, log)?;
+    let game_exports: HashSet<String> = exports.keys().map(|k| k.to_string()).collect();
+    sdklift::gen(&sdk_elf, &root.join("lifter").join("sdklift_roots.txt"), &gen, game_exports, log)?;
     log(format!("generated inputs written to {}", gen.display()));
     Ok(())
 }

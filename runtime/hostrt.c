@@ -270,6 +270,7 @@ void call_indirect(Ctx *c, uint64_t addr) {
 /* Register context of the guest code running on this host thread, for crash reports. */
 static _Thread_local Ctx *t_cur_ctx;
 Ctx *current_guest_ctx(void) { return t_cur_ctx; }            /* [Recomps#1] watch.c */
+void set_current_guest_ctx(Ctx *c) { t_cur_ctx = c; }         /* os_threads.c: a fiber resumed in the middle of its guest code */
 
 void call_guest(Ctx *c, uint64_t addr) {
     Ctx *saved = t_cur_ctx;
