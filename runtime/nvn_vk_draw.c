@@ -5421,6 +5421,25 @@ static void blit_tex(Tex *s, const View *sv, const int *sr, Tex *d, const View *
         return;
     }
     if (vs->samples > 1 || vd->samples > 1) { nvn_vk_missing("a scaled or depth copy of a multisample texture"); return; }
+    {   /* a 1:1 unflipped 2D copy within one format is a vkCmdCopyImage: D32_SFLOAT_S8_UINT (NVN 0x35 on AMD) has
+         * TRANSFER_SRC / DST but no BLIT_DST, where a blit is invalid (Moon River issue 28, via Hotel Luigi) */
+        int slw = lvl_(vs->w, (int)b.srcSubresource.mipLevel), slh = lvl_(vs->h, (int)b.srcSubresource.mipLevel);
+        int dlw = lvl_(vd->w, (int)b.dstSubresource.mipLevel), dlh = lvl_(vd->h, (int)b.dstSubresource.mipLevel);
+        if (vs->fmt == vd->fmt && vs->bw == 1 && vs->bh == 1 &&
+            !vs->is3d && !vd->is3d && s->b.target != 0 && s->b.target != 3 && d->b.target != 0 && d->b.target != 3 &&
+            rs_sw > 0 && rs_sh > 0 && rs_sw == rs_dw && rs_sh == rs_dh &&
+            b.srcOffsets[0].x >= 0 && b.srcOffsets[0].y >= 0 && b.srcOffsets[1].x <= slw && b.srcOffsets[1].y <= slh &&
+            b.dstOffsets[0].x >= 0 && b.dstOffsets[0].y >= 0 && b.dstOffsets[1].x <= dlw && b.dstOffsets[1].y <= dlh &&
+            fmt_supported(vs->fmt, VK_FORMAT_FEATURE_TRANSFER_SRC_BIT | VK_FORMAT_FEATURE_TRANSFER_DST_BIT)) {
+            VkImageCopy cp;
+            memset(&cp, 0, sizeof cp);
+            cp.srcSubresource = b.srcSubresource; cp.dstSubresource = b.dstSubresource;
+            cp.srcOffset = b.srcOffsets[0]; cp.dstOffset = b.dstOffsets[0];
+            cp.extent.width = (uint32_t)rs_sw; cp.extent.height = (uint32_t)rs_sh; cp.extent.depth = 1;
+            vkCmdCopyImage(R.cmd, vs->img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, vd->img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &cp);
+            return;
+        }
+    }
     /* glBlitFramebuffer with FRAMEBUFFER_SRGB off copies the stored values; vkCmdBlitImage converts between an sRGB and a
      * linear format. Same class on both sides = the same values. */
     vkCmdBlitImage(R.cmd, vs->img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, vd->img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &b, linear && vs->aspect == VK_IMAGE_ASPECT_COLOR_BIT ? VK_FILTER_LINEAR : VK_FILTER_NEAREST);
