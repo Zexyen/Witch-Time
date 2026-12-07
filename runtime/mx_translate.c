@@ -132,6 +132,8 @@ static const char *vk_lane(Mx *e) {
 }
 static const char *X(Mx *e, unsigned r) { if (r == 255) return "0u"; e->regs[r] = 1; return S(e, "r%u", r); }
 static const char *D(Mx *e, unsigned r) { if (r == 255) return "rz"; e->regs[r] = 1; return S(e, "r%u", r); }
+/* word w of constant buffer b as the declared block reads it (MxIn.cb_ubo: uvec4 elements) */
+static const char *CW(Mx *e, unsigned b, unsigned w) { return e->in->cb_ubo ? S(e, "c%u[%uu][%u]", b, w >> 2, w & 3) : S(e, "c%u[%uu]", b, w); }
 static const char *CB(Mx *e, uint64_t i) {                /* c[bits 34..38][bits 20..33 words] */
     unsigned b = MXB(i, 34, 5), w = MXB(i, 20, 14);
     if (b == 0 && w >= e->ssbo_word0 && w < e->ssbo_word0 + 64) {     /* NVN storage buffer descriptor {address, size}: a tagged fake address */
@@ -149,7 +151,7 @@ static const char *CB(Mx *e, uint64_t i) {                /* c[bits 34..38][bits
     }
     if (b == 0 && c0_unbacked(e)) return "0u";
     e->cbufs |= 1u << b;
-    return e->in->cb_ubo ? S(e, "c%u[%uu][%u]", b, w >> 2, w & 3) : S(e, "c%u[%uu]", b, w);
+    return CW(e, b, w);
 }
 static const char *I20(Mx *e, uint64_t i) { uint32_t v = MXB(i, 20, 19); if (MXB(i, 56, 1)) v |= 0xfff80000u; return S(e, "0x%08xu", v); }
 static const char *F20(Mx *e, uint64_t i) { return S(e, "0x%08xu", (MXB(i, 20, 19) << 12) | (MXB(i, 56, 1) << 31)); }
@@ -499,7 +501,7 @@ static const char *tf_scaled(Mx *e, int unit, const char *smp, const char *coord
     unsigned w = 96 + 4 * (unsigned)unit;
     e->uses_tf = 1; e->cbufs |= 4;
     if (off && *off) { coords = S(e, "(%s + %s)", coords, *off); *off = NULL; }
-    return S(e, "mx_tf(%s, textureSize(%s, 0), c2[%uu], c2[%uu])", coords, smp, w, w + 1);
+    return S(e, "mx_tf(%s, textureSize(%s, 0), %s, %s)", coords, smp, CW(e, 2, w), CW(e, 2, w + 1));
 }
 
 /* TLD (bound): integer coords, [lod] [offset] [sample] from Rb */
@@ -671,8 +673,9 @@ static void op_txq(Mx *e, uint64_t i) {
     if (unit < 0) return;
     if (mode != 1) { fail(e, "TXQ", "TXQ mode %u", mode); return; }
     unsigned w = 96 + 4 * (unsigned)unit;
-    emit(e, "uint lq = %s; uint lv = c2[%uu]; uvec4 tq = uvec4(c2[%uu] == 0u ? 0u : max(c2[%uu] >> lq, 1u), c2[%uu] == 0u ? 0u : max(c2[%uu] >> lq, 1u),"
-            " (lv >> 16) != 0u ? max(c2[%uu] >> lq, 1u) : c2[%uu], lv & 0xffffu);", A8, w + 3, w, w, w + 1, w + 1, w + 2, w + 2);
+    const char *c0 = CW(e, 2, w), *c1 = CW(e, 2, w + 1), *c2 = CW(e, 2, w + 2);
+    emit(e, "uint lq = %s; uint lv = %s; uvec4 tq = uvec4(%s == 0u ? 0u : max(%s >> lq, 1u), %s == 0u ? 0u : max(%s >> lq, 1u),"
+            " (lv >> 16) != 0u ? max(%s >> lq, 1u) : %s, lv & 0xffffu);", A8, CW(e, 2, w + 3), c0, c0, c1, c1, c2, c2);
     for (unsigned k = 0; k < 4; k++) {
         if (!(mask >> k & 1)) continue;
         if (r != 255) emit(e, " %s = tq[%u];", D(e, r), k);

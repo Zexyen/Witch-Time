@@ -406,6 +406,8 @@ static void rs_pre_queue(const SSrc *src, const uint32_t *key, uint32_t fo) {   
     LeaveCriticalSection(&g_rs_lock);
     InterlockedIncrement64(&g_rs_pre_queued);
 }
+/* word w of c4 as mx_translate writes it (CW: MxIn.cb_ubo reads uvec4 elements); the tone map stages are fragment stages */
+static const char *c4w(char b[16], unsigned w) { if (D.cb_ubo) snprintf(b, 16, "c4[%uu][%u]", w >> 2, w & 3); else snprintf(b, 16, "c4[%uu]", w); return b; }
 /* [witchtime] HDR, the scene's bright parts above white. The four tone map stages (stage_fx FX_GRAIN) put each channel x of the
  * scene through the game's curve: a toe, a straight part of slope k = c4[17], and from x0 = c4[20] a shoulder
  * y = W - S * exp(-(x - x0) * k / S) that ends at W = c4[16] (S = c4[21]; 0 in Shibuya: y is cut off at W). Then grain and
@@ -418,16 +420,19 @@ static void rs_pre_queue(const SSrc *src, const uint32_t *key, uint32_t fo) {   
  * 30: sRGB, else gamma 2.2). The text is found by its shape: the three comparisons with c4[20], and three lines "y * g,
  * clamped" after the grain's line, g the same in all. A stage where it is not found stays as it is (white at most) and says so. */
 static void hdr_stage_text(char **glsl, uint32_t var) {
-    char *t = *glsl, *g = strstr(t, "(F(c4[13u]))"), *m = strstr(t, "\nvoid main() {"), *fe = NULL, *at[6], *o, *w;
+    char k13[16], k16[16], k17[16], k20[16], k21[16], pg[24], px[40];
+    c4w(k13, 13); c4w(k16, 16); c4w(k17, 17); c4w(k20, 20); c4w(k21, 21);
+    snprintf(pg, sizeof pg, "(F(%s))", k13); snprintf(px, sizeof px, ")) >= (F(%s)))", k20);
+    char *t = *glsl, *g = strstr(t, pg), *m = strstr(t, "\nvoid main() {"), *fe = NULL, *at[6], *o, *w;
     int a[3], b[3], x[3], c, n = 0, nx = 0;
     for (char *f = t; (f = strstr(f, " frag0 = vec4(")) != NULL; f++) fe = f;
     if (fe) fe = strstr(fe, ");");
     for (char *l = m ? strchr(m + 1, '\n') : NULL; l; l = strchr(l + 1, '\n'))
-        if (!strncmp(l + 1, "{ uint res = (((F(r", 19) && strstr(l + 1, ")) >= (F(c4[20u])))") == strchr(l + 1, ')')) { if (nx < 3) { at[nx] = l + 1; x[nx] = atoi(l + 20); } nx++; }
+        if (!strncmp(l + 1, "{ uint res = (((F(r", 19) && strstr(l + 1, px) == strchr(l + 1, ')')) { if (nx < 3) { at[nx] = l + 1; x[nx] = atoi(l + 20); } nx++; }
     for (char *l = g ? strchr(g, '\n') : NULL; l && n < 3; l = strchr(l + 1, '\n'))
         if (sscanf(l + 1, "{ float f = (F(r%d)) * (F(r%d)); f = clamp(f, 0.0, 1.0); r%d = U(f); }", &a[n], &b[n], &c) == 3 && (at[3 + n] = strstr(l + 1, "f = clamp(")) != NULL) n++;
     int ys = n == 3 && b[0] == b[1] && b[1] == b[2] ? 0 : n == 3 && a[0] == a[1] && a[1] == a[2] ? 1 : -1;
-    if (ys < 0 || nx != 3 || !fe || fe < at[5] || fe < at[2] || !strstr(t, "c4[16u]") || !strstr(t, "c4[17u]") || !strstr(t, "c4[21u]") || !(o = malloc(strlen(t) + 2000))) {
+    if (ys < 0 || nx != 3 || !fe || fe < at[5] || fe < at[2] || !strstr(t, k16) || !strstr(t, k17) || !strstr(t, k21) || !(o = malloc(strlen(t) + 2000))) {
         printf("nvn_vk_hdr: a tone map stage does not have the text looked for: its picture stays at white or below\n"); fflush(stdout);
         return;
     }
@@ -436,10 +441,10 @@ static void hdr_stage_text(char **glsl, uint32_t var) {
     PUT(t, m + 1);
     w += sprintf(w, "float mx_hdr_x = 0.0, mx_hdr_y = 0.0;\n"
                     "vec3 mx_hdr_out(vec3 c) {\n"
-                    "  float W = F(c4[16u]), x0 = F(c4[20u]), k = F(c4[17u]), T = %u.%03u * W, Sh = T - (W - F(c4[21u]));\n"
+                    "  float W = F(%s), x0 = F(%s), k = F(%s), T = %u.%03u * W, Sh = T - (W - F(%s));\n"
                     "  if (!(mx_hdr_x > x0 && mx_hdr_y > 1e-4 && k > 0.0 && Sh > 0.0)) return c;\n"      /* (false for a NaN too) */
                     "  float g = max((T - Sh * exp((x0 - mx_hdr_x) * k / Sh)) / mx_hdr_y, 1.0);\n"
-                    "%s}\n", (var & 0xffff) / 8, (var & 7) * 125, var & (1u << 30)
+                    "%s}\n", k16, k20, k17, (var & 0xffff) / 8, (var & 7) * 125, k21, var & (1u << 30)
                     ? "  vec3 l = mix(c / 12.92, pow((c + 0.055) / 1.055, vec3(2.4)), greaterThan(c, vec3(0.04045))) * g;\n"
                       "  return mix(l * 12.92, 1.055 * pow(l, vec3(1.0 / 2.4)) - 0.055, greaterThan(l, vec3(0.0031308)));\n"
                     : "  return c * pow(g, 1.0 / 2.2);\n");
@@ -499,7 +504,7 @@ static void vstage_build(VStage *v, const SSrc *src) {
         else {
             uint64_t spv_hash = 0;
             if (src->hdr) hdr_stage_text(&out.glsl, src->hdr);      /* [witchtime] before the grain's text goes */
-            if (src->nograin) { char *g = strstr(out.glsl, "(F(c4[13u]))"); if (g) memcpy(g, "(0.0       )", 12); }      /* issue 86, stage_fx */
+            if (src->nograin) { char k[16], p[24], *g; snprintf(p, sizeof p, "(F(%s))", c4w(k, 13)); if ((g = strstr(out.glsl, p)) != NULL) { size_t n = strlen(p); memset(g, ' ', n); memcpy(g, "(0.0", 4); g[n - 1] = ')'; } }      /* issue 86, stage_fx */
             if (getenv("WT_VK_GLSLDUMP")) {          /* [Recomps#1] TEST ONLY: WT_VK_GLSLDUMP (nvn_vk_draw.c), named by the variant hash v->h gets below */
                 uint32_t dep = s == 0 ? out.int_dep : 0, ck[4] = { v->key[0] & dep, v->key[1] & dep, v->key[2] & out.tex_units, v->key[3] & out.tex_units };
                 glsl_dump(src->serial, s, fnv(fnv(v->hb, ck, 16), &v->fo, 4), out.glsl);
