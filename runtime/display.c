@@ -513,9 +513,17 @@ void display_quit(void) { if (g_hwnd) PostMessageA(g_hwnd, WM_CLOSE, 0, 0); }   
 #include "nnpad.h"
 static int g_kbm_test;                       /* WT_KBM_SCRIPT set: the window counts as focused (a hidden test window never gets the focus) */
 static int has_focus(SDL_Window *w) { return g_kbm_test || (SDL_GetWindowFlags(w) & SDL_WINDOW_INPUT_FOCUS); }
+/* [witchtime] the game window's size in pixels, kept by its thread (window_open, window_apply, window_event): the render thread
+ * asks at every present (nvn_vk.c swapchain_resized), and SDL's window calls are not for other threads (macOS) */
+static volatile LONG g_client_w, g_client_h;
+static void client_size_update(SDL_Window *w) {
+    int pw = 0, ph = 0;
+    if (w && SDL_GetWindowSizeInPixels(w, &pw, &ph) && pw > 0 && ph > 0) { InterlockedExchange(&g_client_w, (LONG)pw); InterlockedExchange(&g_client_h, (LONG)ph); }
+}
 BOOL GetClientRect(HWND h, RECT *r) {
     int w = 0, hh = 0;
     memset(r, 0, sizeof *r);
+    if (h && h == g_hwnd && g_client_w > 0 && g_client_h > 0) { r->right = g_client_w; r->bottom = g_client_h; return TRUE; }
     if (!h || !SDL_GetWindowSizeInPixels((SDL_Window *)h, &w, &hh)) return FALSE;   /* pixels: what the swapchain needs */
     r->right = w; r->bottom = hh;
     return TRUE;
@@ -677,6 +685,7 @@ static void window_apply(SDL_Window *w) {
     int pw = 0, ph = 0;
     SDL_SyncWindow(w);                                   /* (waits for the compositor, at most about a second) */
     SDL_GetWindowSizeInPixels(w, &pw, &ph);
+    client_size_update(w);
     printf("display: window %s, client %dx%d pixels now%c", go->window_mode ? "desktop fullscreen" : "windowed", pw, ph, 10);
 }
 #ifdef __APPLE__
@@ -730,10 +739,14 @@ static SDL_Window *window_open(void) {
         SDL_SetWindowTitle(w, g_title);
         window_apply(w);
         if (visible) SDL_ShowWindow(w);
-    } else w = SDL_CreateWindow(g_title, go->width, go->height, flags);
+    } else {
+        w = SDL_CreateWindow(g_title, go->width, go->height, flags);
+        if (w && visible && go->window_mode) SDL_SyncWindow(w);      /* Wayland: the compositor's fullscreen size before the first swapchain */
+    }
     if (!w) { printf("display: the window cannot be made: %s%c", SDL_GetError(), 10); fflush(stdout); ExitProcess(5); }
     int pw = 0, ph = 0;
     SDL_GetWindowSizeInPixels(w, &pw, &ph);
+    client_size_update(w);
     printf("display: window %s, client %dx%d pixels (SDL %s video%s)%c", go->window_mode ? "desktop fullscreen" : "windowed", pw, ph,
            SDL_GetCurrentVideoDriver(), visible ? "" : ", hidden (WT_SHOW=0)", 10);
     {   /* [witchtime] aspect_ratio = auto: the window's shape; borderless / fullscreen: the monitor's (the window may not have its size yet) */
@@ -776,6 +789,9 @@ static void window_event(SDL_Window *w, const SDL_Event *ev) {
 #ifdef __ANDROID__
         if (e.type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED && e.window.data1 > 0 && e.window.data2 > 0) { g_shape_w = e.window.data1; g_shape_h = e.window.data2; g_shape_t = GetTickCount64(); }
 #endif
+        if (e.type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED || e.type == SDL_EVENT_WINDOW_RESIZED || e.type == SDL_EVENT_WINDOW_DISPLAY_SCALE_CHANGED ||
+            e.type == SDL_EVENT_WINDOW_ENTER_FULLSCREEN || e.type == SDL_EVENT_WINDOW_LEAVE_FULLSCREEN || e.type == SDL_EVENT_WINDOW_MAXIMIZED ||
+            e.type == SDL_EVENT_WINDOW_RESTORED) client_size_update(w);
         if ((e.type == SDL_EVENT_KEY_DOWN || e.type == SDL_EVENT_KEY_UP) && e.key.scancode < SDL_SCANCODE_COUNT) g_keys[e.key.scancode] = e.key.down;
         if (e.type == SDL_EVENT_MOUSE_BUTTON_DOWN) __atomic_fetch_or(&g_mbtn, SDL_BUTTON_MASK(e.button.button), __ATOMIC_SEQ_CST);
         if (e.type == SDL_EVENT_MOUSE_BUTTON_UP) __atomic_fetch_and(&g_mbtn, ~SDL_BUTTON_MASK(e.button.button), __ATOMIC_SEQ_CST);
