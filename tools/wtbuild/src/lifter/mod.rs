@@ -6,6 +6,7 @@
 
 pub mod eh;
 pub mod fps;
+pub mod jumptable;
 
 use crate::util::{bits, cstr, hx, i64_at, py_repr, sext, u16_at, u32_at, u64_at};
 use std::collections::HashMap;
@@ -456,18 +457,61 @@ pub struct Fn {
     pub entry: i64,
     pub end: i64,
     pub has_br: bool,
+    /// [witchtime] NZCV in the function's local `RcFlags fl` (the frame declares it from c->N..V; local_flags) instead of
+    /// on Ctx: written back before control leaves the function and read again after a call
+    pub fl: bool,
+}
+
+/// [witchtime] WTBUILD_NZCV_LOCAL=0: the flags stay on Ctx (c->N..V), as before
+pub fn local_flags() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("WTBUILD_NZCV_LOCAL").map_or(true, |v| v != "0"))
 }
 
 impl Fn {
     pub fn new(entry: i64, end: i64) -> Fn {
-        Fn { entry, end, has_br: false }
+        Fn { entry, end, has_br: false, fl: false }
+    }
+
+    /// a flag helper's name and first argument: `adds32(c` on the context, `adds32_f(&fl` on the local copy
+    fn f(&self, name: &str) -> String {
+        if self.fl {
+            format!("{}_f(&fl", name)
+        } else {
+            format!("{}(c", name)
+        }
+    }
+
+    fn carry(&self) -> &'static str {
+        if self.fl {
+            "fl.C"
+        } else {
+            "c->C"
+        }
+    }
+
+    /// before control leaves the function / after a call comes back
+    fn out(&self) -> &'static str {
+        if self.fl {
+            "fl_out(c, &fl); "
+        } else {
+            ""
+        }
+    }
+
+    fn back(&self) -> &'static str {
+        if self.fl {
+            " fl_in(c, &fl);"
+        } else {
+            ""
+        }
     }
 
     fn jump(&self, env: &mut dyn CallEnv, target: i64) -> String {
         if self.entry <= target && target < self.end {
             return format!("goto L_{};", hx(target));
         }
-        format!("{{ {} return; }}", env.call(target))
+        format!("{{ {}{} return; }}", self.out(), env.call(target))
     }
 
     pub fn lift(&mut self, env: &mut dyn CallEnv, w: u32, pc: i64) -> R {
@@ -498,7 +542,7 @@ impl Fn {
                 let a = r_sp(rn, sf);
                 if s != 0 {
                     let bb = if sub != 0 { format!("~({}){}ULL", t(sf), imm) } else { format!("{}ULL", imm) };
-                    return Ok(set(rd, sf, &format!("adds{}(c, {}, {}, {})", sz(sf), a, bb, sub)));
+                    return Ok(set(rd, sf, &format!("{}, {}, {}, {})", self.f(&format!("adds{}", sz(sf))), a, bb, sub)));
                 }
                 Ok(set_sp(rd, sf, &format!("{} {} {}ULL", a, if sub != 0 { "-" } else { "+" }, imm), true))
             }
@@ -508,7 +552,7 @@ impl Fn {
                 let a = r(rn, sf);
                 let e = format!("{} {} 0x{:x}ULL", a, &"&|^&"[opc as usize..opc as usize + 1], wmask);
                 if opc == 3 {
-                    return Ok(set(rd, sf, &format!("logic{}(c, {})", sz(sf), e)));
+                    return Ok(set(rd, sf, &format!("{}, {})", self.f(&format!("logic{}", sz(sf))), e)));
                 }
                 Ok(set_sp(rd, sf, &e, true))
             }
@@ -572,13 +616,13 @@ impl Fn {
         if bits(w, 30, 26) == 5 {
             let target = pc + sext(bits(w, 25, 0) as i64, 26) * 4;
             if b(bits(w, 31, 31)) {
-                return Ok(format!("c->x[30] = 0x{}ULL; {}", hx(pc + 4), env.call(target)));
+                return Ok(format!("c->x[30] = 0x{}ULL; {}{}{}", hx(pc + 4), self.out(), env.call(target), self.back()));
             }
             return Ok(self.jump(env, target));
         }
         if bits(w, 31, 24) == 0x54 {
             let target = pc + sext(bits(w, 23, 5) as i64, 19) * 4;
-            return Ok(format!("if (cond(c, {})) {}", bits(w, 3, 0), self.jump(env, target)));
+            return Ok(format!("if ({}, {})) {}", self.f("cond"), bits(w, 3, 0), self.jump(env, target)));
         }
         if bits(w, 30, 25) == 0x1a {
             let target = pc + sext(bits(w, 23, 5) as i64, 19) * 4;
@@ -603,8 +647,15 @@ impl Fn {
         if bits(w, 31, 25) == 0x6b {
             let (opc, rn) = (bits(w, 24, 21), bits(w, 9, 5));
             return match opc {
+                2 if self.fl => Ok("{ fl_out(c, &fl); return; }".into()),
                 2 => Ok("return;".into()),
-                1 => Ok(format!("{{ uint64_t t = {}; c->x[30] = 0x{}ULL; call_indirect(c, t); }}", x(rn), hx(pc + 4))),
+                1 => Ok(format!(
+                    "{{ uint64_t t = {}; c->x[30] = 0x{}ULL; {}call_indirect(c, t);{} }}",
+                    x(rn),
+                    hx(pc + 4),
+                    self.out(),
+                    self.back()
+                )),
                 0 => {
                     self.has_br = true;
                     Ok(format!("{{ jt = {}; goto L_dispatch; }}", x(rn)))
@@ -616,7 +667,7 @@ impl Fn {
             return Ok(";".into());
         }
         if w & 0xffe0001f == 0xd4000001 {
-            return Ok(format!("guest_svc(c, 0x{:x});", bits(w, 20, 5)));
+            return Ok(format!("{}guest_svc(c, 0x{:x});{}", self.out(), bits(w, 20, 5), self.back()));
         }
         if w & 0xffe0001f == 0xd4200000 {
             return Ok(format!("guest_trap(\"brk\", 0x{}ULL);", hx(pc)));
@@ -950,7 +1001,7 @@ impl Fn {
                 }
                 let e = format!("{} {} {}", r(rn, sf), &"&|^&"[opc as usize..opc as usize + 1], bb);
                 if opc == 3 {
-                    return Ok(set(rd, sf, &format!("logic{}(c, {})", size, e)));
+                    return Ok(set(rd, sf, &format!("{}, {})", self.f(&format!("logic{}", size)), e)));
                 }
                 return Ok(set(rd, sf, &e));
             }
@@ -967,7 +1018,7 @@ impl Fn {
             }
             if s != 0 {
                 let arg = if sub != 0 { format!("~({})", bb) } else { bb };
-                return Ok(set(rd, sf, &format!("adds{}(c, {}, {}, {})", size, a, arg, sub)));
+                return Ok(set(rd, sf, &format!("{}, {}, {}, {})", self.f(&format!("adds{}", size)), a, arg, sub)));
             }
             return Ok(set_sp(rd, sf, &format!("{} {} {}", a, if sub != 0 { "-" } else { "+" }, bb), sp));
         }
@@ -994,9 +1045,9 @@ impl Fn {
             let (sub, s) = (bits(w, 30, 30), bits(w, 29, 29));
             let bb = if sub != 0 { format!("~{}", r(rm, sf)) } else { r(rm, sf) };
             if s != 0 {
-                return Ok(set(rd, sf, &format!("adds{}(c, {}, {}, c->C)", size, r(rn, sf), bb)));
+                return Ok(set(rd, sf, &format!("{}, {}, {}, {})", self.f(&format!("adds{}", size)), r(rn, sf), bb, self.carry())));
             }
-            return Ok(set(rd, sf, &format!("{} + {} + c->C", r(rn, sf), bb)));
+            return Ok(set(rd, sf, &format!("{} + {} + {}", r(rn, sf), bb, self.carry())));
         }
         if g == 2 {
             // ccmn / ccmp
@@ -1008,12 +1059,14 @@ impl Fn {
                 format!("({}){}", t(sf), bb)
             };
             return Ok(format!(
-                "if (cond(c, {})) (void)adds{}(c, {}, {}, {}); else set_nzcv(c, {});",
+                "if ({}, {})) (void){}, {}, {}, {}); else {}, {});",
+                self.f("cond"),
                 cc,
-                size,
+                self.f(&format!("adds{}", size)),
                 r(rn, sf),
                 bb,
                 sub,
+                self.f("set_nzcv"),
                 nzcv
             ));
         }
@@ -1027,7 +1080,7 @@ impl Fn {
                 2 => format!("~{}", bb),
                 _ => format!("({})0 - {}", t(sf), bb),
             };
-            return Ok(set(rd, sf, &format!("cond(c, {}) ? {} : {}", cc, r(rn, sf), alt)));
+            return Ok(set(rd, sf, &format!("{}, {}) ? {} : {}", self.f("cond"), cc, r(rn, sf), alt)));
         }
         if g == 6 {
             let opcode = bits(w, 15, 10);
@@ -1243,7 +1296,7 @@ impl Fn {
             }
             if bits(w, 13, 10) == 8 {
                 let b2 = if b(bits(w, 3, 3)) { "0".to_string() } else { bb };
-                return Ok(format!("fcmp(c, (double){}, (double){});", a, b2));
+                return Ok(format!("{}, (double){}, (double){});", self.f("fcmp"), a, b2));
             }
             if bits(w, 12, 10) == 4 {
                 let imm8 = bits(w, 20, 13);
@@ -1251,15 +1304,18 @@ impl Fn {
             }
             if bits(w, 11, 10) == 1 {
                 return Ok(format!(
-                    "if (cond(c, {})) fcmp(c, (double){}, (double){}); else set_nzcv(c, {});",
+                    "if ({}, {})) {}, (double){}, (double){}); else {}, {});",
+                    self.f("cond"),
                     bits(w, 15, 12),
+                    self.f("fcmp"),
                     a,
                     bb,
+                    self.f("set_nzcv"),
                     bits(w, 3, 0)
                 ));
             }
             if bits(w, 11, 10) == 3 {
-                return Ok(setf(&format!("cond(c, {}) ? {} : {}", bits(w, 15, 12), a, bb)));
+                return Ok(setf(&format!("{}, {}) ? {} : {}", self.f("cond"), bits(w, 15, 12), a, bb)));
             }
             return un("fp");
         }

@@ -127,6 +127,10 @@ static inline void fcmp##S(T *c, double a, double b) { \
     else set_nzcv##S(c, 2); \
 }
 DEF_FLAGS(Ctx, ) DEF_FLAGS(RcFlags, _f)
+/* [witchtime] a lifted function keeps NZCV in its local RcFlags fl (lifter/mod.rs Fn::fl): back to the context before
+ * control leaves the function (calls, svc, returns, branches out), and read again after a call */
+static inline void fl_out(Ctx *c, const RcFlags *f) { c->N = f->N; c->Z = f->Z; c->C = f->C; c->V = f->V; }
+static inline void fl_in(const Ctx *c, RcFlags *f) { f->N = c->N; f->Z = c->Z; f->C = c->C; f->V = c->V; }
 
 static inline uint32_t ror32(uint32_t v, unsigned n) { n &= 31; return n ? (v >> n) | (v << (32 - n)) : v; }
 static inline uint64_t ror64(uint64_t v, unsigned n) { n &= 63; return n ? (v >> n) | (v << (64 - n)) : v; }

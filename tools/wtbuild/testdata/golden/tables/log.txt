@@ -10,4 +10,5 @@ nvn_devinfo: getter switch and nvnDeviceGetInteger (caller sdk 0x11248) found by
 nvn_devinfo.h: 51 of 70 nvnDeviceGetInteger answers are fixed numbers in our sdk
 sdklift: not_a_symbol_here is not a symbol of sdk.elf
 functions lifted: 20   instructions: 631   not translated: 0   with svc: 0   host names: 10
+jump tables: 2 of 2 br sites decoded; 2 of 2 functions with a br switch over their tables' targets only
 generated inputs written to <tmp>/runtime/gen
