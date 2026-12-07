@@ -710,7 +710,7 @@ static void slot_wait(Slot *s) {
     oq_land((int)(s - R.slot));                    /* [Recomps#1] counter reports of this command buffer */
     lr_land((int)(s - R.slot));                    /* [Recomps#1] finding 118: texels the game reads on the CPU */
     s->pending = 0;
-    if (s->serial > R.done) { R.done = s->serial; nvn_front_done_moved(); }      /* finding 138: a game thread waiting for this fence goes on */
+    if (s->serial > R.done) { MemoryBarrier(); R.done = s->serial; nvn_front_done_moved(); }      /* finding 138: a game thread waiting for this fence goes on; the barrier: it sees oq_land / lr_land's writes first (aarch64) */
 }
 static void garbage_collect(void);
 static uint32_t g_tset_gen = 1;                   /* texture descriptor sets live as long as the command buffer whose pools they come from */
@@ -7676,6 +7676,9 @@ static void vkd_shutdown(void) {
     g_lr_nfree = 0;
     for (int i = 0; g_vrc && i < VRC_N; i++) if (g_vrc[i].state == VR_KEPT) vrc_drop(&g_vrc[i]);      /* (no table before the first stream: a stop while loading) */
     vrc_collect();
+    if (g_oq_queries || g_oq_reports || g_oq_lost)
+        printf("nvn_vk: SAMPLES_PASSED: %lld queries, %lld reports, %lld lost, running total %llu\n",
+               (long long)g_oq_queries, (long long)g_oq_reports, (long long)g_oq_lost, (unsigned long long)g_oq_run);
     if (g_oq_pool) { vkDestroyQueryPool(V.device, g_oq_pool, NULL); g_oq_pool = NULL; }
     g_cb_live = g_cb_pending = g_ncdisp = 0;
     for (int i = 0; i < g_warm_nvs; i++) { vkDestroyShaderModule(V.device, g_warm_vs[i]->mod, NULL); free(g_warm_vs[i]); }      /* [witchtime] warm_main's vertex stages */
