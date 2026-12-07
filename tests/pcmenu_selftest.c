@@ -148,6 +148,7 @@ int main(int argc, char **argv) {
     g_type[1] = 2;                                         /* Viola on the game's Type C */
     menu_open("test", 0, 0);                              /* (its thread runs on with the stubs' idle input) */
     assert(g_cur[4] == 7 && !strcmp(val_name(4), "1440p"));
+    { GfxOptions *go = (GfxOptions *)gfx_options(); go->handheld = 1; assert(!strcmp(val_name(4), "794p")); go->handheld = 0; }      /* 1.6 of handheld's 496 */
     assert(gfx_options()->aniso == 16 && gfx_options()->texture_lod_bias == -1.0f);      /* fixed: the file's anisotropic_filtering = 8 is not used */
     assert(!gfx_options()->model_lod_high && g_cur[5] == 0);
     change(5, 1, 0); assert(gfx_options()->model_lod_high && game_model_lod == 2 && !row_restart(5));
