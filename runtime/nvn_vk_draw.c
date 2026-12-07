@@ -343,6 +343,53 @@ static void vmem_report(long long frame) {
     } else printf(" | the driver has no VK_EXT_memory_budget");
     printf("\n");
 }
+/* How fast the CPU writes into video memory it maps (device local + host visible: all of it with resizable BAR), in GB/s:
+ * a memcpy of 16 MB into memory type t, the best of three; 0: not measured. Over a narrow link that is slow: Hotel Luigi
+ * measured an RTX 5070 Ti on PCIe 4.0 x4 (an external GPU) at 0.85 GB/s, 16.4 ms a frame of vertex streams in such
+ * memory, 1.7 ms with the ring in system memory and copied by the GPU (WT_VK_RING_DEV). */
+static double bar_write_gbs(uint32_t t) {
+    const size_t n = 16u << 20;
+    VkMemoryAllocateInfo ai = {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+    VkDeviceMemory m = VK_NULL_HANDLE;
+    void *p = NULL, *src = malloc(n);
+    double best = 0;
+    ai.allocationSize = n; ai.memoryTypeIndex = t;
+    if (src && vkAllocateMemory(V.device, &ai, NULL, &m) == VK_SUCCESS && vkMapMemory(V.device, m, 0, VK_WHOLE_SIZE, 0, &p) == VK_SUCCESS) {
+        LARGE_INTEGER fq, t0, t1; QueryPerformanceFrequency(&fq);
+        memset(src, 0x5a, n);
+        memcpy(p, src, n);                         /* the first touch of the mapping */
+        for (int r = 0; r < 3; r++) {
+            QueryPerformanceCounter(&t0); memcpy(p, src, n); QueryPerformanceCounter(&t1);
+            double sec = (double)(t1.QuadPart - t0.QuadPart) / (double)fq.QuadPart, g = sec > 0 ? (double)n / sec / 1e9 : 0;
+            if (g > best) best = g;
+        }
+    }
+    if (m) vkFreeMemory(V.device, m, NULL);        /* (unmaps it) */
+    free(src);
+    return best;
+}
+/* 1: the CPU writes into the device's mapped video memory (a type of >= 2 GB, resizable BAR) at under 3 GB/s, so what it
+ * fills every frame (the stream ring, the compute buffers) goes in system memory and the GPU copies it over. Measured
+ * once; WT_VK_BARSLOW=0 / 1 says it instead. A desktop slot (PCIe x16) writes several times faster. */
+static int bar_slow(void) {
+    static int slow = -1;
+    if (slow >= 0) return slow;
+    const char *e = getenv("WT_VK_BARSLOW");
+    if (e) { slow = atoi(e) != 0; printf("nvn_vk: WT_VK_BARSLOW=%d\n", slow); return slow; }
+    if (!D.mp.memoryTypeCount) return 0;          /* (not read yet: asked again later) */
+    slow = 0;
+    if (V.props.deviceType != VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU) return slow;      /* (an integrated GPU's memory is the system's) */
+    VkFlags dl = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT | VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
+    for (uint32_t i = 0; i < D.mp.memoryTypeCount; i++)
+        if ((D.mp.memoryTypes[i].propertyFlags & dl) == dl && D.mp.memoryHeaps[D.mp.memoryTypes[i].heapIndex].size >= (2ull << 30)) {
+            double w = bar_write_gbs(i);
+            slow = w > 0 && w < 3.0;
+            printf("nvn_vk: the CPU writes into mapped video memory (type %u) at %.2f GB/s: %s\n", i, w,
+                   slow ? "slow (a narrow link, as an external GPU's): the per-frame buffers stay in system memory and the GPU copies them (WT_VK_BARSLOW=0: in video memory)" : "fast enough");
+            break;
+        }
+    return slow;
+}
 static VkBuffer vbuf_new(uint64_t size, VkFlags usage, VMem *mem) {
     VkBufferCreateInfo bi = {VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
     VkBuffer b;
@@ -351,14 +398,18 @@ static VkBuffer vbuf_new(uint64_t size, VkFlags usage, VMem *mem) {
     VKC(vkCreateBuffer(V.device, &bi, NULL, &b));
     vkGetBufferMemoryRequirements(V.device, b, &rq);
     VkFlags want = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
-    {   /* Round "four players" (P3): WT_VK_BUFMEM (default 1, 0 = off) puts the buffers the GPU reads vertices
+    {   /* Round "four players" (P3): WT_VK_BUFMEM (default 2: on unless bar_slow; 1 on; 0 off) puts the buffers the GPU reads vertices
          * from (the stream ring) into a memory type that is DEVICE_LOCAL as well as host visible, when the device has one
          * whose heap is at least 2 GB (the whole video memory mapped; a 256 MB window is not enough for the ring). Without
          * it the first host-visible type is taken, which on a discrete GPU is system memory the GPU reads over the bus at
          * every draw. Nothing but 4-byte words per compute dispatch is read back from the ring by the CPU. */
         static int mode = -1;
-        if (mode < 0) { const char *e = getenv("WT_VK_BUFMEM"); mode = e ? atoi(e) : 1; }      /* default 1 since run p15t_ica_bufmem / ica_final (state hash identical, 0 flashes, GPU 12.5 -> 9.7 ms); =0: as before */
-        if (mode == 1 && (usage & VK_BUFFER_USAGE_VERTEX_BUFFER_BIT)) {
+        if (mode < 0) { const char *e = getenv("WT_VK_BUFMEM"); mode = e ? atoi(e) : 2; }      /* default on since run p15t_ica_bufmem / ica_final (state hash identical, 0 flashes, GPU 12.5 -> 9.7 ms); =0: as before; 2 (default): on unless the CPU writes into that memory slowly (bar_slow) */
+        if (mode == 2 && (usage & VK_BUFFER_USAGE_VERTEX_BUFFER_BIT) && bar_slow()) {
+            printf("nvn_vk: the stream ring stays in system memory: the CPU writes slowly into mapped video memory (WT_VK_BUFMEM=1: there all the same)\n");
+            mode = 0;
+        }
+        if (mode >= 1 && (usage & VK_BUFFER_USAGE_VERTEX_BUFFER_BIT)) {
             VkFlags dl = want | VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
             for (uint32_t i = 0; i < D.mp.memoryTypeCount; i++)
                 if ((rq.memoryTypeBits >> i & 1) && (D.mp.memoryTypes[i].propertyFlags & dl) == dl && D.mp.memoryHeaps[D.mp.memoryTypes[i].heapIndex].size >= (2ull << 30)) {
@@ -4138,6 +4189,8 @@ static CB *cb_new(uint64_t addr, uint64_t size) {
         if (g_cb_dl < 0) {
             const char *e = getenv("WT_VK_CBMEM");
             int want_dl = e ? atoi(e) : ((V.props.vendorID == 0x10de || V.props.vendorID == 0x1002) && V.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU);
+            int slow = !e && want_dl == 1 && bar_slow();
+            if (slow) want_dl = 2;                 /* the CPU writes slowly into mapped video memory: staging copies instead */
             g_cb_dl = 0;
             if (want_dl == 1) {
                 VkFlags dl = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT | VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
@@ -4157,7 +4210,7 @@ static CB *cb_new(uint64_t addr, uint64_t size) {
                         g_cb_dl = 2;
                         printf("nvn_vk: compute buffers in device-local memory via staging copies (type %u, heap %llu MB; %s)\n", i,
                                (unsigned long long)(D.mp.memoryHeaps[D.mp.memoryTypes[i].heapIndex].size >> 20),
-                               e ? (want_dl == 2 ? "WT_VK_CBMEM=2" : "WT_VK_CBMEM=1, no >= 2 GB BAR") : "default on a discrete NVIDIA or AMD GPU without resizable BAR; WT_VK_CBMEM=0: host memory");
+                               e ? (want_dl == 2 ? "WT_VK_CBMEM=2" : "WT_VK_CBMEM=1, no >= 2 GB BAR") : slow ? "the CPU writes slowly into mapped video memory (WT_VK_BARSLOW=0: in it); WT_VK_CBMEM=0: host memory" : "default on a discrete NVIDIA or AMD GPU without resizable BAR; WT_VK_CBMEM=0: host memory");
                         break;
                     }
                 if (!g_cb_dl) printf("nvn_vk: compute buffers stay in host memory (no suitable device-local memory type; %s)\n",
