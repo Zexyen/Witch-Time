@@ -525,6 +525,7 @@ B3_FN void f_7100d02de0(Ctx *c);
 /* frame_rate above 60 (graphics.ini; gfx_options.c sets RECOMPS_UNCAP=1 and WT_PACE_RATE=<fps>): the clock below measures real time below 1.0 */
 static int uncap_on(void) { static int v = -1; if (v < 0) { const char *e = getenv("RECOMPS_UNCAP"); v = e && atoi(e); } return v; }
 static int pace_rate(void) { static int v = -1; if (v < 0) { const char *e = getenv("WT_PACE_RATE"); v = e ? atoi(e) : 0; } return v; }
+__declspec(dllexport) volatile int game_pace_hz;      /* display.c: the ticks a second now (frame_rate, or frame generation's cap from 60 up to it); 0 = not yet */
 static int cutscene_30(void) { static int v = -1; if (v < 0) { const char *e = getenv("WT_CUTSCENE_FPS"); v = e && atoi(e) == 30; } return v; }
 static int g_fps_forced;                           /* the game asked for 30 fps and runs at 60 / frame_rate */
 static int g_one_pass;                             /* h_frame_clock: this fixed-step frame runs one logic step (h_main_pass) */
@@ -877,7 +878,7 @@ void h_frame_clock(Ctx *c) {
             uint32_t flags = state_flags();
             memcpy(&v, (void *)(uintptr_t)(obj + 0xe0), 4); memcpy(&ms, (void *)(uintptr_t)(obj + 0xf0), 4);
             float even = g_one_pass ? 0.5f : 1.0f;     /* the step of a frame on time; at frame_rate != 60 a frame is shorter or longer */
-            if (g_one_pass && !g_exact && rate > 0 && rate != 60) even = 30.0f / (float)rate;
+            if (g_one_pass && !g_exact && rate > 0 && rate != 60) even = 30.0f / (float)(rate > 60 && game_pace_hz >= 60 && game_pace_hz < rate ? game_pace_hz : rate);      /* frame generation's cap: the ticks the game gets */
             float due = ms > 0.0f && ms == ms ? ms / (1000.0f / 30.0f) : even;
             if (uncap_on() && !rate && due < even && !g_exact) even = due;
             /* the load before a scene is not the scene's time, nor is its pause menu (flags 14 and 0: its clock stands) */

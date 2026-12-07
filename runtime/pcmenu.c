@@ -1123,10 +1123,11 @@ void pcmenu_hint(void) {                                   /* nnfs.c, a guest th
 
 /* The performance overlay (frame_time_overlay = on): display.c's last second at the top right, over the running game as
  * the hint is (kind 2), which is shown instead of it while it is on. Drawn again only when its text changed. */
-static char g_perf[32];
-void pcmenu_perf(int fps, double ms) {
+static char g_perf[48];
+void pcmenu_perf(int fps, double ms, int fg) {      /* fg: frame generation's pictures in that second (0: off) */
     char t[sizeof g_perf];
-    snprintf(t, sizeof t, "%d fps  %.1f ms", fps, ms);
+    if (fg > 0) snprintf(t, sizeof t, "%d(%d) fps  %.1f ms", fps + fg, fps, ms);      /* on screen (the game's own), the game's frame time: "120(60) fps  16.7 ms" */
+    else snprintf(t, sizeof t, "%d fps  %.1f ms", fps, ms);
     AcquireSRWLockExclusive(&g_lock);
     if (strcmp(t, g_perf) && draw_ready()) { strcpy(g_perf, t); g_ver++; }
     ReleaseSRWLockExclusive(&g_lock);

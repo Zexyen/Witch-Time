@@ -192,6 +192,7 @@ const GAME_EXPORTS: (&[&str], &[&str]) = (
         "game_fsr_w",
         "game_fsr_h",
         "game_fsr_phases",
+        "game_pace_hz",
         "game_mv_pairs",
         "sdk_data",
         "sdk_data_count",
