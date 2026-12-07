@@ -55,7 +55,7 @@ static int old_pacing(void) {
     if (g_old_pacing < 0) { const char *e = getenv("WT_OLD_PACING"); g_old_pacing = e && atoi(e) != 0; g_clockstat = getenv("WT_CLOCKSTAT") && atoi(getenv("WT_CLOCKSTAT")) != 0; }
     return g_old_pacing;
 }
-static void vsync_test_key(void);
+static void vsync_test_key(int hz);
 
 /* ---- Track V session 14: frame pacing against the DISPLAY.
  * (1) The display's vertical blanks are timed on a thread of their own (D3DKMTWaitForVerticalBlankEvent on the output of
@@ -999,7 +999,7 @@ static DWORD WINAPI vsync_thread(LPVOID arg) {
             ReleaseSRWLockExclusive(&g_vsync_lock);
             { LONG64 dt = g_defer_target; if (dt && n >= dt) nvn_front_post_present_flush(); }      /* session 14: the frame kept for this tick goes to the window now */
             WakeAllConditionVariable(&g_vsync_cv);
-            vsync_test_key();
+            vsync_test_key(g_pace_hz);
         }
     }
     for (;;) {
@@ -1009,10 +1009,11 @@ static DWORD WINAPI vsync_thread(LPVOID arg) {
         LONGLONG ms = (next.QuadPart - now.QuadPart) * 1000 / g_freq.QuadPart;
         if (ms > 0) Sleep((DWORD)ms); else next = now;
         if (g_vsync_event) { os_signal_event(g_vsync_event); InterlockedIncrement64(&g_vsync_signals); }
-        vsync_test_key();
+        vsync_test_key(60);
     }
 }
-static void vsync_test_key(void) {
+/* hz: the calls a second (the paced loop's frame_rate, the old loop's 60), so the seconds stay seconds */
+static void vsync_test_key(int hz) {
     {
         /* Test aid: WT_AUTOKEY=<letter>,<first second>,<every n seconds> presses a key now and then, so a run without a person can get
          * past "press any button". Only while this window is the foreground window, so the key never reaches another program. */
@@ -1022,9 +1023,10 @@ static void vsync_test_key(void) {
             key = 0;
             if (e && e[0]) { key = e[0]; first = 30; every = 5; sscanf(e + 1, ",%d,%d", &first, &every); if (every < 1) every = 1; }
         }
+        int hold = (hz + 7) / 8;                     /* about 133 ms, 8 ticks at 60 */
         tick++;
-        if (key && down && tick - down >= 8) { keybd_event((BYTE)key, 0, KEYEVENTF_KEYUP, 0); down = 0; }
-        else if (key && !down && tick >= first * 60 && (tick - first * 60) % (every * 60) == 0 && ((tick % 600 == 0 ? (void)printf("display: test key wanted, window foreground: %d%c", GetForegroundWindow() == g_hwnd, 10) : (void)0), 1) && (GetForegroundWindow() == g_hwnd || (SetForegroundWindow(g_hwnd), GetForegroundWindow() == g_hwnd))) { keybd_event((BYTE)key, 0, 0, 0); down = tick; printf("display: test key %c pressed at frame tick %d%c", key, tick, 10); }
+        if (key && down && tick - down >= hold) { keybd_event((BYTE)key, 0, KEYEVENTF_KEYUP, 0); down = 0; }
+        else if (key && !down && tick >= first * hz && (tick - first * hz) % (every * hz) == 0 && ((tick % (10 * hz) == 0 ? (void)printf("display: test key wanted, window foreground: %d%c", GetForegroundWindow() == g_hwnd, 10) : (void)0), 1) && (GetForegroundWindow() == g_hwnd || (SetForegroundWindow(g_hwnd), GetForegroundWindow() == g_hwnd))) { keybd_event((BYTE)key, 0, 0, 0); down = tick; printf("display: test key %c pressed at frame tick %d%c", key, tick, 10); }
     }
 }
 
