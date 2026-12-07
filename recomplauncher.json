@@ -10,7 +10,8 @@
       "formats": [
         { "type": "file", "extensions": ["nsp", "xci"], "requires": ["keys", "title-keys"] },
         { "type": "folder" }
-      ]
+      ],
+      "check": { "ids": ["01004A4010FEA000", "01004A4010FEA800"] }
     },
     {
       "id": "update",
