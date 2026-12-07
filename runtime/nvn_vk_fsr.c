@@ -267,8 +267,29 @@ static VkImageView fsr_view(VTex *vt, int lvl0, int nlvl) {
     VkImageViewCreateInfo ci = {VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
     ci.image = vt->img; ci.viewType = VK_IMAGE_VIEW_TYPE_2D; ci.format = vt->fmt;
     ci.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT; ci.subresourceRange.baseMipLevel = (uint32_t)lvl0; ci.subresourceRange.levelCount = (uint32_t)nlvl; ci.subresourceRange.layerCount = 1;
+    VkImageViewUsageCreateInfo u = {VK_STRUCTURE_TYPE_IMAGE_VIEW_USAGE_CREATE_INFO};
+    if (vt->storage & 4) {                         /* a mutable image whose own format has no storage (fsr_img bit 2): its views of that format are not storage views */
+        u.usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | (vt->storage & 2 ? VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT : 0);
+        ci.pNext = &u;
+    }
     VKC(vkCreateImageView(V.device, &ci, NULL, &n->view));
     n->vtype = -2; n->next = vt->views; vt->views = n; R.views++;      /* vt_destroy destroys it with the image */
+    return n->view;
+}
+/* the 8-bit UNORM format of the same bits as an sRGB one (0: f is not one of those) */
+static VkFormat fsr_unorm_of(VkFormat f) {
+    return f == VK_FORMAT_R8G8B8A8_SRGB ? VK_FORMAT_R8G8B8A8_UNORM : f == VK_FORMAT_B8G8R8A8_SRGB ? VK_FORMAT_B8G8R8A8_UNORM : f == VK_FORMAT_A8B8G8R8_SRGB_PACK32 ? VK_FORMAT_A8B8G8R8_UNORM_PACK32 : 0;
+}
+/* a storage-capable UNORM view of an sRGB image made with fsr_img's bit 2 (the same bits, read and written as they are) */
+static VkImageView fsr_unorm_view(VTex *vt) {
+    VView *n = calloc(1, sizeof *n);
+    VkImageViewUsageCreateInfo u = {VK_STRUCTURE_TYPE_IMAGE_VIEW_USAGE_CREATE_INFO};
+    u.usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT;
+    VkImageViewCreateInfo ci = {VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+    ci.pNext = &u; ci.image = vt->img; ci.viewType = VK_IMAGE_VIEW_TYPE_2D; ci.format = fsr_unorm_of(vt->fmt);
+    ci.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT; ci.subresourceRange.levelCount = 1; ci.subresourceRange.layerCount = 1;
+    VKC(vkCreateImageView(V.device, &ci, NULL, &n->view));
+    n->vtype = -2; n->next = vt->views; vt->views = n; R.views++;
     return n->view;
 }
 static void fsr_img(FImg *im, VkFormat f, int w, int h, int levels, int storage) {
@@ -279,6 +300,10 @@ static void fsr_img(FImg *im, VkFormat f, int w, int h, int levels, int storage)
     ci.imageType = VK_IMAGE_TYPE_2D; ci.format = f; ci.extent.width = (uint32_t)w; ci.extent.height = (uint32_t)h; ci.extent.depth = 1; ci.mipLevels = (uint32_t)levels; ci.arrayLayers = 1;
     ci.samples = VK_SAMPLE_COUNT_1_BIT; ci.tiling = VK_IMAGE_TILING_OPTIMAL; ci.sharingMode = VK_SHARING_MODE_EXCLUSIVE; ci.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
     ci.usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | (storage & 1 ? VK_IMAGE_USAGE_STORAGE_BIT : 0) | (storage & 2 ? VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT : 0);      /* (bit 0 alone decides storage: nvn_vk_fg.c asks for 2) */
+    if (storage & 4) {                             /* bit 2: an sRGB image that also has UNORM storage views (fsr_unorm_view: DLSS frame generation writes 8-bit pictures through them) */
+        ci.flags = VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT | VK_IMAGE_CREATE_EXTENDED_USAGE_BIT;
+        ci.usage |= VK_IMAGE_USAGE_STORAGE_BIT;
+    }
     VKC(vkCreateImage(V.device, &ci, NULL, &vt->img));
     vkGetImageMemoryRequirements(V.device, vt->img, &rq);
     vt->mem = vmem_alloc(rq, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 0);

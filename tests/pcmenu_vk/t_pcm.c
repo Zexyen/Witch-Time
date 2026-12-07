@@ -60,11 +60,11 @@ void t_setup(int which, int anim) {              /* anim: ms into the opening (>
         g_open_at = GetTickCount64() - (anim > 0 ? anim : 100000); g_close_at = anim < 0 ? GetTickCount64() + anim : 0;
     } else if (which == 2) {
         g_open = 0; g_prep.on = 0; g_o.overlay = 1;
-        pcmenu_perf(60, 16.67);
+        pcmenu_perf(60, 16.67, 0);
     } else {
         g_o.overlay = 0; g_open = 0; g_prep.on = 1; g_prep.pct = 62; g_prep.done = 2311; g_prep.total = 3720; g_prep.eta = 48; snprintf(g_prep.info, sizeof g_prep.info, "Vulkan  \xC2\xB7  llvmpipe"); g_ver++;
     }
 }
-void t_perf_tick(int fps, double ms) { pcmenu_perf(fps, ms); }
+void t_perf_tick(int fps, double ms) { pcmenu_perf(fps, ms, 0); }
 short GetAsyncKeyState(int vk) { (void)vk; return 0; }
 int display_mouse_pixels(int *x, int *y) { (void)x; (void)y; return 0; }

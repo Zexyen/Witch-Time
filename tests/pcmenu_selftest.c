@@ -304,7 +304,7 @@ int main(int argc, char **argv) {
         assert(pcmenu_kind() == 0 && !pcmenu_panel_size(1280, 720, r, &g1));
         assert(gfx_option_set("frame_time_overlay", "on") && gfx_options()->overlay == 1);
         assert(pcmenu_kind() == 0);                        /* still 0 until display.c reports the first second */
-        pcmenu_perf(60, 16.67);
+        pcmenu_perf(60, 16.67, 0);
         assert(pcmenu_kind() == 2);
         assert(pcmenu_panel_size(1280, 720, r, &g1) == 2);
         assert(r[0] > 0 && r[1] > 0 && r[2] > 0 && r[3] > 0 && r[0] + r[2] <= 1280 && r[1] + r[3] <= 720);
@@ -321,7 +321,7 @@ int main(int argc, char **argv) {
         assert(px[((size_t)2 * r[2] + 1) * 4 + 0] == C_BAND.b && px[((size_t)2 * r[2] + 1) * 4 + 1] == C_BAND.g && px[((size_t)2 * r[2] + 1) * 4 + 2] == C_BAND.r);
         /* poison g_px and redraw with updated text: no uninitialized/previous-frame bleed */
         memset(g_px, 0xAA, (size_t)g_pw * g_ph * 4);
-        pcmenu_perf(59, 16.95);
+        pcmenu_perf(59, 16.95, 0);
         assert(pcmenu_panel_size(1280, 720, r2, &g2) == 2 && g2 != g1);
         uint8_t *px2 = malloc((size_t)r2[2] * r2[3] * 4);
         assert(px2 != NULL);
@@ -336,6 +336,7 @@ int main(int argc, char **argv) {
         /* resize repositions to top-right of new window size and bumps gen */
         assert(pcmenu_panel_size(1920, 1080, r2, &g5) == 2 && g5 != g4 && r2[0] > r[0] && r2[0] + r2[2] <= 1920);
         free(px); free(px2);
+        pcmenu_perf(59, 16.67, 60); assert(!strcmp(g_perf, "119(59) fps  16.7 ms"));      /* frame generation: on screen (the game's own) */
         assert(gfx_option_set("frame_time_overlay", "off") && gfx_options()->overlay == 0);
         assert(pcmenu_kind() == 0 && !pcmenu_panel_size(1920, 1080, r2, &g5));
     }

@@ -1132,13 +1132,25 @@ generator chosen. `runtime/nvn_vk_fg.c`; the present path is `vk_present2` in `r
 - **What the window gets**: when the game finishes frame N, the picture between N-1 and N is presented where N was until
   now (at its tick), and N itself half a game frame later. `vk_present2` runs its swapchain part twice (the crop, the
   bars, the overlay, the PC menu and the HDR pass on both pictures); the real frame is kept in `g_pend[1]` and a timer
-  thread (`fg_timer`) posts its present to the render thread (`nvn_vk_fg_flush_job`). The game's clock and tick do not
-  change. The real frame is on screen half a frame later than without it.
+  thread (`fg_timer`) posts its present to the render thread (`nvn_vk_fg_flush_job`). The real frame is on screen half a
+  frame later than without it.
 - **It needs an upscaler mode** (any but off): the motion vectors, the jitter and the camera are `fsr_run`'s
   (`fg_scene`). A frame without a scene (menus, movies) is presented as before, with no generated picture.
 - **It needs a display that takes two presents a game frame**: with a present mode that waits for the display (FIFO: AMD's
-  Windows driver has no mailbox) and a measured refresh rate under twice the game's rate, nothing is generated and the
-  log says so once (`nvn_vk_fg: no generated picture: ...`), as two presents would halve the game's speed there.
+  Windows driver has no mailbox) on a display of 120 Hz and up, the game is released at half the refresh at most
+  (`display_fg_cap`; frame_rate 144 on a 144 Hz display: 72 ticks a second, 144 pictures). The cap is never under 60, so
+  frame_rate 60 does not change, and it is off while the generator chosen has turned itself off. A fixed-step scene's
+  even step follows the capped tick (`game_pace_hz`), the display lock stays the one taken against frame_rate and the cap
+  only raises its refreshes per tick. Under a 120 Hz display, with a measured refresh rate under twice the game's rate,
+  nothing is generated and the log says so once (`nvn_vk_fg: no generated picture: ...`), as two presents would halve
+  the game's speed there.
+- **From Hotel Luigi #163** (both generators run there on an RTX 5070 Ti and an Intel Arc B390): the window texture is
+  sRGB, which has no storage, so the pictures NGX writes from a compute pass are images of ours with UNORM storage views
+  and the frame goes in as a copy. AMD's context is configured with `FFX_FRAMEGENERATION_FLAG_NO_SWAPCHAIN_CONTEXT_NOTIFY`
+  (without it the result was 3, as issue 119's testers logged); its picture comes out in linear values, so it writes into
+  a UNORM image (`G.lin`) and a blit encodes it. AMD's descriptor pool (16000 sets, 8 million descriptors of each type) is
+  asked for again with half as many after a driver refuses it. Logs: `WT_NGX_LOG=1 | 2` (NGX's own messages, verbose at
+  2), `WT_FG_VERBOSE=1` (all of AMD's messages), `WT_FG_TRACE=1` (device functions AMD asks for and does not get).
 - **fsr**: the player's `amd_fidelityfx_loader_vk.dll` and `amd_fidelityfx_framegeneration_vk.dll` (AMD FSR SDK 2.4.0)
   beside `witch-time.exe`, through AMD's MIT headers (`runtime/third_party/ffx_api`, now with
   `framegeneration/include`). Only AMD's frame generation CONTEXT is used: configured each frame without a swapchain or
@@ -1161,8 +1173,9 @@ generator chosen. `runtime/nvn_vk_fg.c`; the present path is `vk_present2` in `r
   neither moves nor smears. A scene frame without a second draw gives the finished frame as its own. Seen on Linux in
   the training room with `WT_FG_HUDSHOT=<frame>` (a test: the frame and the copy as two BMP files): the frame had a
   full-screen help page over it, the copy only the scene. Off: the generators get the finished frame only.
-- **Not done**: the generators see the 8-bit picture also with HDR on; the frame-pacing statistics count the generated
-  picture as the frame; the in-game Options tab does not list the three rows (the launcher and the PC panel do).
+- **The frame-time overlay** counts the generated pictures too: "120(60) fps  16.7 ms" (on screen, the game's).
+- **Not done**: the generators see the 8-bit picture also with HDR on; the in-game Options tab does not list the three
+  rows (the launcher and the PC panel do).
 
 ## Object motion vectors (2026-11-11; with FSR, experimental)
 
