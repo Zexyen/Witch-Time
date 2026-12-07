@@ -661,8 +661,13 @@ static void reassign_all(void) {                  /* [players] changed in the fi
     }
 }
 #define RUMBLE_MIN_MS   40                        /* <= 25 Hz: avoids flooding synchronous HIDAPI Steam Deck USB EP0 rumble reports */
+#define RUMBLE_SURGE_MS   12                      /* a big upward jump goes out sooner: a hit whose small ramp-in started the motors would else lose its peak in the 40 ms window */
+#define RUMBLE_SURGE_STEP 8192                    /* ~12.5% of 65535 up on either motor */
 #define RUMBLE_DEADBAND 512                       /* ~0.8% of 65535: skip tiny waveform jitter while motors are already running */
 static int rumble_diff(Uint16 a, Uint16 b) { return a > b ? (int)(a - b) : (int)(b - a); }
+static int rumble_surge(Uint16 rl, Uint16 rh, Uint16 prev_l, Uint16 prev_h) {
+    return (int)rl - (int)prev_l >= RUMBLE_SURGE_STEP || (int)rh - (int)prev_h >= RUMBLE_SURGE_STEP;
+}
 static void dev_rumble_send(Dev *d, Uint16 rl, Uint16 rh, ULONGLONG now) {     /* lock held */
     d->rl = rl; d->rh = rh; d->rpend = 0; d->rsent = now;
     if (d->gp) SDL_RumbleGamepad(d->gp, rl, rh, rl || rh ? 30000 : 0);
@@ -670,12 +675,13 @@ static void dev_rumble_send(Dev *d, Uint16 rl, Uint16 rh, ULONGLONG now) {     /
 }
 static void dev_rumble_flush(Dev *d, ULONGLONG now) {                          /* lock held */
     if (!d->rpend || (!d->gp && !d->js) || g_cfg.input == 1) return;
-    if (now - d->rsent < RUMBLE_MIN_MS) return;
     Uint16 rl = d->rwant_l, rh = d->rwant_h;
+    ULONGLONG dt = now >= d->rsent ? now - d->rsent : 0;
+    if (dt < (rumble_surge(rl, rh, d->rl, d->rh) ? RUMBLE_SURGE_MS : RUMBLE_MIN_MS)) return;
     int active = rl || rh, was = d->rl || d->rh;
     if (!active && !was) { d->rpend = 0; return; }
     if (active && was && rumble_diff(rl, d->rl) < RUMBLE_DEADBAND && rumble_diff(rh, d->rh) < RUMBLE_DEADBAND) {
-        if (now - d->rsent > 20000) dev_rumble_send(d, rl, rh, now);
+        if (dt > 20000) dev_rumble_send(d, rl, rh, now);
         else d->rpend = 0;
         return;
     }
@@ -936,14 +942,14 @@ void nnpad_rumble(int player, float low, float high) {
         float s = eff_rumble(d) ? EFF(d, rstr) : 0.0f;
         float l = low * s, h = high * s;
         Uint16 rl = (Uint16)(l >= 1 ? 65535 : l <= 0 ? 0 : (int)(l * 65535.0f)), rh = (Uint16)(h >= 1 ? 65535 : h <= 0 ? 0 : (int)(h * 65535.0f));
-        ULONGLONG now = GetTickCount64();
+        ULONGLONG now = GetTickCount64(), dt = now >= d->rsent ? now - d->rsent : 0;
         int active = rl || rh, was = d->rl || d->rh;
         if (!active) {
             d->rpend = 0;
             if (was) dev_rumble_send(d, 0, 0, now);                                    /* stop immediately */
-        } else if (!was || now - d->rsent > 20000) {
+        } else if (!was || dt > 20000) {
             dev_rumble_send(d, rl, rh, now);                                           /* start from rest or keep-alive immediately */
-        } else if (now - d->rsent >= RUMBLE_MIN_MS) {
+        } else if (dt >= RUMBLE_MIN_MS || (dt >= RUMBLE_SURGE_MS && rumble_surge(rl, rh, d->rl, d->rh))) {
             if (rumble_diff(rl, d->rl) >= RUMBLE_DEADBAND || rumble_diff(rh, d->rh) >= RUMBLE_DEADBAND)
                 dev_rumble_send(d, rl, rh, now);
             else d->rpend = 0;
@@ -1605,6 +1611,18 @@ int nnpad_selftest(const NnHidHooks *h) {
         check(g_vj[0].calls > 0 && near_(g_vj[0].lo, 32767, 2) && near_(g_vj[0].hi, 16383, 2), "rumble: the game's low band 0.5 / high band 0.25 reach the pad as 32767 / 16383");
         h->vibrate(0, 0, 0);
         check(g_vj[0].lo == 0 && g_vj[0].hi == 0, "rumble stop reaches the pad");
+        {   /* a small ramp-in starts the motors, the big jump right after is held, then goes out at RUMBLE_SURGE_MS, not 40 ms */
+            int c0 = g_vj[0].calls;
+            h->vibrate(0, 0.02f, 0.0f);
+            int started = g_vj[0].calls == c0 + 1;
+            h->vibrate(0, 0.85f, 0.60f);
+            int held = g_vj[0].calls == c0 + 1;
+            Sleep(RUMBLE_SURGE_MS + 6);
+            nnpad_poll(1);
+            int surged = g_vj[0].calls == c0 + 2 && near_(g_vj[0].lo, (int)(0.85f * 65535.0f), 4) && near_(g_vj[0].hi, (int)(0.60f * 65535.0f), 4);
+            h->vibrate(0, 0, 0);
+            check(started && held && surged && g_vj[0].lo == 0, "rumble surge: a big upward jump after a small ramp-in reaches the pad after RUMBLE_SURGE_MS");
+        }
         float a[3] = {9, 9, 9}, g[3] = {9, 9, 9}; int rest = 0;
         float acc[3] = {0, 0, SDL_STANDARD_GRAVITY}, gy[3] = {0, 0, 0};
         SDL_SendJoystickVirtualSensorData(js[0], SDL_SENSOR_ACCEL, SDL_GetTicksNS(), acc, 3);
