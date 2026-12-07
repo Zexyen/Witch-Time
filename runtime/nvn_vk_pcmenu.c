@@ -277,7 +277,7 @@ static void pcm_gpu_draw(VkImage tgt, const int r[4]) {
         g_gpu.layers_gen = g_pcm.gen;
     }
     PcmSprite sp[PCM_NSPR];
-    int over = V.hdr || g_sc_src;                  /* the picture under the panel can be read: the opening and the closing play over it */
+    int over = g_present_pic || g_sc_src;          /* the picture under the panel can be read (HDR or the deband: the 8-bit picture): the opening and the closing play over it */
     int n = pcmenu_gpu_scene(r[2], r[3], sp, PCM_NSPR, &over);
     VkBufferImageCopy c;
     memset(&c, 0, sizeof c);

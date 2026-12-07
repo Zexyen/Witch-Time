@@ -73,7 +73,7 @@ const GfxOptions *gfx_options(void);
 static void present_mode_pick(void) {} static void swapchain_destroy(void) {} static LONG64 g_vk_recreated; static void rs_apply(void) {}
 typedef struct { void *win; } PresentJob; static PresentJob g_pcm_last; static void vk_present2(void *a, int p) { (void)a; (void)p; }
 typedef struct { char path[300]; uint8_t *px; int w, h, bgr; } BmpJob; static LONG g_bmp_pending; static void bmp_write_thread(BmpJob *j) { free(j->px); free(j); }
-static int g_sc_src;
+static int g_sc_src, g_present_pic;
 static void pcm_upload(int wait); static void pcm_vk_draw(VkImage tgt); static void pcm_vk_free(void);
 #include "../../runtime/nvn_vk_pcmenu.c"
 void t_setup(int which, int anim);

@@ -217,6 +217,15 @@
       "defaults": { "film_grain": "on" }
     },
     {
+      "id": "deband", "label": "Debanding", "group": "Graphics",
+      "help": "Smooths the color bands of dark skies, fog and glows.",
+      "choices": [
+        { "label": "On", "set": { "deband": "on" } },
+        { "label": "Off", "set": { "deband": "off" } }
+      ],
+      "defaults": { "deband": "on" }
+    },
+    {
       "id": "hdr", "label": "HDR", "group": "Graphics",
       "help": "Auto follows the desktop's HDR, and the scene's lights go above white.",
       "choices": [

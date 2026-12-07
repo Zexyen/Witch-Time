@@ -158,6 +158,12 @@ int main(int argc, char **argv) {
     change(6, 1, 0); assert(gfx_options()->no_film_grain && !row_restart(6));
     assert(gfx_ini_get("film_grain", buf, sizeof buf) && !strcmp(buf, "off"));
     change(6, -1, 0); assert(!gfx_options()->no_film_grain);
+    {   int db = row_of("deband");      /* from Moon River #75: not in the file: on (off on Android) */
+        assert(db >= 0 && !gfx_options()->no_deband && g_cur[db] == 0);
+        change(db, 1, 0); assert(gfx_options()->no_deband && !row_restart(db));
+        assert(gfx_ini_get("deband", buf, sizeof buf) && !strcmp(buf, "off"));
+        change(db, -1, 0); assert(!gfx_options()->no_deband);
+    }
     assert(!gfx_options()->upscaler && g_cur[7] == 0);      /* issue 118: not in the file: off */
     pcmenu_take_work(); change(7, 1, 0); assert(gfx_options()->upscaler == 1 && row_restart(7) && !(g_work & 4));      /* applies when the panel closes */
     assert(gfx_ini_get("upscaler", buf, sizeof buf) && !strcmp(buf, "fsr3"));
