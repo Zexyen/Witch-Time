@@ -335,7 +335,7 @@ static DevCfg *cfg_find(Cfg *c, const char *guid, int create) {
 }
 static void cfg_set(Cfg *c, DevCfg *d, int in_dev, const char *key, char *val) {
     if (!_stricmp(key, "layout")) d->layout = !_stricmp(val, "labels") || !_stricmp(val, "label") ? 1 : !_stricmp(val, "auto") ? 2 : 0;
-    else if (!_stricmp(key, "deadzone")) d->dz = (float)atof(val);
+    else if (!_stricmp(key, "deadzone")) { char *e = NULL; float v = strtof(val, &e); if (e != val && isfinite(v)) d->dz = v < 0.0f ? 0.0f : v > 0.90f ? 0.90f : v; }      /* a hand-written -1 or 5 no longer takes the stick away */
     else if (!_stricmp(key, "outer_zone")) d->outer = (float)atof(val);
     else if (!_stricmp(key, "trigger_threshold")) d->trig = (float)atof(val);
     else if (!_stricmp(key, "rumble")) d->rumble = parse_bool(val);
@@ -1055,6 +1055,28 @@ int nnpad_layout_set(const char *val) {
     unlock();
     return ok;
 }
+/* [witchtime] deadzone ([general] stick dead zone), the same way; a [device] deadzone still wins for its pad */
+const char *nnpad_deadzone_setting(void) {
+    static char buf[16];
+    lock();
+    if (!g_cfg.path[0]) cfg_load(1);
+    float dz = g_cfg.def.dz;
+    if (fabsf(dz * 100.0f - roundf(dz * 100.0f)) < 1e-3f) snprintf(buf, sizeof buf, "%.2f", dz);
+    else snprintf(buf, sizeof buf, "%.4g", (double)dz);
+    unlock();
+    return buf;
+}
+int nnpad_deadzone_set(const char *val) {
+    if (!val || !val[0]) return 0;
+    char *e = NULL;
+    float dz = strtof(val, &e);
+    if (e == val || *e || !isfinite(dz) || dz < 0.0f || dz > 0.90f) return 0;
+    lock();
+    int ok = cfg_key_set("deadzone", val);
+    if (ok) g_cfg.def.dz = dz;
+    unlock();
+    return ok;
+}
 /* [witchtime] #194: [keyboard] mouse_spin, the same way */
 const char *nnpad_mouse_spin_setting(void) {
     lock(); if (!g_cfg.path[0]) cfg_load(1); const char *s = g_cfg.mouse_spin ? "on" : "off"; unlock();
@@ -1699,6 +1721,18 @@ int nnpad_selftest(const NnHidHooks *h) {
         int ok = !strcmp(nnpad_menu_swap_setting(), "on") && nnpad_menu_swap_set("off") && !strcmp(nnpad_menu_swap_setting(), "off");
         { size_t n = 0; char *t = read_file(g_cfg.path, &n); ok = ok && t && strstr(t, "swap_confirm = off\r\n[keyboard]") && strstr(t, "deadzone = 0.10\r\n"); free(t); }
         check(ok, "swap_confirm read from the ini; set keeps the file's other lines");
+        {   /* deadzone: the panel's setter checks the range, writes [general] and applies live (axis.RX = leftx above: st[2]) */
+            int dz_ok = !strcmp(nnpad_deadzone_setting(), "0.10") && !nnpad_deadzone_set("-0.05") && !nnpad_deadzone_set("0.95") && !nnpad_deadzone_set("abc");
+            SDL_SetJoystickVirtualAxis(js[0], SDL_GAMEPAD_AXIS_LEFTX, 6553); settle(); h->state(0, &btn, st, &attr);      /* ~0.20 > 0.10 */
+            dz_ok = dz_ok && st[2] > 0;
+            dz_ok = dz_ok && nnpad_deadzone_set("0.25") && !strcmp(nnpad_deadzone_setting(), "0.25");
+            settle(); h->state(0, &btn, st, &attr);
+            dz_ok = dz_ok && st[2] == 0;                                                                                 /* 0.20 < 0.25 */
+            { size_t n = 0; char *t = read_file(g_cfg.path, &n); dz_ok = dz_ok && t && strstr(t, "deadzone = 0.25\r\n"); free(t); }
+            dz_ok = dz_ok && nnpad_deadzone_set("0.10") && !strcmp(nnpad_deadzone_setting(), "0.10");
+            SDL_SetJoystickVirtualAxis(js[0], SDL_GAMEPAD_AXIS_LEFTX, 0);
+            check(dz_ok, "deadzone setting checks the range, writes [general] deadzone and takes effect live");
+        }
         ok = !strcmp(nnpad_mouse_spin_setting(), "on") && nnpad_mouse_spin_set("off") && !strcmp(nnpad_mouse_spin_setting(), "off") && !nnpad_mouse_spin();
         { size_t n = 0; char *t = read_file(g_cfg.path, &n); ok = ok && t && strstr(t, "[keyboard]\r\nplayer = none\r\nmouse_spin = off\r\n[device "); free(t); }
         ok = ok && nnpad_mouse_spin_set("on") && nnpad_mouse_spin();
