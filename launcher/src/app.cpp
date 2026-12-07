@@ -1383,6 +1383,13 @@ void App::refresh_settings(int bumped)
 		int i = option_index(d, v);
 		const int b = n < 64 ? bump_count[n] : 0;   // the value nudges the way it went; two names a direction, so a second change the same way starts it again
 		std::string shown = i >= 0 ? d.options[size_t(i)].second : v;
+		if (i < 0 && !std::strcmp(d.key, "frame_rate"))
+		{                                            // a rate typed into graphics.ini, as the game reads it (gfx_options.c: 30 .. 960)
+			char* e = nullptr;
+			long fps = std::strtol(v.c_str(), &e, 10);
+			if (e != v.c_str() && !*e)
+				shown = std::to_string(std::clamp(fps, 30L, 960L)) + " fps";
+		}
 		if (i >= 0 && !std::strcmp(d.key, "resolution_scale") && ini_get(paths.config + "/graphics.ini", "", "console_mode", "docked") == "handheld")
 			shown = std::to_string(int(std::atof(v.c_str()) * 496 + 0.5)) + "p";   // the names are docked heights; handheld scenes are 496 high
 		settings.push_back({d.name, d.note, shown, int(n),
