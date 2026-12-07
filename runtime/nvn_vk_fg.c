@@ -452,8 +452,8 @@ static VTex *fg_make(Tex *t, VTex *vt, LONG64 now) {
         G.w = vt->w; G.h = vt->h; G.fmt = vt->fmt; G.last = 0;
         printf("nvn_vk_fg: frame generation (%s): pictures of %dx%d, Vulkan format %d, present mode %s\n", mode == FG_FSR ? "fsr" : mode == FG_DLSS ? "dlss" : "test", vt->w, vt->h, (int)vt->fmt, V.mode >= 0 && V.mode < 4 ? k_mode[V.mode] : "?");
     }
-    if (mode != FG_TEST && G.scene_frame != F.frame - 1) return NULL;      /* fsr_run did not run in this frame: a menu, a movie, upscaler = off (F.frame was counted on by fsr_present) */
     if (mode != FG_TEST && !gfx_options()->upscaler) { fg_say(0, "it needs an upscaler mode (upscaler = fsr3 or any other but off): the motion vectors come from there"); return NULL; }
+    if (mode != FG_TEST && G.scene_frame != F.frame - 1) return NULL;      /* fsr_run did not run in this frame: a menu or a movie (F.frame was counted on by fsr_present) */
     {   /* two presents a game frame through a present mode that waits for the display: the display must show twice the game's
          * rate (under the cap above it does: the time between two frames is not checked then, its jitter would skip frames) */
         if (fifo && hz > 0 && !(cap && paced <= cap) && hz < 1.9 * (double)fq.QuadPart / (double)(2 * G.half)) {
