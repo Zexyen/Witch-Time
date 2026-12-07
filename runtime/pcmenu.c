@@ -109,7 +109,7 @@ static const Row k_rows[] = {
      {"windowed", "borderless", "fullscreen"}, {"Windowed", "Borderless", "Fullscreen"}},
     {"size", "Window size", "The window's size in windowed mode. The game is drawn at the internal resolution and shown at this size.", "WT_WINDOW", NULL, A_SIZE, 0,
      {"1280x720", "1600x900", "1920x1080", "2560x1440", "3840x2160"}, {"1280 \xC3\x97 720", "1600 \xC3\x97 900", "1920 \xC3\x97 1080", "2560 \xC3\x97 1440", "3840 \xC3\x97 2160"}},
-    {"vsync", "Vertical sync", "Auto: locked to a 60 / 120 / 240 Hz display, else the program's own 60 Hz clock. Off: no waiting, tearing allowed. On: the swapchain's FIFO.", "WT_VK_PRESENT", "auto", A_VSYNC, 0,
+    {"vsync", "Vertical sync", "Auto: locked to a 60 / 120 / 240 Hz display, else the game paces itself at 60. Off: no waiting, tearing allowed. On: waits for the display, no tearing.", "WT_VK_PRESENT", "auto", A_VSYNC, 0,
      {"auto", "display", "clock", "off", "on", "mailbox"}, {"Auto", "Display", "Clock", "Off", "On", "Mailbox"}},
     {"frame_rate", "Frame rate (experimental)", "Target frame rate (30 to 960 in graphics.ini), keeping real time down to 15 fps. Below 60 caps cleanly for weaker hardware; above 60 some effects, input windows and countdowns may still differ from 60. Applies at the next start.", NULL, "60", A_RESTART, 0,
      {"30", "40", "60", "90", "120", "144", "165", "240"}, {"30 fps", "40 fps", "60 fps", "90 fps", "120 fps", "144 fps", "165 fps", "240 fps"}},
