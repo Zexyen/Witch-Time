@@ -273,17 +273,17 @@
 	<div class="srow tex" data-if="tab == 4" data-style-left="(500 + row_step * settings.size) + 'dp'" data-style-width="(760 - row_step * settings.size) + 'dp'" data-style-top="(110 + row_pitch * settings.size) + 'dp'" data-style-animation="leaving ? '0.22s cubic-in stair-out-r' : (0.3 + 0.06 * row_count) + 's cubic-out stair-in-r' + tab">
 		<div class="fill"></div>
 		<div class="k"><div>Desktop shortcut</div><div class="note">{{ shortcut_note }}</div></div>
-		<span class="v"><div class="btn light side" data-event-click="create_shortcut()"><div class="fill"></div><span>CREATE</span></div></span>
+		<span class="v"><div class="btn light side" data-event-click="create_shortcut()"><div class="fill"></div><span>Create</span></div></span>
 	</div>
 	<div class="srow tex" data-if="tab == 2 &amp;&amp; vendor_row" data-style-left="(500 + row_step * settings.size) + 'dp'" data-style-width="(760 - row_step * settings.size) + 'dp'" data-style-top="(110 + row_pitch * settings.size) + 'dp'" data-style-animation="leaving ? '0.22s cubic-in stair-out-r' : (0.3 + 0.06 * row_count) + 's cubic-out stair-in-r' + tab">
 		<div class="fill"></div>
 		<div class="k"><div>Upscaler files</div><div class="note">{{ vendor_note }}</div></div>
 		<span class="v">
-			<div class="btn light side" data-if="get_dlss" data-event-click="get_dlss()"><div class="fill"></div><span>GET DLSS</span></div>
-			<div class="btn light side" data-if="get_fsr4" data-event-click="get_fsr4()"><div class="fill"></div><span>GET FSR 4</span></div>
+			<div class="btn light side" data-if="get_dlss" data-event-click="get_dlss()"><div class="fill"></div><span>Get DLSS</span></div>
+			<div class="btn light side" data-if="get_fsr4" data-event-click="get_fsr4()"><div class="fill"></div><span>Get FSR 4</span></div>
 		</span>
 	</div>
-	<div class="band">{{ tab == 0 ? 'The window, the display and the frame rate.' : tab == 1 ? 'What the game draws and how sharply.' : tab == 2 ? 'Upscalers, sharpening and frame generation. All experimental.' : tab == 3 ? 'Prompts and menu buttons.' : 'Language, sound and the launcher.' }}</div>
+	<div class="band">{{ tab == 2 ? 'All experimental.' : '' }}</div>
 	<div class="foot">
 		<div class="grow"></div>
 		<div class="hint" key="e"><img class="gl" key="q" data-attr-src="glyph_tab_l"/><img class="gl" data-attr-src="glyph_tab_r"/><span>Section</span></div>

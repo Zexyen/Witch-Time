@@ -66,7 +66,7 @@ private:
 	Rml::String screen = "title";
 	bool built = false, status_bad = false;
 	float hour_deg = 0, minute_deg = 0;   // the title dial's hands, at this machine's local time
-	Rml::String status_title, status_line, footer_info, version;
+	Rml::String status_line, footer_info, version;
 	std::vector<MenuRow> menu;
 	Rml::String update_tag;            // a newer release to install, or empty
 	bool stale = false;                // built by another release than this launcher
