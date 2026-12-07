@@ -6120,7 +6120,8 @@ static void vk_fence(void *arg) { SyncJob *j = arg; if (j->o->dead || !V.alive) 
 static void vk_sync_wait(void *arg) {
     SyncJob *j = arg;
     uint64_t want = (uint64_t)(uintptr_t)j->o->s;
-    if (!want || !V.alive) { j->result = 3; return; }       /* never fenced */
+    if (!V.alive) { j->result = 0; return; }                /* the shutdown at exit took the device: a game thread's wait during report_and_exit is not a failure */
+    if (!want) { j->result = 3; return; }                   /* never fenced */
     want--;
     gcp_settle_done();                             /* [witchtime] the game reads what GPU copies wrote once its fence is signalled */
     if (want <= R.done) { j->result = 0; return; }
@@ -6135,7 +6136,7 @@ static void vk_sync_wait(void *arg) {
     }
     j->result = 0;                                  /* its command buffer was reused: finished long ago */
 }
-static void vk_server_wait(void *arg) { SyncJob *j = arg; j->timeout = ~0ull; if (j->o->s) vk_sync_wait(j); j->result = j->o->s != NULL; }
+static void vk_server_wait(void *arg) { SyncJob *j = arg; j->timeout = ~0ull; if (!V.alive) { j->result = 1; return; } if (j->o->s) vk_sync_wait(j); j->result = j->o->s != NULL; }
 static void vk_sync_drop(void *arg) { SyncObj *o = arg; o->s = NULL; }
 static void vk_reset_status(void *arg) { *(int *)arg = 0; }       /* NVN_QUEUE_GET_ERROR_RESULT_GPU_NO_ERROR: a lost device ends the process with its own message */
 static void vk_no_grid(void *arg) { nvn_vk_missing("nvnMultisampleStateGetSampleLocationsGrid"); ((int *)arg)[0] = ((int *)arg)[1] = 1; }
