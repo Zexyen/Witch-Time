@@ -206,7 +206,12 @@ static void vkd_device_info(VkDeviceCreateInfo *di, const VkExtensionProperties 
     D.cb_ubo = 0;                                  /* off: no gain measured on Turnip (an Adreno 740), WT_VK_CBUBO=1 tries it */
     if (getenv("WT_VK_CBUBO")) D.cb_ubo = atoi(getenv("WT_VK_CBUBO")) != 0;
     /* 2: stages with loops too. Turnip: the default (a Shibuya street on an Adreno 740: 17 -> 30 fps; the dispatcher keeps every register live across its loop) */
-    D.seq_all = getenv("WT_VK_SEQALL") ? atoi(getenv("WT_VK_SEQALL")) : strstr(V.props.deviceName, "Turnip") != NULL;
+    /* AMD's frozen Windows driver for Polaris / Vega (2.0.279) gets the wave loop's quad neighbours wrong along triangle
+     * edges (a dotted mesh over characters, issue 161 and Hotel Luigi #131): forward-jump fragment stages run in order there.
+     * RDNA 2 on the newer driver is confirmed fine the usual way (issue 66). */
+    int amd_frozen = D.drv.driverID == VK_DRIVER_ID_AMD_PROPRIETARY && V.props.vendorID == 0x1002 && V.props.driverVersion == 0x00800117;
+    D.seq_all = getenv("WT_VK_SEQALL") ? atoi(getenv("WT_VK_SEQALL")) : strstr(V.props.deviceName, "Turnip") != NULL || amd_frozen;
+    if (amd_frozen && D.seq_all) printf("nvn_vk: fragment stages with forward jumps only run in order (no wave loop): %s\n", getenv("WT_VK_SEQALL") ? "WT_VK_SEQALL" : "AMD's Polaris / Vega Windows driver 2.0.279 (issue 161; WT_VK_SEQALL=0 = the usual way)");
     D.fs_test = getenv("WT_VK_FSTEST") ? atoi(getenv("WT_VK_FSTEST")) : 0;
     D.no_wave = getenv("WT_VK_NOWAVE") && atoi(getenv("WT_VK_NOWAVE"));
     if (V.props.limits.maxUniformBufferRange < 65536 || 256 /* RING_ALIGN */ % (V.props.limits.minUniformBufferOffsetAlignment ? V.props.limits.minUniformBufferOffsetAlignment : 1)) D.cb_ubo = 0;
