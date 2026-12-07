@@ -198,8 +198,10 @@ static int host_priority(int prio) {
 /* ---------------------------------------------------------------- threads */
 static _Thread_local uint64_t t_thread;          /* guest ThreadType* of the running thread */
 static _Thread_local uint64_t t_tls[64];
+static _Thread_local LONG t_tls_gen[64];                 /* the slot's generation when this thread last set it */
 static uint64_t g_tls_dtor[64];                       /* guest destructor of each slot, 0 = none */
 static volatile LONG g_tls_used[64];
+static volatile LONG g_tls_gen[64];                      /* bumped by each AllocateTlsSlot: older values read as 0 */
 static void tls_run_destructors(Ctx *c);
 static _Thread_local uint64_t t_fiber;           /* guest FiberType* currently running, 0 if none */
 static _Thread_local void *t_thread_fiber;       /* host fiber of the thread itself */
@@ -377,22 +379,40 @@ static void ret0(Ctx *c) { RET(0); }
 static volatile LONG g_tls_next;
 /* (TlsSlot *out, void (*destructor)(uintptr_t value)) -> Result. The destructor of a slot runs when a thread ends
  * with a non-zero value in it; FreeTlsSlot makes the slot available again. */
+/* A new slot reads 0 in every thread, as the console's AllocateTlsSlot zeroes it in all of them ([Atmosphere]
+ * os_tls_manager.cpp, SetZeroToAllThreadsTlsSafe); without that a freed and reallocated slot (main.elf frees slots, e.g.
+ * libc++'s thread-local delete) kept a stale value in the threads that had set it (Hotel Luigi #150: a use after free). */
+static int tls_live(int i) { return t_tls_gen[i] == g_tls_gen[i]; }
 static void os_AllocateTlsSlot(Ctx *c) {
     (void)g_tls_next;
     for (int i = 0; i < 64; i++)
-        if (InterlockedCompareExchange(&g_tls_used[i], 1, 0) == 0) { g_tls_dtor[i] = A1; wr32(A0, (uint32_t)i); RET(0); return; }
+        if (InterlockedCompareExchange(&g_tls_used[i], 1, 0) == 0) { InterlockedIncrement(&g_tls_gen[i]); g_tls_dtor[i] = A1; wr32(A0, (uint32_t)i); RET(0); return; }
     guest_trap("nn::os::AllocateTlsSlot: all 64 slots are in use (the console has 32)", c->x[30] - 4);
 }
 static void os_FreeTlsSlot(Ctx *c) { uint32_t i = (uint32_t)A0 & 63; g_tls_dtor[i] = 0; InterlockedExchange(&g_tls_used[i], 0); }
 static void tls_run_destructors(Ctx *c) {
     for (int i = 0; i < 64; i++) {
-        uint64_t v = t_tls[i], fn = g_tls_dtor[i];
+        uint64_t v = tls_live(i) ? t_tls[i] : 0, fn = g_tls_dtor[i];
         t_tls[i] = 0;
         if (v && fn && g_tls_used[i]) { c->x[0] = v; call_guest(c, fn); }
     }
 }
-static void os_GetTlsValue(Ctx *c) { RET(t_tls[A0 & 63]); }
-static void os_SetTlsValue(Ctx *c) { t_tls[A0 & 63] = A1; }
+static void os_GetTlsValue(Ctx *c) { int i = (int)(A0 & 63); RET(tls_live(i) ? t_tls[i] : 0); }
+static void os_SetTlsValue(Ctx *c) { int i = (int)(A0 & 63); t_tls[i] = A1; t_tls_gen[i] = g_tls_gen[i]; }
+/* WT_IMPORT_SELFTEST (boot.c): a slot freed and allocated again reads 0 where it was set before */
+int os_tls_selftest(void) {
+    Ctx c; uint32_t slot = 0, again = 0;
+    memset(&c, 0, sizeof c);
+    c.x[0] = (uint64_t)(uintptr_t)&slot; c.x[1] = 0; os_AllocateTlsSlot(&c);
+    c.x[0] = slot; c.x[1] = 0x1234; os_SetTlsValue(&c);
+    c.x[0] = slot; os_GetTlsValue(&c); int ok = c.x[0] == 0x1234;
+    c.x[0] = slot; os_FreeTlsSlot(&c);
+    c.x[0] = (uint64_t)(uintptr_t)&again; c.x[1] = 0; os_AllocateTlsSlot(&c);
+    c.x[0] = again; os_GetTlsValue(&c); ok = ok && again == slot && c.x[0] == 0;
+    c.x[0] = again; os_FreeTlsSlot(&c);
+    printf("  os: a reused TLS slot reads 0 in a thread that set it before: %s\n", ok ? "ok" : "FAILED");
+    return !ok;
+}
 
 /* ---------------------------------------------------------------- mutexes */
 static void mtx_init(Ctx *c) { (void)obj(A0); }
