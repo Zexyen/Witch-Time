@@ -574,6 +574,7 @@ static size_t tex_storage_size(const TexBuilder *b) { return tex_storage_size2(b
 
 /* ---------------------------------------------------------------- textures on the render thread */
 static uint32_t g_serial = 1;              /* one per submitted batch: texture memory is re-checked once per batch */
+static uint32_t g_batch_serial = 1;        /* one per submitted batch only (g_serial also moves at a texture barrier): the texture clusters' questions (ww_tex_newest) */
 static GLuint g_fbo_read, g_dummy_tex;
 static uint64_t g_dummy_handle;
 static void fbo_purge(GLuint tex);
@@ -703,8 +704,11 @@ static void ww_init(void) {
 }
 /* Asks Windows which pages of [p, p+n) were written since the last question; they (and their blocks and regions) get a new
  * stamp. 0 = the memory is not write-watched. */
+static void ww_apply(const uint8_t *p, size_t n, void *const *pages, ULONG_PTR count, int full);
+static void wwh_settle(uint64_t lo, uint64_t hi);
 static int ww_ask(const uint8_t *p, size_t n) {
     static void *pages[16384];
+    wwh_settle((uint64_t)(uintptr_t)p, (uint64_t)(uintptr_t)p + n);      /* the helper's questions about these pages first (below) */
     ULONG_PTR count, cap;
     DWORD gran = 0;
     LONG64 t0 = g_ww_tmon ? pf_now() : 0;
@@ -716,12 +720,18 @@ static int ww_ask(const uint8_t *p, size_t n) {
     count = cap;
     if (GetWriteWatch(WRITE_WATCH_FLAG_RESET, (void *)p, n, pages, &count, &gran)) return 0;
     if (g_ww_tmon) { LONG64 t1 = pf_now(); g_ww_tm[0] += t1 - t0; t0 = t1; g_ww_tm[2]++; g_ww_tm[3] += (LONG64)(((uintptr_t)p + n - 1) >> 12) - (LONG64)((uintptr_t)p >> 12) + 1; }
+    if (count == cap && count) ResetWriteWatch((void *)p, n);      /* more written pages than the list holds (or every page of the range) */
+    ww_apply(p, n, pages, count, count == cap);
+    if (g_ww_tmon) g_ww_tm[1] += pf_now() - t0;
+    return 1;
+}
+/* Gives the pages a question found (full: the list overflowed, so every page of the range) a new stamp, and their blocks and regions. */
+static void ww_apply(const uint8_t *p, size_t n, void *const *pages, ULONG_PTR count, int full) {
     uint64_t first = (uint64_t)(uintptr_t)p >> 12, last = ((uint64_t)(uintptr_t)p + n - 1) >> 12;
     if (g_ww_used > WW_SLOTS / 2) { memset(g_ww_tab, 0, WW_SLOTS * sizeof *g_ww_tab); g_ww_used = 0; g_ww_floor = ++g_ww_stamp; }      /* forget: everything counts as written once */
     if (count) {
         uint64_t stamp = ++g_ww_stamp;
-        if (count == cap) {                        /* more written pages than the list holds (or every page of the range): stamp the whole range */
-            ResetWriteWatch((void *)p, n);
+        if (full) {                                /* stamp the whole range */
             for (uint64_t pg = first; pg <= last; pg++) *ww_slot(pg, 1) = stamp;
             for (uint64_t bk = first >> 4; bk <= last >> 4; bk++) *ww_slot(bk | 1ull << 61, 1) = stamp;
             for (uint64_t rg = first >> 10; rg <= last >> 10; rg++) *ww_slot(rg | 1ull << 62, 1) = stamp;
@@ -736,8 +746,6 @@ static int ww_ask(const uint8_t *p, size_t n) {
         }
     }
     g_ww_found = count;
-    if (g_ww_tmon) g_ww_tm[1] += pf_now() - t0;
-    return 1;
 }
 /* The newest stamp of the keys first..last (| tag) in the table: the floor for a key not in it */
 static uint64_t ww_stamps(uint64_t first, uint64_t last, uint64_t tag) {
@@ -769,10 +777,12 @@ uint64_t nvn_front_mem_newest(const void *p, size_t n) { return ww_newest(p, n);
 uint64_t nvn_front_mem_region(const void *p, size_t n, int ask) {      /* ask = 0: only the table (the region was asked about) */
     ww_init();
     if (g_ww_off || !n || (ask && !ww_ask(p, n))) return 0;
+    if (!ask) wwh_settle((uint64_t)(uintptr_t)p, (uint64_t)(uintptr_t)p + n);
     return ww_stamps((uint64_t)(uintptr_t)p >> 22, ((uint64_t)(uintptr_t)p + n - 1) >> 22, 1ull << 62);
 }
 uint64_t nvn_front_mem_stamp(const void *p, size_t n) {
     ww_init();
+    if (!g_ww_off && n) wwh_settle((uint64_t)(uintptr_t)p, (uint64_t)(uintptr_t)p + n);
     return g_ww_off || !n ? 0 : ww_stamps((uint64_t)(uintptr_t)p >> 12, ((uint64_t)(uintptr_t)p + n - 1) >> 12, 0);
 }
 uint64_t nvn_front_mem_now(void) { ww_init(); return g_ww_stamp; }
@@ -796,27 +806,41 @@ uint64_t nvn_front_mem_now(void) { ww_init(); return g_ww_stamp; }
  * frame of B3 is two or three batches that draw with different textures, so a batch found almost none of its textures in
  * the clusters of the batch before and each asked for itself (a ride: 480 questions a frame, 0.5 ms of the render thread,
  * against 7 cluster questions). WT_VK_TEXCLUSTER=2: the last batch alone, as before. */
-static struct { uint64_t lo, hi; uint32_t frame, serial; } g_tcl_seen[TCL_N];      /* the ranges checked lately, one entry per check until the next batch sorts them */
-static struct { uint64_t lo, hi; } g_tcl[TCL_N];                        /* their clusters */
+typedef struct { uint64_t lo, hi; uint32_t frame, serial; uint8_t cur, prev; } TclSeen;      /* cur / prev: the batches of its frame / the frame before that checked it (bit = the batch's place in its frame, WT_WW_HELPER) */
+static TclSeen g_tcl_seen[TCL_N];                  /* the ranges checked lately, one entry per check until the next batch sorts them */
+static struct { uint64_t lo, hi; uint8_t used; } g_tcl[TCL_N];      /* their clusters; used: the batches (places in a frame) that checked a range of it, this frame or the last */
 static struct { uint32_t serial, gen; int bad; } g_tcl_q[TCL_N];        /* a cluster's last question; bad: Windows refused it */
 static int g_tcl_nseen, g_tcl_sorted, g_tcl_n, g_tcl_on = -1;
 static uint32_t g_tcl_serial;
 int nvn_vk_cutc_live(void);                        /* nvn_vk_draw.c: TEST ONLY WT_VK_CUTC_ALT */
 static int tcl_cmp(const void *a, const void *b) { uint64_t x = *(const uint64_t *)a, y = *(const uint64_t *)b; return x < y ? -1 : x > y; }
+static uint32_t g_wwh_frame;
+static int g_wwh_bidx;                             /* the batch's place in its frame (nvn_front_tex_prefetch) */
+static unsigned tcl_bit(void) { return 1u << (g_wwh_bidx < 7 ? g_wwh_bidx : 7); }
+static void tcl_mark(int k, uint32_t now) {        /* entry k was checked now, by this batch */
+    if (g_tcl_seen[k].frame != now) { g_tcl_seen[k].prev = now - g_tcl_seen[k].frame == 1 ? g_tcl_seen[k].cur : 0; g_tcl_seen[k].cur = 0; }
+    g_tcl_seen[k].cur |= (uint8_t)tcl_bit(); g_tcl_seen[k].frame = now;
+}
+static void tcl_merge(TclSeen *a, const TclSeen *b) {      /* two entries of one range: one, with the newer check and both entries' batches */
+    if (b->frame - a->frame < 0x80000000u && b->frame != a->frame) { uint8_t c = a->cur; uint32_t f = a->frame; *a = *b; if (a->frame - f == 1) a->prev |= c; }
+    else if (b->frame == a->frame) { a->cur |= b->cur; a->prev |= b->prev; if (b->serial - a->serial < 0x80000000u) a->serial = b->serial; }
+    else if (a->frame - b->frame == 1) a->prev |= b->cur;
+}
 static void tcl_build(void) {                      /* a new batch: the clusters of the ranges checked in this frame and the last */
     uint32_t now = (uint32_t)g_st.frames;
     int n = 0;
     if (g_tcl_nseen > g_tcl_sorted) qsort(g_tcl_seen, (size_t)g_tcl_nseen, sizeof g_tcl_seen[0], tcl_cmp);
     for (int i = 0; i < g_tcl_nseen; i++) {        /* one entry a range, with its newest check; a range not checked since the frame before last goes */
         if (g_tcl_on == 2 ? g_tcl_seen[i].serial != g_tcl_serial : now - g_tcl_seen[i].frame > 1) continue;
-        if (n && g_tcl_seen[n - 1].lo == g_tcl_seen[i].lo && g_tcl_seen[n - 1].hi == g_tcl_seen[i].hi) { if (g_tcl_seen[i].frame - g_tcl_seen[n - 1].frame < 0x80000000u) g_tcl_seen[n - 1] = g_tcl_seen[i]; continue; }
+        if (n && g_tcl_seen[n - 1].lo == g_tcl_seen[i].lo && g_tcl_seen[n - 1].hi == g_tcl_seen[i].hi) { tcl_merge(&g_tcl_seen[n - 1], &g_tcl_seen[i]); continue; }
         g_tcl_seen[n++] = g_tcl_seen[i];
     }
     g_tcl_nseen = g_tcl_sorted = n;
     g_tcl_n = 0;
     for (int i = 0; i < g_tcl_nseen; i++) {
-        if (g_tcl_n && g_tcl_seen[i].lo <= g_tcl[g_tcl_n - 1].hi + TCL_GAP) { if (g_tcl_seen[i].hi > g_tcl[g_tcl_n - 1].hi) g_tcl[g_tcl_n - 1].hi = g_tcl_seen[i].hi; }
-        else { g_tcl[g_tcl_n].lo = g_tcl_seen[i].lo; g_tcl[g_tcl_n++].hi = g_tcl_seen[i].hi; }
+        uint8_t used = (uint8_t)(g_tcl_seen[i].frame == now ? g_tcl_seen[i].cur | g_tcl_seen[i].prev : now - g_tcl_seen[i].frame == 1 ? g_tcl_seen[i].cur : 0);
+        if (g_tcl_n && g_tcl_seen[i].lo <= g_tcl[g_tcl_n - 1].hi + TCL_GAP) { if (g_tcl_seen[i].hi > g_tcl[g_tcl_n - 1].hi) g_tcl[g_tcl_n - 1].hi = g_tcl_seen[i].hi; g_tcl[g_tcl_n - 1].used |= used; }
+        else { g_tcl[g_tcl_n].lo = g_tcl_seen[i].lo; g_tcl[g_tcl_n].used = used; g_tcl[g_tcl_n++].hi = g_tcl_seen[i].hi; }
     }
     memset(g_tcl_q, 0, sizeof g_tcl_q[0] * (size_t)g_tcl_n);      /* serial 0: never asked (g_serial starts at 1) */
 }
@@ -835,6 +859,95 @@ int nvn_front_tex_cluster_hit(uint64_t addr, uint64_t size) {   /* 1 if [addr, a
     if (lo < g_tcl_n && g_tcl[lo].lo < hi) return 1;
     return 0;
 }
+/* The clusters are asked about once per batch, not again at each of the game's texture barriers inside it (g_serial moves at
+ * those, and every texture is checked again after one, from the table): what the game's CPU wrote for the batch was written
+ * before the batch was handed to this thread, so the batch's first question has seen it, and our own writes into guest
+ * memory ask again by gen. WT_WW_BARRIER=1: asked again at every barrier, as before. */
+static uint32_t tcl_key(void) {
+    static int every = -1;
+    if (every < 0) every = getenv("WT_WW_BARRIER") && atoi(getenv("WT_WW_BARRIER"));
+    return every ? g_serial : g_batch_serial;
+}
+/* The clusters' questions on a helper thread (Windows only, WT_WW_HELPER, default 1; 0 = on the render thread at first use,
+ * as before). GetWriteWatch costs ~10 ns a page asked, and the answer is nearly always "nothing written" (issue 257's ride:
+ * ~130 questions a frame). At the start of a batch (nvn_front_tex_prefetch, after the back end's own "guest memory may have
+ * changed") every cluster the same place in the frame used last frame is queued; the helper asks about them in order while
+ * the render thread prepares the first draws. The render thread takes a cluster's answer at its first texture check there
+ * (or asks itself when the helper has not got to it yet), and gives the pages found their stamps then: the table is the
+ * render thread's alone. A question resets what it reports, so no other question about those pages may come between:
+ * every question of the render thread (ww_ask) and every read of the table for a guest range (nvn_front_mem_stamp, a
+ * region's stamp) first finishes and takes the clusters' answers over its pages (wwh_settle), and the next batch's queue
+ * waits for all answers of the last. Our own writes into a cluster after the queue (gen) ask again, as before. */
+#define WWH_CAP 256
+typedef struct { volatile LONG state; int ok, full; uint64_t lo, hi; ULONG_PTR count; void *pages[WWH_CAP]; } WwhSlot;      /* state: 1 queued, 2 being asked, 3 answered, 4 stamped */
+static WwhSlot g_wwh[TCL_N];
+static volatile LONG g_wwh_next;
+static int g_wwh_n, g_wwh_on = -1;
+static uint32_t g_wwh_key, g_wwh_gen;
+static HANDLE g_wwh_ev;
+static void wwh_question(WwhSlot *w) {             /* either thread, the slot taken (state 2) */
+    DWORD gran = 0;
+    ULONG_PTR cap = (ULONG_PTR)(((w->hi - 1) >> 12) - (w->lo >> 12) + 1);
+    if (cap > WWH_CAP) cap = WWH_CAP;
+    w->count = cap;
+    w->ok = !GetWriteWatch(WRITE_WATCH_FLAG_RESET, (void *)(uintptr_t)w->lo, (SIZE_T)(w->hi - w->lo), w->pages, &w->count, &gran);
+    w->full = w->ok && w->count == cap;
+    if (w->full) ResetWriteWatch((void *)(uintptr_t)w->lo, (SIZE_T)(w->hi - w->lo));
+    InterlockedExchange(&w->state, 3);
+}
+static DWORD WINAPI wwh_main(LPVOID arg) {
+    (void)arg;
+    for (;;) {
+        WaitForSingleObject(g_wwh_ev, INFINITE);
+        for (;;) {
+            LONG i = InterlockedIncrement(&g_wwh_next) - 1;
+            if (i >= g_wwh_n) break;
+            if (InterlockedCompareExchange(&g_wwh[i].state, 2, 1) == 1) wwh_question(&g_wwh[i]);
+        }
+    }
+    return 0;
+}
+static void wwh_take(WwhSlot *w) {                 /* render thread: the slot answered and its pages stamped */
+    if (w->state == 1 && InterlockedCompareExchange(&w->state, 2, 1) == 1) wwh_question(w);
+    for (int spin = 0; w->state == 2; spin++) { if (spin < 256) YieldProcessor(); else SwitchToThread(); }      /* (the helper in the middle of it) */
+    MemoryBarrier();
+    if (w->state == 3) {
+        if (w->ok) { ww_apply((const uint8_t *)(uintptr_t)w->lo, (size_t)(w->hi - w->lo), w->pages, w->count, w->full); g_ww_tm[4]++; g_ww_tm[8] += (LONG64)w->count; }
+        w->state = 4;
+    }
+}
+static void wwh_settle(uint64_t lo, uint64_t hi) {  /* the queued clusters over [lo, hi): answered and stamped (they are sorted and apart) */
+    if (!g_wwh_n || hi <= g_wwh[0].lo || lo >= g_wwh[g_wwh_n - 1].hi) return;
+    int a = 0, b = g_wwh_n;
+    while (a < b) { int m = (a + b) / 2; if (g_wwh[m].hi <= lo) a = m + 1; else b = m; }
+    for (int i = a; i < g_wwh_n && g_wwh[i].lo < hi; i++) if (g_wwh[i].state != 4 && g_wwh[i].state) wwh_take(&g_wwh[i]);
+}
+void nvn_front_tex_prefetch(uint32_t gen) {        /* nvn_vk_draw.c, at a batch's start: its clusters to the helper */
+    ww_init();
+    if (g_wwh_on < 0) {
+        g_wwh_on = !(getenv("WT_WW_HELPER") && !atoi(getenv("WT_WW_HELPER")));
+#ifndef _WIN32
+        g_wwh_on = 0;                              /* plat_posix.c's write watch is not asked from two threads */
+#endif
+        if (g_tcl_on < 0) g_tcl_on = getenv("WT_VK_TEXCLUSTER") ? atoi(getenv("WT_VK_TEXCLUSTER")) : 1;
+        if (g_wwh_on && (g_ww_off || g_tcl_on != 1)) g_wwh_on = 0;
+        if (g_wwh_on && !(g_wwh_ev = CreateEventA(NULL, FALSE, FALSE, NULL))) g_wwh_on = 0;
+        if (g_wwh_on) { HANDLE h = CreateThread(NULL, 0, wwh_main, NULL, 0, NULL); if (h) CloseHandle(h); else g_wwh_on = 0; }
+        printf("nvn_gl: write-watch questions about the texture clusters %s (WT_WW_HELPER=0: on the render thread)\n", g_wwh_on ? "on a helper thread, queued at each batch's start" : "on the render thread");
+    }
+    for (int i = 0; i < g_wwh_n; i++) if (g_wwh[i].state != 4 && g_wwh[i].state) wwh_take(&g_wwh[i]);      /* the last batch's answers: stamped before anything else asks */
+    g_wwh_n = 0;
+    if ((uint32_t)g_st.frames != g_wwh_frame) { g_wwh_frame = (uint32_t)g_st.frames; g_wwh_bidx = 0; } else g_wwh_bidx++;
+    if (!g_wwh_on || !nvn_vk_cutc_live()) return;
+    uint32_t key = tcl_key();
+    if (g_tcl_serial != key) { tcl_build(); g_tcl_serial = key; }
+    for (int i = 0; i < g_tcl_n; i++) { g_wwh[i].lo = g_tcl[i].lo; g_wwh[i].hi = g_tcl[i].hi; g_wwh[i].ok = 0; InterlockedExchange(&g_wwh[i].state, g_tcl_q[i].bad ? 4 : (g_tcl[i].used & tcl_bit()) ? 1 : 0); }      /* 0: no texture of it was checked by this batch's place last frame: asked at first use, if any */
+    g_wwh_key = key; g_wwh_gen = gen;
+    g_wwh_next = 0;
+    MemoryBarrier();
+    g_wwh_n = g_tcl_n;
+    if (g_wwh_n) SetEvent(g_wwh_ev);
+}
 static uint64_t ww_tex_newest(const uint8_t *p, size_t n, uint64_t seen, uint64_t *at, uint32_t gen) {
     ww_init();
     if (g_tcl_on < 0) g_tcl_on = getenv("WT_VK_TEXCLUSTER") ? atoi(getenv("WT_VK_TEXCLUSTER")) : 1;
@@ -842,16 +955,22 @@ static uint64_t ww_tex_newest(const uint8_t *p, size_t n, uint64_t seen, uint64_
     if (g_ww_off || !n) return 0;
     uint64_t lo = (uint64_t)(uintptr_t)p, hi = lo + n;
     int c, asked = 0;
-    if (g_tcl_serial != g_serial) { tcl_build(); g_tcl_serial = g_serial; }
+    uint32_t key = tcl_key();
+    if (g_tcl_serial != key) { tcl_build(); g_tcl_serial = key; }
     {   int a = 0, b = g_tcl_sorted, hit = 0;
         while (a < b) { int m = (a + b) / 2; if (g_tcl_seen[m].lo < lo) a = m + 1; else b = m; }
         for (int m = a; m < g_tcl_sorted && g_tcl_seen[m].lo == lo; m++)
-            if (g_tcl_seen[m].hi == hi) { g_tcl_seen[m].frame = (uint32_t)g_st.frames; g_tcl_seen[m].serial = g_serial; hit = 1; break; }
-        if (!hit && g_tcl_nseen < TCL_N) { g_tcl_seen[g_tcl_nseen].lo = lo; g_tcl_seen[g_tcl_nseen].hi = hi; g_tcl_seen[g_tcl_nseen].frame = (uint32_t)g_st.frames; g_tcl_seen[g_tcl_nseen++].serial = g_serial; }
+            if (g_tcl_seen[m].hi == hi) { tcl_mark(m, (uint32_t)g_st.frames); g_tcl_seen[m].serial = key; hit = 1; break; }
+        if (!hit && g_tcl_nseen < TCL_N) { int k = g_tcl_nseen++; g_tcl_seen[k].lo = lo; g_tcl_seen[k].hi = hi; g_tcl_seen[k].frame = (uint32_t)g_st.frames; g_tcl_seen[k].cur = (uint8_t)tcl_bit(); g_tcl_seen[k].prev = 0; g_tcl_seen[k].serial = key; }
     }
     if ((c = tcl_find(lo, hi)) >= 0 && !g_tcl_q[c].bad) {
-        if (g_tcl_q[c].serial != g_serial || g_tcl_q[c].gen != gen) {
-            g_tcl_q[c].serial = g_serial; g_tcl_q[c].gen = gen;
+        if ((g_tcl_q[c].serial != key || g_tcl_q[c].gen != gen) && c < g_wwh_n && g_wwh_key == key && g_wwh[c].state) {      /* the helper's answer (stamped already when a question nearby settled it) */
+            if (g_wwh[c].state != 4) wwh_take(&g_wwh[c]);
+            if (!g_wwh[c].ok) g_tcl_q[c].bad = 1;
+            else if (g_wwh_gen == gen) { g_tcl_q[c].serial = key; g_tcl_q[c].gen = gen; }
+        }
+        if (!g_tcl_q[c].bad && (g_tcl_q[c].serial != key || g_tcl_q[c].gen != gen)) {
+            g_tcl_q[c].serial = key; g_tcl_q[c].gen = gen;
             if (ww_ask((const uint8_t *)(uintptr_t)g_tcl[c].lo, (size_t)(g_tcl[c].hi - g_tcl[c].lo))) { g_ww_tm[4]++; g_ww_tm[8] += (LONG64)g_ww_found; }
             else g_tcl_q[c].bad = 1;
         }
@@ -3683,7 +3802,7 @@ static void replay(uint64_t handle, int depth) {
 static void job_submit(void *arg) {
     SubmitJob *j = arg;
     static int nlog;
-    g_serial++;
+    g_serial++; g_batch_serial++;
     g_arena_gen++;                               /* guest memory may have changed since the last batch */
     LONG64 pf0 = pf_now();
     for (int i = 0; i < j->count; i++) replay(j->handles[i], 0);
@@ -5858,7 +5977,7 @@ uint8_t *nvn_front_list(uint64_t handle, size_t *len) { return list_lookup(handl
 static volatile LONG g_step_shot;
 void nvn_front_shot_step(int step) { static int on = -1; if (on < 0) on = getenv("WT_SHOT_STEPS") != NULL; if (on) InterlockedExchange(&g_step_shot, step + 1); }
 int nvn_front_take_step_shot(void) { return g_step_shot ? (int)InterlockedExchange(&g_step_shot, 0) : 0; }
-void nvn_front_batch_begin(void) { g_serial++; }
+void nvn_front_batch_begin(void) { g_serial++; g_batch_serial++; }
 void nvn_front_barrier_texmem(void) { g_serial++; }
 int nvn_front_tex_layers(const Tex *t) { return tex_layers(&t->b); }
 int nvn_front_tex_levels(const Tex *t) {
