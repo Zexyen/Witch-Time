@@ -244,7 +244,7 @@ VendorFetch& vendor_fetch()
 bool has_dlss(const std::string& root)
 {
 #ifdef _WIN32
-	return file_exists(root + "/nvngx_dlss.dll") && file_exists(root + "/nvngx_dlssg.dll");    // (and frame generation's)
+	return file_exists(root + "/nvngx_dlss.dll");    // (frame generation's nvngx_dlssg.dll is optional: the game's log says when it is missing)
 #else
 	std::error_code ec;
 	for (const auto& e : std::filesystem::directory_iterator(root, ec))
@@ -1449,8 +1449,8 @@ void App::refresh_settings(int bumped)
 	const bool dlss = true;
 #endif
 #ifdef _WIN32
-	const bool fsr4 = file_exists(paths.repo + "/amd_fidelityfx_loader_vk.dll") && file_exists(paths.repo + "/amd_fidelityfx_upscaler_vk.dll") &&
-		file_exists(paths.repo + "/amd_fidelityfx_framegeneration_vk.dll");
+	// (frame generation's amd_fidelityfx_framegeneration_vk.dll is optional, as nvngx_dlssg.dll is for DLSS)
+	const bool fsr4 = file_exists(paths.repo + "/amd_fidelityfx_loader_vk.dll") && file_exists(paths.repo + "/amd_fidelityfx_upscaler_vk.dll");
 	const bool xess = file_exists(paths.repo + "/libxess.dll");
 	std::string ready_s;
 	for (const auto& h : {std::make_pair(dlss, "DLSS"), std::make_pair(fsr4, "FSR 4"), std::make_pair(xess, "XeSS")})
@@ -1503,7 +1503,8 @@ void App::get_runtimes(const char* vendor)
 		VendorFetch& f = vendor_fetch();
 		std::lock_guard<std::mutex> l(f.m);
 		f.busy = false;
-		f.said = code ? (last.empty() ? "The download did not start" : last) : "";
+		// exit 0 with "left as it is" (tools/wtbuild/src/runtimes.rs fetch_vendor): the player's own copy stays, and the row says why nothing came
+		f.said = code ? (last.empty() ? "The download did not start" : last) : last.find("left as it is") != std::string::npos ? last : "";
 		f.gen++;
 	}).detach();
 	refresh_settings();
@@ -2127,6 +2128,7 @@ int prepare_main(int argc, char** argv)
 		output();                                // wtbuild's reason, after its FAILED line
 		return runner.exit_code ? runner.exit_code : 1;
 	}
+	const bool runtimes_failed = runner.runtimes_failed;   // (the textures run below clears it)
 	std::ofstream(paths.build + "/" BUILT_VERSION, std::ios::binary) << WT_VERSION;
 #ifndef __APPLE__                                // Apple's GPUs read the game's ASTC textures as they are
 	std::error_code ec;
@@ -2145,6 +2147,6 @@ int prepare_main(int argc, char** argv)
 			output();
 	}
 #endif
-	say(1, "Ready to play", true);
+	say(1, runtimes_failed ? "Ready to play, but the upscaler files you ticked did not download (the game runs FSR 3.1). Prepare again to retry." : "Ready to play", true);
 	return 0;
 }

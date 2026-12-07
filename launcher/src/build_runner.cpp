@@ -31,6 +31,7 @@ bool BuildRunner::start(const std::string& repo_dir, const std::vector<std::stri
 	done.clear();
 	took.clear();
 	lines.clear();
+	runtimes_failed = false;
 	partial.clear();
 	compiled = to_compile = 0;
 	exit_code = 0;
@@ -133,6 +134,8 @@ void BuildRunner::line(const std::string& l)
 			}
 		}
 	}
+	if (l.rfind("runtimes: not downloaded", 0) == 0)    // (tools/wtbuild/src/setup.rs says it after a failed --accept-licenses download)
+		runtimes_failed = true;
 	lines.push_back(l);
 	if (lines.size() > 200)
 		lines.erase(lines.begin(), lines.begin() + 100);

@@ -171,6 +171,7 @@ fn fetch_vendor(root: &Path, v: Vendor, say: &mut dyn FnMut(&str)) -> Result<(),
         .filter(|f| !f.2.starts_with("LICENSE"))
         .find_map(|f| other_version(root, f, &pinned))
     {
+        // (the launcher's get_runtimes shows this line on exit 0 by its "left as it is": keep those words)
         say(&format!("runtimes: {}: {} is already there in another version, left as it is", v.what(), name));
         return Ok(());
     }
