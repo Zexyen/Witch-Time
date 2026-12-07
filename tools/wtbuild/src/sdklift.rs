@@ -50,12 +50,15 @@ fn sdk_relative_words() {
 struct Sdk {
     im: Image,
     syms: HashMap<String, (u64, u64, u8)>,
+    /// STB_WEAK definitions: main's own definition wins over them, as the Switch's loader binds it (operator new, delete)
+    weak: HashSet<String>,
     by_addr: HashMap<i64, Vec<String>>,
     code_slots: HashMap<i64, i64>,
     game_imports: HashSet<String>,
+    game_exports: HashSet<String>,
 }
 
-fn load(d: Vec<u8>, gen: &Path) -> Result<Sdk, String> {
+fn load(d: Vec<u8>, gen: &Path, game_exports: HashSet<String>) -> Result<Sdk, String> {
     let phoff = u64_at(&d, 0x20) as usize;
     let (phes, phn) = (u16_at(&d, 0x36) as usize, u16_at(&d, 0x38) as usize);
     let loads: Vec<(u32, u64, u64, u64)> = (0..phn)
@@ -80,6 +83,7 @@ fn load(d: Vec<u8>, gen: &Path) -> Result<Sdk, String> {
     let nsym = u32_at(&d, FILE_OFF + g(4)? as usize + 4) as i64;
     let (symtab, strtab) = (g(6)? as usize, g(5)? as usize);
     let mut syms = HashMap::new();
+    let mut weak = HashSet::new();
     let mut by_addr: HashMap<i64, Vec<String>> = HashMap::new();
     for i in 0..nsym as usize {
         let o = FILE_OFF + symtab + i * 24;
@@ -87,6 +91,9 @@ fn load(d: Vec<u8>, gen: &Path) -> Result<Sdk, String> {
         let name = cstr(&d, FILE_OFF + strtab + name_off as usize);
         if shndx != 0 && !name.is_empty() {
             syms.insert(name.clone(), (value, size, info & 0xf));
+            if info >> 4 == 2 {
+                weak.insert(name.clone());
+            }
             if info & 0xf == 2 {
                 by_addr.entry(SDK_BASE + value as i64).or_default().push(name);
             }
@@ -136,9 +143,11 @@ fn load(d: Vec<u8>, gen: &Path) -> Result<Sdk, String> {
     Ok(Sdk {
         im,
         syms,
+        weak,
         by_addr,
         code_slots,
         game_imports,
+        game_exports,
     })
 }
 
@@ -260,7 +269,7 @@ impl Env<'_> {
             self.wanted.push(a);
         }
     }
-    /// Follow PLT stubs: (address, None) or (None, imported name).
+    /// Follow PLT stubs: (address, None) or (None, imported or main-interposed name).
     fn resolve(&mut self, mut target: i64) -> (Option<i64>, Option<String>) {
         for _ in 0..4 {
             let Some((_, shndx, value)) = self.plt.entry(&self.sdk.im, target) else {
@@ -268,6 +277,12 @@ impl Env<'_> {
             };
             if shndx == 0 {
                 return (None, self.plt.symbol(&self.sdk.im, target));
+            }
+            // a weak SDK definition that main also exports binds to main's on the Switch (main's own heap behind new/delete)
+            if let Some(sym) = self.plt.symbol(&self.sdk.im, target) {
+                if self.sdk.weak.contains(&sym) && self.sdk.game_exports.contains(&sym) && !self.cfg.lift.contains(&sym) {
+                    return (None, Some(sym));
+                }
             }
             target = SDK_BASE + value as i64;
         }
@@ -521,10 +536,10 @@ fn lift_function(env: &mut Env, starts: &[i64], entry: i64) -> (String, usize, V
     (out, lines.len(), bad, has_svc, (tables.sites, tables.decoded, tables.targets.is_some()))
 }
 
-/// runtime/gen/sdklift_gen.c, nvn_sdk_addrs.h, sdklift_report.txt
-pub fn gen(sdk_elf: &Path, roots_file: &Path, gen_dir: &Path, log: &mut dyn FnMut(String)) -> Result<(), String> {
+/// runtime/gen/sdklift_gen.c, nvn_sdk_addrs.h, sdklift_report.txt; game_exports = the names main.elf defines
+pub fn gen(sdk_elf: &Path, roots_file: &Path, gen_dir: &Path, game_exports: HashSet<String>, log: &mut dyn FnMut(String)) -> Result<(), String> {
     let d = fs::read(sdk_elf).map_err(|e| format!("{}: {}", sdk_elf.display(), e))?;
-    let sdk = load(d, gen_dir)?;
+    let sdk = load(d, gen_dir, game_exports)?;
     let cfg = read_config(&sdk, roots_file, log)?;
     let mut starts = sdk.im.compute_starts();
     let starts_set0: HashSet<i64> = starts.iter().cloned().collect();

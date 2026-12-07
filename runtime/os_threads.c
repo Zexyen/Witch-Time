@@ -597,6 +597,7 @@ static void fib_switch(Ctx *c) {
     }
     SwitchToFiber(next ? obj(next)->fiber : t_thread_fiber);
     if (self) c->tpidr = obj(self)->tp;               /* resumed, possibly by another thread */
+    set_current_guest_ctx(c);                         /* the fiber that ran meanwhile left its own: crash dumps show this one */
     hitch_cur_ctx(c);
 }
 static void fib_current(Ctx *c) { RET(t_fiber); }
