@@ -95,6 +95,7 @@ const std::vector<SettingDef>& setting_defs()
 			1, "1.0"},
 		{"model_lod", "Model detail", "Highest keeps the finest detail at any distance", {{"game", "Game"}, {"highest", "Highest"}}, 1},
 		{"film_grain", "Film grain", "The game's moving noise; the vignette stays", {{"on", "On"}, {"off", "Off"}}, 1},
+		{"deband", "Debanding", "Smooths the color bands of dark skies and fog", {{"on", "On"}, {"off", "Off"}}, 1},
 		{"hdr", "HDR", "Auto follows the desktop's HDR", {{"auto", "Auto"}, {"off", "Off"}, {"on", "On"}}, 1},
 		{"hdr_paper_white", "HDR white", "White with HDR on; Auto is the desktop's",
 			{{"auto", "Auto"}, {"100", "100 nits"}, {"150", "150 nits"}, {"200", "200 nits"}, {"250", "250 nits"}, {"300", "300 nits"}, {"400", "400 nits"}}, 1},
