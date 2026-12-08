@@ -4766,25 +4766,11 @@ static void compute_pipe_make(VStage *v) {         /* any thread */
         VKC(vkCreatePipelineLayout(V.device, &pl, NULL, &v->cl));
         VkComputePipelineCreateInfo ci = {VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
         ci.stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO; ci.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT; ci.stage.module = v->mod; ci.stage.pName = "main"; ci.layout = v->cl;
-        if (faults) ci.flags = VK_PIPELINE_CREATE_DISABLE_OPTIMIZATION_BIT;      /* [issue 368] it faulted once: the driver's optimiser is the usual culprit */
         VkPipeline cp = NULL;
         /* [issue 368] an Intel driver faults in here on one stage: the last of these lines before a HOST EXCEPTION names it */
         printf("nvn_vk: compute stage %u (variant %016llx, %d bytes): pipeline asked of the driver%s\n", v->id, (unsigned long long)v->h, v->code_len, faults ? " without its optimisation" : ""); fflush(stdout);
-        static int test_on = -1;
-        static uint64_t test_h;
-        if (test_on < 0) { const char *e = getenv("WT_VK_TEST_CPFAULT"); test_h = e ? strtoull(e, NULL, 16) : 0; test_on = test_h != 0; }
-        VkResult r;
-        t_cpf_h = v->h;
-        if (CPF_SETJMP() == 0) {
-            t_cpf_in = 1;
-            if (test_on && v->h == test_h) *(volatile int *)(uintptr_t)8 = 0;      /* WT_VK_TEST_CPFAULT */
-            r = vkCreateComputePipelines(V.device, faults ? VK_NULL_HANDLE : g_pcache, 1, &ci, NULL, &cp);
-            t_cpf_in = 0;
-        } else {                                   /* cpf_hook: the driver faulted */
-            cpf_note(v->h, !faults);
-            v->cp = NULL;
-            return;
-        }
+        VkResult r = cpf_make(0, v->h, &ci, &cp);
+        if (r == VK_CPF_FAULT) { v->cp = NULL; return; }      /* [issue 368] the driver faulted on it */
         if (r != VK_SUCCESS) vkd_fail("vkCreateComputePipelines (compute stage %u): %s", v->id, vk_result_name(r));
         v->cp = cp;
         InterlockedIncrement64(&R.pipelines);
