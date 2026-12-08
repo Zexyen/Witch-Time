@@ -198,8 +198,8 @@ static uint64_t ssrc_hb(const SSrc *o) {
     if (o->stage == 5) {
         h = fnv(h, o->local, sizeof o->local); h = fnv(h, &o->smem, 4); h = fnv(h, &o->lmem, 4);
         const char *e_cs = getenv("WT_MX_CSSEQ");
-        if (e_cs && !atoi(e_cs)) h = fnv(h, "cs2w", 4);
-        else h = fnv(h, "cs3", 3);      /* [issue 251] in-order non-looping compute stages + per-invocation write-mask accumulator (was cs2 for issue 163) */
+        if (e_cs && !atoi(e_cs)) h = fnv(h, "cs3w", 4);
+        else h = fnv(h, "cs4", 3);      /* [issues 240, 244] looping BAR stages: barrier after the dispatcher (was cs3 for issue 251, cs2 for issue 163) */
         if (cs_no_wave()) h = fnv(h, "nw1", 3);
     }
     if (o->stage == 4) h = fnv(h, o->tess, sizeof o->tess);      /* [witchtime] the mode is part of the evaluation stage's text */

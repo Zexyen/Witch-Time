@@ -1370,12 +1370,14 @@ static void insn(Mx *e, unsigned pc, uint64_t i) {
          * group's other threads), AMD and NVIDIA got through. A BAR now parks its thread at the next case and leaves the dispatcher;
          * the barrier itself stands in a loop of a fixed count around it (the header in mx_translate), a thread that has exited
          * passes the remaining ones idle.
-         * shortcut: a stage that also steps back keeps the old text (a BAR in a loop has no fixed count), 3 of the game's 15; give those a count when one hangs. */
+         * [issues 240, 244] a stage that also steps back (3 of the game's 15) has no fixed count: the loop around it goes round
+         * while any thread of the group stopped at a BAR, which it says in a shared word (the header in mx_translate; as
+         * B3-Express 1c5e98c, aimed at an Iris Xe device lost at the first frame with compute). */
         /* [issue 251] when the stage runs in order (e->seq), BAR simply ends its block and advances pc to nx; the barrier itself
          * stands at top level right before block nx (workgroup-uniform for every thread, including exited ones with pc == 0u),
          * avoiding the for (mx_b = 0..nbar) unrolling of the switch dispatcher that blew up #7839 to 256 VGPRs and 200+ spills. */
         if (e->seq) { unsigned nx = pc + 1; if ((nx & 3) == 0) nx++; emit(e, "{ pc = %uu; continue; }", nx); }
-        else if (e->nbar && !e->has_back) { unsigned nx = pc + 1; if ((nx & 3) == 0) nx++; emit(e, "{ mx_bar = true; pc = %uu; continue; }", nx); }
+        else if (e->nbar) { unsigned nx = pc + 1; if ((nx & 3) == 0) nx++; emit(e, "{ mx_bar = true; pc = %uu; continue; }", nx); }
         else emit(e, "memoryBarrierShared(); memoryBarrierBuffer(); barrier();");
         break;
     }
@@ -1987,7 +1989,7 @@ int mx_translate(const MxIn *in, MxOut *out) {
             }
         }
     }
-    /* [witchtime] MxIn.no_switch: the plain dispatcher as an if-chain; the quad and barrier dispatchers keep their switch */
+    /* [witchtime] MxIn.no_switch: the plain dispatcher as an if-chain; the quad and issue 163 barrier dispatchers keep their switch */
     e->ifc = in->no_switch && e->any_jump && !e->seq && !(in->stage == MX_FRAGMENT && shfl) && !(e->nbar && !e->has_back);
     for (unsigned pc = 1; pc < e->words && !e->fail; pc++) {
         if (!e->reach[pc]) continue;
@@ -2143,6 +2145,7 @@ int mx_translate(const MxIn *in, MxOut *out) {
         if (in->stage == MX_COMPUTE) {
             emit(&h, "layout(local_size_x = %u, local_size_y = %u, local_size_z = %u) in;\n", in->local_size[0] ? in->local_size[0] : 1, in->local_size[1] ? in->local_size[1] : 1, in->local_size[2] ? in->local_size[2] : 1);
             if (e->uses_smem) emit(&h, "shared uint smem[%u];\n", e->smem_words);
+            if (e->nbar && e->has_back) emit(&h, "shared uint mx_barw[2];\n");      /* [issues 240, 244] see MXOP_BAR */
         }
         for (unsigned k = 0; k < 8; k++) {
             static const char *const ity[6] = {"1D", "Buffer", "1DArray", "2D", "2DArray", "3D"};
@@ -2241,6 +2244,8 @@ int mx_translate(const MxIn *in, MxOut *out) {
         }
         else if (!e->seq && e->nbar && !e->has_back)         /* [issue 163] see MXOP_BAR */
             emit(&h, " uint pc = 1u; bool mx_bar = false;\n for (uint mx_b = 0u; mx_b <= %uu; mx_b++) {\n  if (mx_b != 0u) { memoryBarrierShared(); memoryBarrierBuffer(); barrier(); }\n  mx_bar = false;\n  while (pc != 0u && !mx_bar) { switch (pc) {\n", (unsigned)e->nbar);
+        else if (e->nbar && e->has_back)                     /* [issues 240, 244] see MXOP_BAR; the end in the sprintf below */
+            emit(&h, " uint pc = 1u; bool mx_bar = false;\n mx_barw[0] = 0u; mx_barw[1] = 0u; barrier();\n for (uint mx_b = 0u; ; mx_b++) {\n  mx_bar = false;\n  while (pc != 0u && !mx_bar) {%s\n", e->ifc ? "" : " switch (pc) {");
         else if (e->any_jump) emit(&h, e->seq ? " uint pc = 1u;\n" : e->ifc ? " uint pc = 1u;\n while (pc != 0u) {\n" : " uint pc = 1u;\n while (pc != 0u) { switch (pc) {\n");
         size_t need = h.len + e->len + strlen(e->exitcode) + 512 + 64 * (size_t)(open_loops + 1);
         res = malloc(need);
@@ -2252,6 +2257,11 @@ int mx_translate(const MxIn *in, MxOut *out) {
             for (int k = open_loops - 1; k >= 0; k--) n += (size_t)sprintf(res + n, " if (pc < %uu || pc >= %uu) break; }\n", e->r_lo[e->rstk[k]], e->r_hi[e->rstk[k]]);
             n += (size_t)sprintf(res + n, "%s %s%s\n%s}\n", e->uses_kill ? " if (mx_kill) discard; else {" : "", e->exitcode, e->uses_kill ? " }" : "", e->uses_spun ? " if (mx_spun) frag0 = vec4(1.0, 0.0, 1.0, 1.0);\n" : "");
         }
+        else if (e->any_jump && e->nbar && e->has_back)      /* [issues 240, 244] the word of this pass's parity says whether anyone stopped at a BAR: set
+                                                               * before the barrier, read by all between two, cleared after the second (a pass before its next use) */
+            n += (size_t)sprintf(res + n, "%s\n  if (mx_bar) mx_barw[mx_b & 1u] = 1u;\n  memoryBarrierShared(); memoryBarrierBuffer(); barrier();\n"
+                                 "  bool mx_again = mx_barw[mx_b & 1u] != 0u;\n  barrier();\n  mx_barw[mx_b & 1u] = 0u;\n  if (!mx_again) break;\n }\n %s\n}\n",
+                                 e->ifc ? (e->blocks ? " }\n pc = 0u;\n }" : " pc = 0u;\n }") : " default: pc = 0u; continue;\n } }", e->exitcode);
         else if (e->any_jump) n += (size_t)sprintf(res + n, "%s\n%s %s%s\n%s}\n", e->seq ? " pc = 0u; } while (false);" : e->ifc ? (e->blocks ? " }\n pc = 0u;\n }" : " pc = 0u;\n }") : e->nbar && !e->has_back ? " default: pc = 0u; continue;\n } } }" : " default: pc = 0u; continue;\n } }", e->uses_kill ? " if (mx_kill) discard; else {" : "",
                                               e->exitcode, e->uses_kill ? " }" : "", e->uses_spun ? " if (mx_spun) frag0 = vec4(1.0, 0.0, 1.0, 1.0);\n" : "");
         else n += (size_t)sprintf(res + n, "%s %s%s\n}\n", e->uses_kill ? " if (mx_kill) discard; else {" : "", e->exitcode, e->uses_kill ? " }" : "");
