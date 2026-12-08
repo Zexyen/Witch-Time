@@ -85,14 +85,18 @@ int main(int argc, char **argv) {
     if (!ok && n) puts(n);
     /* [issue 163 / issue 251] a compute BAR without back-edges runs its blocks in order with barrier() at top level
      * right before the resume block (no switch, no for-loop unroll); WT_MX_CSSEQ=0 keeps the issue 163 fixed-count loop;
-     * with a step back in the stage the old text stays */
+     * with a step back in the stage the loop around the dispatcher goes round while a shared word says someone stopped at a BAR
+     * (issues 240, 244), no barrier inside the switch */
     uint64_t bar = 0xf0a8000000000000ull | 1ull << 39 | 1ull << 43 | 1ull << 44 | 7ull << 16;
     uint64_t b1[4] = {0, bar, 0x50b0000000000f00ull | 7ull << 16, 0xe30000000000000full | 7ull << 16};                          /* BAR, NOP, EXIT */
     uint64_t b2[4] = {0, bar, 0xe24000000000000full | (uint64_t)(-16 & 0xffffff) << 20, 0xe30000000000000full | 7ull << 16};    /* BAR, @P0 BRA to it, EXIT */
     char *cb = translate(5, (const uint8_t *)b1, sizeof b1, 0), *cl = translate(5, (const uint8_t *)b2, sizeof b2, 0);
     const char *b_first = cb ? strstr(cb, "barrier();") : NULL, *b_blk2 = cb ? strstr(cb, "do { if (pc != 2u) continue;") : NULL;
     int bok = cb && !strstr(cb, "switch (pc)") && !strstr(cb, "mx_bar") && b_first && b_blk2 && b_first < b_blk2 && !strstr(b_first + 1, "barrier();") &&
-              strstr(cb, "{ pc = 2u; continue; }") && cl && !strstr(cl, "mx_bar") && strstr(cl, "barrier();");
+              strstr(cb, "{ pc = 2u; continue; }") && cl && strstr(cl, "shared uint mx_barw[2];") && strstr(cl, "{ mx_bar = true; pc = 2u; continue; }") &&
+              strstr(cl, "for (uint mx_b = 0u; ; mx_b++) {") && strstr(cl, "if (!mx_again) break;");
+    const char *cl_sw = cl ? strstr(cl, "switch (pc)") : NULL, *cl_end = cl_sw ? strstr(cl_sw, "default:") : NULL, *cl_bar = cl_sw ? strstr(cl_sw, "barrier();") : NULL;
+    bok = bok && cl_end && cl_bar && cl_bar > cl_end;
     putenv("WT_MX_CSSEQ=0");
     char *cb_old = translate(5, (const uint8_t *)b1, sizeof b1, 0);
     putenv("WT_MX_CSSEQ=1");
@@ -100,6 +104,7 @@ int main(int argc, char **argv) {
     bok = bok && sw && first && first < sw && !strstr(first + 1, "barrier();") && strstr(cb_old, "for (uint mx_b = 0u; mx_b <= 1u; mx_b++) {") &&
           strstr(cb_old, "{ mx_bar = true; pc = 2u; continue; }") && strstr(cb_old, "case 2u:") && strstr(cb_old, "while (pc != 0u && !mx_bar)");
     if (!bok && cb) puts(cb);
+    if (!bok && cl) puts(cl);
     if (!bok && cb_old) puts(cb_old);
     ok = ok && bok;
     /* [issue 251] compute track_writes accumulates mx_wml in mx_stg and flushes once at exit via mx_wm_flush() */
@@ -204,6 +209,10 @@ int main(int argc, char **argv) {
         0xe30000000000000full | 7ull << 16};                           /* EXIT */
     char *q = translate(5, (const uint8_t *)sg, sizeof sg, 0);
     nsw = nsw && q && strstr(q, "void mx_stg(uint ad, uint v)") && !strstr(q, "switch");
+    char *ql = translate(5, (const uint8_t *)b2, sizeof b2, 0), *ql_end = ql ? strstr(ql, " pc = 0u;\n }\n") : NULL;      /* [issues 240, 244] looping BAR too */
+    nsw = nsw && ql_end && !strstr(ql, "switch (pc)") && strstr(ql, "while (pc != 0u && !mx_bar) {\n") && strstr(ql, "if (pc == 2u) {") &&
+          strstr(ql, "{ mx_bar = true; pc = 2u; continue; }") && strstr(ql_end, "barrier();") && strstr(ql_end, "if (!mx_again) break;");
+    if (!nsw && ql) puts(ql);
     g_no_switch = 0;
     char *qs = translate(5, (const uint8_t *)sg, sizeof sg, 0);
     nsw = nsw && qs && strstr(qs, "void mx_stg(uint ad, uint v)") && strstr(qs, "switch (ad >> 27)");
