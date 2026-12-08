@@ -510,6 +510,9 @@ void guest_unimpl(uint64_t pc, uint32_t insn, const char *what) {
 }
 void guest_svc(Ctx *c, uint32_t number) { (void)c; guest_trap("svc (direct kernel call)", number); }
 
+/* [issue 368] a fault on a thread inside a guarded call (nvn_vk_m4.c cpf_hook) goes back to that call: the hook does not
+ * return when it takes the fault; otherwise the crash report goes on */
+void (*host_fault_hook)(unsigned long code, const char *what);
 #ifndef _WIN32
 #ifdef __ANDROID__
 #include <dlfcn.h>
@@ -609,6 +612,7 @@ void host_dump_stacks(void) {}                      /* macOS: no /proc/self/task
 #endif
 static void segv_signal(int sig, siginfo_t *si, void *uc) {
     if (plat_ww_fault((uintptr_t)si->si_addr)) return;   /* [witchtime] the software write watch (plat_posix.c) */
+    if (host_fault_hook) { char d[96]; snprintf(d, sizeof d, "signal %d at address %p", sig, si->si_addr); host_fault_hook((unsigned long)sig, d); }
     signal(sig, SIG_DFL);                             /* SA_RESETHAND's effect, for the crash report */
     crash_signal(sig, si, uc);
 }
@@ -629,6 +633,7 @@ static void install_crash_handler(void) {
 #else
 static LONG WINAPI crash_filter(EXCEPTION_POINTERS *ep) {
     EXCEPTION_RECORD *er = ep->ExceptionRecord;
+    if (host_fault_hook) { char d[96]; snprintf(d, sizeof d, "exception 0x%08lx at %p", er->ExceptionCode, er->ExceptionAddress); host_fault_hook(er->ExceptionCode, d); }
     printf("\nHOST EXCEPTION 0x%08lx at host address %p\n", er->ExceptionCode, er->ExceptionAddress);
     if (er->ExceptionCode == EXCEPTION_ACCESS_VIOLATION)
         printf("  %s address 0x%llx\n", er->ExceptionInformation[0] == 1 ? "writing" : "reading",

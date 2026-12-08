@@ -1656,6 +1656,69 @@ static int compute_pipe_ensure(VStage *v) {
     }
     return how;
 }
+/* [issue 368] Intel's Windows driver 101.6881 (UHD 8086:9a78) faults inside vkCreateComputePipelines on one valid stage
+ * (the game's TilebasedFowardPlus.cso, made at boot and never seen dispatched). A fault inside that call is caught (hostrt.c
+ * host_fault_hook): the stage is left out for the run (its dispatches skipped) and the variant is added to
+ * <cache>/driver_faults_<vendor>_<device>_<driver>.txt. Listed once: made without the driver's optimisation and without the
+ * pipeline cache; listed twice or more: not made. A fault in a call that used the pipeline cache keeps the cache (and with it
+ * the preparation's marker) from being saved in that run, as the driver may have left it half-written. Locks the driver held
+ * at the fault stay held: a freeze after a caught fault would be that. WT_VK_TEST_CPFAULT=<variant hex>: TEST ONLY, a fault
+ * in place of that variant's call (checks this path on any GPU). */
+static char g_cpf_path[260];
+static uint64_t g_cpf_h[64];
+static int g_cpf_n[64], g_cpf_cnt;
+static volatile LONG g_cpf_now;                    /* faults caught in this run in a call that used the pipeline cache */
+#include <setjmp.h>
+#ifdef _WIN32                                      /* no frame: the CRT's longjmp restores the registers (xmm6-15 too) without unwinding through the
+                                                    * driver's frames; __builtin_setjmp lands with rbp 0x80 off on Win64 (clang 23) */
+static _Thread_local jmp_buf t_cpf_jb;
+#define CPF_SETJMP() _setjmp(t_cpf_jb, NULL)
+#define CPF_LONGJMP() longjmp(t_cpf_jb, 1)
+#else                                              /* out of the SIGSEGV handler; the saved mask comes back (macOS ww_signal has no SA_NODEFER); SIGBUS/SIGILL/SIGFPE are not caught */
+static _Thread_local sigjmp_buf t_cpf_jb;
+#define CPF_SETJMP() sigsetjmp(t_cpf_jb, 1)
+#define CPF_LONGJMP() siglongjmp(t_cpf_jb, 1)
+#endif
+static _Thread_local int t_cpf_in;
+static _Thread_local uint64_t t_cpf_h;
+extern void (*host_fault_hook)(unsigned long code, const char *what);
+static void cpf_hook(unsigned long code, const char *what) {
+    if (!t_cpf_in) return;
+#ifdef _WIN32
+    if (code != EXCEPTION_ACCESS_VIOLATION && code != EXCEPTION_IN_PAGE_ERROR && code != EXCEPTION_ILLEGAL_INSTRUCTION &&
+        code != EXCEPTION_PRIV_INSTRUCTION && code != EXCEPTION_INT_DIVIDE_BY_ZERO) return;
+#else
+    (void)code;
+#endif
+    t_cpf_in = 0;
+    printf("nvn_vk: %s came from inside the driver while it made the pipeline of compute variant %016llx: caught, that stage is left out\n", what, (unsigned long long)t_cpf_h);
+    fflush(stdout);
+    CPF_LONGJMP();
+}
+static void cpf_load(void) {                       /* at device creation, before the workers */
+    snprintf(g_cpf_path, sizeof g_cpf_path, "%s/driver_faults_%04x_%04x_%08x.txt", vkc_dir(), (unsigned)V.props.vendorID, (unsigned)V.props.deviceID, (unsigned)V.props.driverVersion);
+    FILE *f = fopen(g_cpf_path, "r");
+    char line[64];
+    while (f && fgets(line, sizeof line, f)) {
+        uint64_t h = strtoull(line, NULL, 16);
+        int i = 0;
+        if (!h) continue;
+        while (i < g_cpf_cnt && g_cpf_h[i] != h) i++;
+        if (i == g_cpf_cnt) { if (i == 64) break; g_cpf_h[g_cpf_cnt++] = h; }
+        g_cpf_n[i]++;
+    }
+    if (f) fclose(f);
+    for (int i = 0; i < g_cpf_cnt; i++)
+        printf("nvn_vk: compute variant %016llx faulted in this driver %d time(s) before (%s): %s\n", (unsigned long long)g_cpf_h[i], g_cpf_n[i], g_cpf_path,
+               g_cpf_n[i] >= 2 ? "not made, its dispatches are left out" : "made without the driver's optimisation");
+    host_fault_hook = cpf_hook;
+}
+static int cpf_count(uint64_t h) { for (int i = 0; i < g_cpf_cnt; i++) if (g_cpf_h[i] == h) return g_cpf_n[i]; return 0; }
+static void cpf_note(uint64_t h, int cached) {
+    if (cached) InterlockedIncrement(&g_cpf_now);
+    FILE *f = fopen(g_cpf_path, "a");
+    if (f) { fprintf(f, "%016llx\n", (unsigned long long)h); fclose(f); }
+}
 
 /* ---------------------------------------------------------------- the workers */
 static HANDLE g_pw_thread[16], g_pw_gate;
@@ -2073,7 +2136,7 @@ static DWORD WINAPI pw_main(void *arg) {
         }
         LeaveCriticalSection(&g_sh_lock);
         if (!vs || (r->fs_h && !fs)) { InterlockedIncrement64(&g_pw_failed); continue; }      /* a stage record or SPIR-V file is gone: made when the game hands the program over, as on a first run */
-        if (r->compute) { vs->cp_recorded = 1; if (compute_pipe_ensure(vs) == 1) InterlockedIncrement64(&g_pw_pipes); continue; }
+        if (r->compute) { vs->cp_recorded = 1; if (compute_pipe_ensure(vs) == 1 && vs->cp) InterlockedIncrement64(&g_pw_pipes); continue; }
         if (p) { pipe_build(p); InterlockedIncrement64(&g_pw_pipes); }
     }
     InterlockedExchange64(&g_pw_t1, tk());
@@ -2247,6 +2310,7 @@ static void prewarm_start(void) {
         void *data = NULL;
         snprintf(g_pcache_path, sizeof g_pcache_path, "%s/pipelines_v%u_%04x_%04x_%08x.bin", vkc_dir(), MX_VK_VERSION, (unsigned)V.props.vendorID, (unsigned)V.props.deviceID, (unsigned)V.props.driverVersion);
         pcache_prune();
+        cpf_load();
         LONG64 tp0 = tk(), tp1;
         LARGE_INTEGER pfq; QueryPerformanceFrequency(&pfq);
         FILE *fp = fopen(g_pcache_path, "rb");
@@ -2579,6 +2643,7 @@ static void pcache_save_at(int where, int marker) {
     void *data = NULL;
     int one = 0;
     if (!g_pcache) return;
+    if (g_cpf_now) { static int said; if (!said++) { printf("nvn_vk: pipeline cache NOT saved: the driver faulted while making a pipeline from it in this run (issue 368)\n"); fflush(stdout); } return; }
     if (where == 0) {       /* session 14: the exit path rewrote the whole file (0.9 GB: 5-11 s with the window still there) even when nothing was added */
         const char *e = getenv("WT_VK_PCSAVE");
         WIN32_FILE_ATTRIBUTE_DATA fa0;

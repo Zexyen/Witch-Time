@@ -4733,14 +4733,21 @@ static void compute_dispatch(uint32_t gx, uint32_t gy, uint32_t gz) {
     int cp_how = 0;
     if (v->cp_state != 2) { LONG64 t0 = tk(); cp_how = compute_pipe_ensure(v); if (cp_how) { hold_note(cp_how == 1 ? H_PIPE_DRAW : H_PIPE_WAIT, tk() - t0); g_tm[5] += tk() - t0; } }
     if (!v->cp_recorded) { v->cp_recorded = 1; piperec_append(NULL, v, NULL, 1); }
-    if (cp_how == 1) {
+    if (cp_how == 1 && v->cp) {
         g_pipe_miss++;
         printf("nvn_vk: compute program #%d: pipeline made at its first dispatch (%d bytes of machine code, work group %u x %u x %u, constant buffers 0x%x, storage 0x%x written 0x%x, %d samplers)\n", p->serial, st->code_len,
                st->local[0], st->local[1], st->local[2], v->cbufs, v->ssbos, v->ssbo_w, v->nsmp);
     }
+    if (!v->cp) {                                  /* [issue 368] the driver faulted on it (compute_pipe_make) */
+        static int nskip;
+        if (nskip++ < 10) printf("nvn_vk: compute program #%d: dispatch left out, its pipeline faulted in the driver (issue 368)\n", p->serial);
+        return;
+    }
     compute_dispatch_run(p, st, v, gx, gy, gz);
 }
 static void compute_pipe_make(VStage *v) {         /* any thread */
+    int faults = cpf_count(v->h);
+    if (faults >= 2) { v->cp = NULL; return; }     /* [issue 368] the driver faulted on it twice: left out (cpf_load says so once) */
     {
         VkDescriptorSetLayoutBinding b0[40], b1[64];
         int n0 = 0, n1 = 0;
@@ -4759,10 +4766,25 @@ static void compute_pipe_make(VStage *v) {         /* any thread */
         VKC(vkCreatePipelineLayout(V.device, &pl, NULL, &v->cl));
         VkComputePipelineCreateInfo ci = {VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
         ci.stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO; ci.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT; ci.stage.module = v->mod; ci.stage.pName = "main"; ci.layout = v->cl;
+        if (faults) ci.flags = VK_PIPELINE_CREATE_DISABLE_OPTIMIZATION_BIT;      /* [issue 368] it faulted once: the driver's optimiser is the usual culprit */
         VkPipeline cp = NULL;
         /* [issue 368] an Intel driver faults in here on one stage: the last of these lines before a HOST EXCEPTION names it */
-        printf("nvn_vk: compute stage %u (variant %016llx, %d bytes): pipeline asked of the driver\n", v->id, (unsigned long long)v->h, v->code_len); fflush(stdout);
-        VkResult r = vkCreateComputePipelines(V.device, g_pcache, 1, &ci, NULL, &cp);
+        printf("nvn_vk: compute stage %u (variant %016llx, %d bytes): pipeline asked of the driver%s\n", v->id, (unsigned long long)v->h, v->code_len, faults ? " without its optimisation" : ""); fflush(stdout);
+        static int test_on = -1;
+        static uint64_t test_h;
+        if (test_on < 0) { const char *e = getenv("WT_VK_TEST_CPFAULT"); test_h = e ? strtoull(e, NULL, 16) : 0; test_on = test_h != 0; }
+        VkResult r;
+        t_cpf_h = v->h;
+        if (CPF_SETJMP() == 0) {
+            t_cpf_in = 1;
+            if (test_on && v->h == test_h) *(volatile int *)(uintptr_t)8 = 0;      /* WT_VK_TEST_CPFAULT */
+            r = vkCreateComputePipelines(V.device, faults ? VK_NULL_HANDLE : g_pcache, 1, &ci, NULL, &cp);
+            t_cpf_in = 0;
+        } else {                                   /* cpf_hook: the driver faulted */
+            cpf_note(v->h, !faults);
+            v->cp = NULL;
+            return;
+        }
         if (r != VK_SUCCESS) vkd_fail("vkCreateComputePipelines (compute stage %u): %s", v->id, vk_result_name(r));
         v->cp = cp;
         InterlockedIncrement64(&R.pipelines);
@@ -7594,7 +7616,7 @@ static DWORD WINAPI pw_main(void *arg) {
         VStage *vs = pw_stage(r->compute ? 5 : 0, r->vs_h), *fs = r->fs_h ? pw_stage(1, r->fs_h) : NULL;
         LeaveCriticalSection(&g_sh_lock);
         if (!vs || (r->fs_h && !fs)) { InterlockedIncrement64(&g_pw_failed); continue; }      /* a stage record or SPIR-V file is gone: made at the draw as on a first run */
-        if (r->compute) { compute_pipe_make(vs); InterlockedIncrement64(&g_pw_pipes); continue; }
+        if (r->compute) { compute_pipe_make(vs); if (vs->cp) InterlockedIncrement64(&g_pw_pipes); continue; }
         double ms;
         r->k.vs = vs->id; r->k.fs = fs ? fs->id : 0;
         Pipe *p = pipe_make(&r->k, vs, fs, &ms);
@@ -7893,7 +7915,8 @@ static void vkd_shutdown(void) {
     g_warm_nvs = 0;
     for (int i = 0; i < 4096; i++) for (VStage *v = g_vstage[i], *n; v; v = n) {
         n = v->next;
-        if (v->cp) { vkDestroyPipeline(V.device, v->cp, NULL); vkDestroyPipelineLayout(V.device, v->cl, NULL); vkDestroyDescriptorSetLayout(V.device, v->cdl[0], NULL); vkDestroyDescriptorSetLayout(V.device, v->cdl[1], NULL); }
+        if (v->cp) vkDestroyPipeline(V.device, v->cp, NULL);
+        if (v->cl) { vkDestroyPipelineLayout(V.device, v->cl, NULL); vkDestroyDescriptorSetLayout(V.device, v->cdl[0], NULL); vkDestroyDescriptorSetLayout(V.device, v->cdl[1], NULL); }      /* [issue 368] also when the driver faulted making cp */
         if (v->mod) vkDestroyShaderModule(V.device, v->mod, NULL);
         free(v);
     }
