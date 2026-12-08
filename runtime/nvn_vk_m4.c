@@ -221,6 +221,10 @@ static uint64_t ssrc_hb(const SSrc *o) {
     if (o->rs) h = fnv(h, "rs3", 3);      /* track O: the fragment stages of a run with an internal resolution scale are another translation (MxIn.screen_scale); at 1.0 the hash is the one it always was */
     return fnv(h, &ver, 4);
 }
+#define VK_CPF_FAULT ((VkResult)-368)              /* [issue 368] cpf_make: the driver faulted in the call, now or in an earlier run */
+static VkResult cpf_make(int kind, uint64_t key, void *ci, void *out);
+static int cpf_count(uint64_t h);
+static void cpf_note(uint64_t h, int cached);
 static VkShaderModule module_from_spv(uint64_t h) {              /* any thread; NULL when the file is not there */
     char path[128];
     VkShaderModule mod = NULL;
@@ -233,7 +237,7 @@ static VkShaderModule module_from_spv(uint64_t h) {              /* any thread; 
     if (words && fread(words, 1, (size_t)n, fp) == (size_t)n && words[0] == 0x07230203) {
         VkShaderModuleCreateInfo ci = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
         ci.codeSize = (size_t)n; ci.pCode = words;
-        if (vkCreateShaderModule(V.device, &ci, NULL, &mod) != VK_SUCCESS) mod = NULL;
+        if (cpf_make(2, h, &ci, &mod) != VK_SUCCESS) mod = NULL;
     }
     free(words); fclose(fp);
     return mod;
@@ -253,8 +257,10 @@ static VkShaderModule module_from_glsl(int stage, const char *glsl, const char *
     if (g_offline) { g_spirv_free(words); InterlockedIncrement64(&R.modules); return (VkShaderModule)(uintptr_t)1; }
     VkShaderModuleCreateInfo ci = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
     ci.codeSize = count * 4; ci.pCode = words;
-    VKC(vkCreateShaderModule(V.device, &ci, NULL, &mod));
+    VkResult r = cpf_make(2, h, &ci, &mod);
+    if (r != VK_SUCCESS && r != VK_CPF_FAULT) vk_fatal("vkCreateShaderModule", r);
     g_spirv_free(words);
+    if (r != VK_SUCCESS) return NULL;              /* [issue 368] the driver faulted on it: as when glslang rejects the text */
     InterlockedIncrement64(&R.modules);
     return mod;
 }
@@ -391,7 +397,7 @@ static void rs_pre_queue(const SSrc *src, const uint32_t *key, uint32_t fo) {   
     if (!rs_pre_on()) return;
     if (InterlockedCompareExchange(&g_rs_started, 1, 0) == 0) {
         InitializeCriticalSection(&g_rs_lock); InitializeConditionVariable(&g_rs_cv);
-        g_rs_thread = CreateThread(NULL, 0, rs_pre_thread, NULL, 0, NULL);
+        g_rs_thread = CreateThread(NULL, 8 << 20, rs_pre_thread, NULL, STACK_SIZE_PARAM_IS_A_RESERVATION, NULL);      /* [issue 368] 8 MB, as pw_main's */
         InterlockedExchange(&g_rs_started, 2);
     }
     while (g_rs_started != 2) Sleep(0);
@@ -912,7 +918,8 @@ static PairLib *pairlib_ensure(VStage *vs, VStage *fs, int samples, int sshade, 
     gi.pNext = &gl; gi.flags = VK_PIPELINE_CREATE_LIBRARY_BIT_KHR | VK_PIPELINE_CREATE_RETAIN_LINK_TIME_OPTIMIZATION_INFO_BIT_EXT; gi.stageCount = fs ? 2 : 1; gi.pStages = st; gi.pViewportState = &vp; gi.pRasterizationState = &rs; gi.pMultisampleState = &ms;
     gi.pDepthStencilState = &ds; gi.pDynamicState = &dy; gi.layout = l->layout;
     static volatile LONG nfail;
-    VkResult r = fail_test("WT_VK_FAILLIB", &nfail) ? VK_ERROR_INITIALIZATION_FAILED : vkCreateGraphicsPipelines(V.device, g_pcache, 1, &gi, NULL, &l->lib);
+    uint64_t ck[3] = {vs->h, fs ? fs->h : 0, (uint64_t)(samples * 131 + sshade)};      /* [issue 368] its name in the driver_faults file */
+    VkResult r = fail_test("WT_VK_FAILLIB", &nfail) ? VK_ERROR_INITIALIZATION_FAILED : cpf_make(1, fnv(0xcbf29ce484222325ULL, ck, sizeof ck), &gi, &l->lib);
     if (r != VK_SUCCESS) {                         /* finding 120: its pipelines are made whole */
         l->lib = VK_NULL_HANDLE;
         InterlockedIncrement64(&g_fail_lib);
@@ -1067,11 +1074,11 @@ static VkPipeline stagelib_ensure(VStage *v, int alone, int *how) {
     FbInfo fbi = {(VkStructureType)1000192000, NULL, &fb_all, 1, &fb_st};
     ri.pNext = &fbi;
     static volatile LONG nfail;
-    VkResult r = fail_test("WT_VK_FAILLIB", &nfail) ? VK_ERROR_INITIALIZATION_FAILED : vkCreateGraphicsPipelines(V.device, g_pcache, 1, &gi, NULL, lib);
+    VkResult r = fail_test("WT_VK_FAILLIB", &nfail) ? VK_ERROR_INITIALIZATION_FAILED : cpf_make(1, v->h, &gi, lib);
     if (r != VK_SUCCESS) {                         /* finding 120: state 3 = no library; pipe_build makes this stage's pipelines whole */
         *lib = VK_NULL_HANDLE;
         InterlockedIncrement64(&g_fail_lib);
-        fail_note("A STAGE LIBRARY", v, NULL, alone, r, "pipelines with this stage are made whole instead");
+        fail_note("A STAGE LIBRARY", v, NULL, alone, r, r == VK_CPF_FAULT ? "pipelines with this stage are left out (issue 368)" : "pipelines with this stage are made whole instead");
         EnterCriticalSection(&g_sh_lock);
         *state = 3;
         WakeAllConditionVariable(&g_sh_cv);
@@ -1111,6 +1118,14 @@ static int g_m4_quit;
  * against 8.80) and the holds went UP (16 / 744 ms against 13 / 732 ms; Intel 53 / 2,055 ms against 37 / 1,199 ms). A second
  * run has the normal GPU time without it (s9g2n2: 1.59 ms), so the higher first-run number is not the missing optimisation. */
 static int gpl_opt_on(void) { static int on = -1; if (on < 0) on = getenv("WT_VK_GPL_OPT") && atoi(getenv("WT_VK_GPL_OPT")); return on; }
+/* [issue 368] a pipeline's name in the driver_faults file, the same in every run: its stages' variants and its key without the
+ * run's stage numbers; how: 0 whole, 1 a link of stage libraries, 2 a link of a pair library, 3 gpl_optimise */
+static uint64_t pipe_cpf_key(const Pipe *p, int how) {
+    PKey k = p->k;
+    uint64_t s[5] = {p->vs->h, p->fs ? p->fs->h : 0, p->tcs ? p->tcs->h : 0, p->tes ? p->tes->h : 0, (uint64_t)p->patch << 8 | (unsigned)how};
+    k.vs = k.fs = 0;
+    return fnv(fnv(0xcbf29ce484222325ULL, s, sizeof s), &k, sizeof k);
+}
 static void gpl_optimise(Pipe *p) {                /* a worker */
     const PKey *k = &p->k;
     LONG64 t0 = tk();
@@ -1126,7 +1141,7 @@ static void gpl_optimise(Pipe *p) {                /* a worker */
     VkGraphicsPipelineCreateInfo gi = {VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
     gi.pNext = &pli; gi.layout = g_ulayout; gi.flags = VK_PIPELINE_CREATE_LINK_TIME_OPTIMIZATION_BIT_EXT;
     LONG64 t_dirty = tk();
-    if (vkCreateGraphicsPipelines(V.device, g_pcache, 1, &gi, NULL, &opt) != VK_SUCCESS || !opt) return;
+    if (cpf_make(1, pipe_cpf_key(p, 3), &gi, &opt) != VK_SUCCESS || !opt) return;
     pc_dirty_time(t_dirty);
     p->p_fast = InterlockedExchangePointer((void *volatile *)&p->p, opt);
     InterlockedIncrement64(&g_gpl_opt_n); InterlockedAdd64(&g_gpl_opt_tk, tk() - t0);
@@ -1154,7 +1169,7 @@ static double pipe_build(Pipe *p) {
         FbRec fb_all = {0, 0};
         FbInfo fbi = {(VkStructureType)1000192000, NULL, &fb_all, 0, NULL};
         pli.pNext = &fbi;
-        VkResult r = vkCreateGraphicsPipelines(V.device, g_pcache, 1, &gi, NULL, &p->p);
+        VkResult r = cpf_make(1, pipe_cpf_key(p, 1), &gi, &p->p);
         if (r != VK_SUCCESS) { p->p = VK_NULL_HANDLE; fail_note("A LINK OF STAGE LIBRARIES", vs, fs, !fs, r, "this pipeline is made whole instead"); goto whole; }
         LONG64 dt = tk() - t1;
         fb_note(1, &fb_all, dt);
@@ -1180,7 +1195,7 @@ static double pipe_build(Pipe *p) {
         pli.libraryCount = 3; pli.pLibraries = libs;
         VkGraphicsPipelineCreateInfo gi = {VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
         gi.pNext = &pli; gi.layout = l->layout;
-        VkResult r = vkCreateGraphicsPipelines(V.device, g_pcache, 1, &gi, NULL, &p->p);
+        VkResult r = cpf_make(1, pipe_cpf_key(p, 2), &gi, &p->p);
         if (r != VK_SUCCESS) { p->p = VK_NULL_HANDLE; fail_note("A LINK OF LIBRARIES", vs, fs, 0, r, "this pipeline is made whole instead"); goto whole; }
         LONG64 dt = tk() - t1;
         p->layout = l->layout; p->dl[0] = l->dl[0]; p->dl[1] = l->dl[1]; p->nb[0] = l->nb[0]; p->nb[1] = l->nb[1]; p->push0 = l->push0; p->libbed = 1; p->lib_how = (uint8_t)how;
@@ -1284,7 +1299,10 @@ whole:;
     gi.pDepthStencilState = &ds; gi.pColorBlendState = &cb; gi.pDynamicState = &dy; gi.layout = p->layout;
     if (!D.has_vids) gi.pVertexInputState = &vi;
     static volatile LONG nfail;
-    VkResult r = fail_test("WT_VK_FAILPIPE", &nfail) ? VK_ERROR_INITIALIZATION_FAILED : vkCreateGraphicsPipelines(V.device, g_pcache, 1, &gi, NULL, &p->p);
+    uint64_t pk = pipe_cpf_key(p, 0), sk = fs ? fs->h : vs->h;      /* [issue 368] a fault here is put on the stage too: its other pipelines are not asked again in this run */
+    int listed = cpf_count(pk) >= 2;
+    VkResult r = fail_test("WT_VK_FAILPIPE", &nfail) ? VK_ERROR_INITIALIZATION_FAILED : cpf_count(sk) >= 2 ? VK_CPF_FAULT : cpf_make(1, pk, &gi, &p->p);
+    if (r == VK_CPF_FAULT && !listed && cpf_count(sk) < 2) cpf_note(sk, 0);
     if (p->warm) {                                 /* [witchtime] warm_main: made for the driver's cache of compiled stages only */
         if (r == VK_SUCCESS) vkDestroyPipeline(V.device, p->p, NULL); else g_warm_fail++;
         vkDestroyPipelineLayout(V.device, p->layout, NULL);
@@ -1549,7 +1567,7 @@ static void warm_start(void) {                     /* after prep_start */
         printf("nvn_vk_warm: the fragment stages of the cache were compiled by Metal in an earlier run (%s; WT_VK_WARM=2 does it again)\n", g_warm_marker);
         return;
     }
-    g_warm_thread = CreateThread(NULL, 0, warm_main, NULL, 0, NULL);
+    g_warm_thread = CreateThread(NULL, 8 << 20, warm_main, NULL, STACK_SIZE_PARAM_IS_A_RESERVATION, NULL);      /* [issue 368] 8 MB, as pw_main's */
 }
 /* Render thread, at a draw: the pipeline of the key; made here, or waited for, when it is not ready (the frame is late). */
 /* [witchtime] Tessellated pipelines (B3: 29 control / evaluation pairs): made whole (no libraries) on the render thread at their
@@ -1655,6 +1673,101 @@ static int compute_pipe_ensure(VStage *v) {
         LeaveCriticalSection(&g_sh_lock);
     }
     return how;
+}
+/* [issue 368] Intel's Windows driver 101.6881 (UHD 8086:9a78) faults inside vkCreateComputePipelines on one valid stage
+ * (the game's TilebasedFowardPlus.cso, made at boot and never seen dispatched); other Switch ports crashed the same way on Intel
+ * in vkCreateShaderModule and vkCreateGraphicsPipelines. Every driver call that compiles the game's shader code goes through
+ * cpf_make: a fault inside it is caught (hostrt.c host_fault_hook), the call fails as the driver refusing it would (a compute
+ * stage's dispatches skipped, a module as if glslang had rejected its text, a library's pipelines made whole, a pipeline's draws
+ * left out), it is not asked of the driver again in that run, and its key (compute: the variant, module: the SPIR-V, stage
+ * library: the variant, pair library and pipeline: below) is added to <cache>/driver_faults_<vendor>_<device>_<driver>.txt.
+ * Listed once: a pipeline is made without the driver's optimisation and without the pipeline cache, a module is not made;
+ * listed twice or more: not made. A whole pipeline's fault also lists its fragment stage (its vertex stage when it has none),
+ * and a whole pipeline is not made while that stage counts twice, so a stage the driver faults on costs one fault per run,
+ * not one per pipeline (a stage library's fault, under the same key, stops its whole pipelines the same way). A fault in a call that used the pipeline cache keeps the cache (and with it the
+ * preparation's marker) from being saved in that run, as the driver may have left it half-written. Locks the driver held at
+ * the fault stay held: a freeze after a caught fault would be that. WT_VK_TEST_CPFAULT=<key hex>: TEST ONLY, a fault in place
+ * of that key's call (checks this path on any GPU). */
+static char g_cpf_path[260];
+static uint64_t g_cpf_h[64];
+static int g_cpf_n[64];
+static volatile LONG g_cpf_cnt;
+static volatile LONG g_cpf_now;                    /* faults caught in this run in a call that used the pipeline cache */
+#include <setjmp.h>
+#ifdef _WIN32                                      /* no frame: the CRT's longjmp restores the registers (xmm6-15 too) without unwinding through the
+                                                    * driver's frames; __builtin_setjmp lands with rbp 0x80 off on Win64 (clang 23) */
+static _Thread_local jmp_buf t_cpf_jb;
+#define CPF_SETJMP() _setjmp(t_cpf_jb, NULL)
+#define CPF_LONGJMP() longjmp(t_cpf_jb, 1)
+#else                                              /* out of the SIGSEGV handler; the saved mask comes back (macOS ww_signal has no SA_NODEFER); SIGBUS/SIGILL/SIGFPE are not caught */
+static _Thread_local sigjmp_buf t_cpf_jb;
+#define CPF_SETJMP() sigsetjmp(t_cpf_jb, 1)
+#define CPF_LONGJMP() siglongjmp(t_cpf_jb, 1)
+#endif
+static _Thread_local int t_cpf_in, t_cpf_kind;
+static _Thread_local uint64_t t_cpf_h;
+extern void (*host_fault_hook)(unsigned long code, const char *what);
+static void cpf_hook(unsigned long code, const char *what) {
+    static const char *const kind[3] = {"the pipeline of compute variant", "the graphics pipeline or library", "the shader module of SPIR-V"};
+    if (!t_cpf_in) return;
+#ifdef _WIN32
+    if (code != EXCEPTION_ACCESS_VIOLATION && code != EXCEPTION_IN_PAGE_ERROR && code != EXCEPTION_ILLEGAL_INSTRUCTION &&
+        code != EXCEPTION_PRIV_INSTRUCTION && code != EXCEPTION_INT_DIVIDE_BY_ZERO) return;
+#else
+    (void)code;
+#endif
+    t_cpf_in = 0;
+    printf("nvn_vk: %s came from inside the driver while it made %s %016llx: caught, that call fails\n", what, kind[t_cpf_kind], (unsigned long long)t_cpf_h);
+    fflush(stdout);
+    CPF_LONGJMP();
+}
+static void cpf_load(void) {                       /* at device creation, before the workers */
+    snprintf(g_cpf_path, sizeof g_cpf_path, "%s/driver_faults_%04x_%04x_%08x.txt", vkc_dir(), (unsigned)V.props.vendorID, (unsigned)V.props.deviceID, (unsigned)V.props.driverVersion);
+    FILE *f = fopen(g_cpf_path, "r");
+    char line[64];
+    while (f && fgets(line, sizeof line, f)) {
+        uint64_t h = strtoull(line, NULL, 16);
+        int i = 0;
+        if (!h) continue;
+        while (i < g_cpf_cnt && g_cpf_h[i] != h) i++;
+        if (i == g_cpf_cnt) { if (i == 64) break; g_cpf_h[g_cpf_cnt++] = h; }
+        g_cpf_n[i]++;
+    }
+    if (f) fclose(f);
+    for (int i = 0; i < g_cpf_cnt; i++)
+        printf("nvn_vk: driver call %016llx faulted in this driver %d time(s) before (%s): %s\n", (unsigned long long)g_cpf_h[i], g_cpf_n[i], g_cpf_path,
+               g_cpf_n[i] >= 2 ? "not made" : "a pipeline is made without the driver's optimisation, a shader module not made");
+    host_fault_hook = cpf_hook;
+}
+static int cpf_count(uint64_t h) { for (int i = 0; i < g_cpf_cnt; i++) if (g_cpf_h[i] == h) return g_cpf_n[i]; return 0; }
+static void cpf_note(uint64_t h, int cached) {
+    static SRWLOCK lk = SRWLOCK_INIT;
+    int i = 0;
+    if (cached) InterlockedIncrement(&g_cpf_now);
+    AcquireSRWLockExclusive(&lk);
+    FILE *f = fopen(g_cpf_path, "a");
+    if (f) { fprintf(f, "%016llx\n", (unsigned long long)h); fclose(f); }
+    while (i < g_cpf_cnt && g_cpf_h[i] != h) i++;  /* not asked of the driver again in this run (a module that faulted from its file is asked again from its text) */
+    if (i < 64) { g_cpf_n[i] = 2; g_cpf_h[i] = h; if (i == g_cpf_cnt) InterlockedIncrement(&g_cpf_cnt); }
+    ReleaseSRWLockExclusive(&lk);
+}
+/* kind 0 vkCreateComputePipelines, 1 vkCreateGraphicsPipelines, 2 vkCreateShaderModule; ci and out as that call takes them.
+ * setjmp needs only a frame that stays live during the call: this one. */
+static VkResult cpf_make(int kind, uint64_t key, void *ci, void *out) {
+    static int test_on = -1;
+    static uint64_t test_h;
+    if (test_on < 0) { const char *e = getenv("WT_VK_TEST_CPFAULT"); test_h = e ? strtoull(e, NULL, 16) : 0; test_on = test_h != 0; }
+    int n = cpf_count(key);
+    VkPipelineCache pc = n || kind == 2 ? VK_NULL_HANDLE : g_pcache;
+    if (n >= 2 || (n && kind == 2)) return VK_CPF_FAULT;
+    if (n) ((VkComputePipelineCreateInfo *)ci)->flags |= VK_PIPELINE_CREATE_DISABLE_OPTIMIZATION_BIT;      /* flags sit where they do in VkGraphicsPipelineCreateInfo; the optimiser is the usual culprit */
+    t_cpf_h = key; t_cpf_kind = kind;
+    if (CPF_SETJMP() != 0) { cpf_note(key, pc != VK_NULL_HANDLE); return VK_CPF_FAULT; }      /* cpf_hook: the driver faulted */
+    t_cpf_in = 1;
+    if (test_on && key == test_h) *(volatile int *)(uintptr_t)8 = 0;      /* WT_VK_TEST_CPFAULT */
+    VkResult r = kind == 0 ? vkCreateComputePipelines(V.device, pc, 1, ci, NULL, out) : kind == 1 ? vkCreateGraphicsPipelines(V.device, pc, 1, ci, NULL, out) : vkCreateShaderModule(V.device, ci, NULL, out);
+    t_cpf_in = 0;
+    return r;
 }
 
 /* ---------------------------------------------------------------- the workers */
@@ -2073,7 +2186,7 @@ static DWORD WINAPI pw_main(void *arg) {
         }
         LeaveCriticalSection(&g_sh_lock);
         if (!vs || (r->fs_h && !fs)) { InterlockedIncrement64(&g_pw_failed); continue; }      /* a stage record or SPIR-V file is gone: made when the game hands the program over, as on a first run */
-        if (r->compute) { vs->cp_recorded = 1; if (compute_pipe_ensure(vs) == 1) InterlockedIncrement64(&g_pw_pipes); continue; }
+        if (r->compute) { vs->cp_recorded = 1; if (compute_pipe_ensure(vs) == 1 && vs->cp) InterlockedIncrement64(&g_pw_pipes); continue; }
         if (p) { pipe_build(p); InterlockedIncrement64(&g_pw_pipes); }
     }
     InterlockedExchange64(&g_pw_t1, tk());
@@ -2247,6 +2360,7 @@ static void prewarm_start(void) {
         void *data = NULL;
         snprintf(g_pcache_path, sizeof g_pcache_path, "%s/pipelines_v%u_%04x_%04x_%08x.bin", vkc_dir(), MX_VK_VERSION, (unsigned)V.props.vendorID, (unsigned)V.props.deviceID, (unsigned)V.props.driverVersion);
         pcache_prune();
+        cpf_load();
         LONG64 tp0 = tk(), tp1;
         LARGE_INTEGER pfq; QueryPerformanceFrequency(&pfq);
         FILE *fp = fopen(g_pcache_path, "rb");
@@ -2291,7 +2405,7 @@ static void prewarm_start(void) {
     g_pw_gate = CreateEventA(NULL, TRUE, FALSE, NULL);
     g_pw_left = g_pw_nthread;
     g_pw_t0 = tk();
-    for (int i = 0; i < g_pw_nthread; i++) g_pw_thread[i] = CreateThread(NULL, 0, pw_main, NULL, 0, NULL);
+    for (int i = 0; i < g_pw_nthread; i++) g_pw_thread[i] = CreateThread(NULL, 8 << 20, pw_main, NULL, STACK_SIZE_PARAM_IS_A_RESERVATION, NULL);      /* [issue 368] 8 MB: Intel's driver compiles on the calling thread, and the 1 MB default closed other ports on Intel HD */
     g_m4_on = !(getenv("WT_VK_HANDOVER") && !atoi(getenv("WT_VK_HANDOVER")));
     printf("nvn_vk: %d pipelines listed in ../cache/vk/pipes.bin; %d worker threads; programs are handed to them when the game sets their shaders: %s; key prediction: %s\n", g_pw_n, g_pw_nthread,
            g_m4_on ? "yes" : "no (WT_VK_HANDOVER=0)", g_predict ? "blind (WT_VK_PREDICT=1)" : g_scan_on ? "look-ahead of every batch" : D.has_eds3 ? "none (WT_VK_LOOKAHEAD=0)" : "none (blend state is part of the key on this GPU)");
@@ -2579,6 +2693,7 @@ static void pcache_save_at(int where, int marker) {
     void *data = NULL;
     int one = 0;
     if (!g_pcache) return;
+    if (g_cpf_now) { static int said; if (!said++) { printf("nvn_vk: pipeline cache NOT saved: the driver faulted while making a pipeline from it in this run (issue 368)\n"); fflush(stdout); } return; }
     if (where == 0) {       /* session 14: the exit path rewrote the whole file (0.9 GB: 5-11 s with the window still there) even when nothing was added */
         const char *e = getenv("WT_VK_PCSAVE");
         WIN32_FILE_ATTRIBUTE_DATA fa0;
@@ -3348,7 +3463,7 @@ static void prep_start(void) {
          * whole at its loading screen on every start; it queues nothing (before: no thread, so no index, on a marked start) */
     }
     if (!on || !g_m4_on) { printf("nvn_vk_prep: the preparation of every container is off (%s)\n", e && !atoi(e) ? "WT_VK_PREP=0" : "WT_VK_HANDOVER=0"); return; }
-    g_prep_thread = CreateThread(NULL, 0, prep_main, NULL, 0, NULL);
+    g_prep_thread = CreateThread(NULL, 8 << 20, prep_main, NULL, STACK_SIZE_PARAM_IS_A_RESERVATION, NULL);      /* [issue 368] 8 MB, as pw_main's */
 }
 /* `witch-time-game --prepare-shaders [folder]` (boot.c): no game, no window, no Vulkan device. Every *.bnsh file of the folder
  * (tools_vk/bnsh_extract.py writes them from data.arc) is walked as the scan above walks a container in the game's memory
@@ -3376,7 +3491,7 @@ int nvn_vk_prepare_shaders(const char *dir) {
     g_pw_nthread = (int)si.dwNumberOfProcessors > 16 ? 16 : (int)si.dwNumberOfProcessors;
     g_pw_gate = CreateEventA(NULL, TRUE, FALSE, NULL);
     g_pw_left = g_pw_nthread;
-    for (int i = 0; i < g_pw_nthread; i++) g_pw_thread[i] = CreateThread(NULL, 0, pw_main, NULL, 0, NULL);
+    for (int i = 0; i < g_pw_nthread; i++) g_pw_thread[i] = CreateThread(NULL, 8 << 20, pw_main, NULL, STACK_SIZE_PARAM_IS_A_RESERVATION, NULL);      /* [issue 368] 8 MB, as in prewarm_start */
     snprintf(pat, sizeof pat, "%s/*.bnsh", dir);
     HANDLE h = FindFirstFileA(pat, &fd);
     if (h == INVALID_HANDLE_VALUE) { printf("prepare-shaders: no *.bnsh file in %s (run: python tools_vk/bnsh_extract.py)\n", dir); return 2; }

@@ -872,7 +872,8 @@ static void fsr_mv_build(MvJob *j) {
     in.prev_cbufs = 1u << 3 | 1u << 14; in.prev_base = 40;
     in.cb_ubo = D.cb_ubo;                          /* the layout (g_mv_dl) and the writes take CB_DT: the text declares the same kind of block */
     if (!mx_translate(&in, &out)) { g_mvd.bad++; InterlockedExchange(&mp->state, -1); return; }
-    VkShaderModule vm = (out.prev_cbufs >> 14 & 1) && !out.nsmp && !out.ssbos && !out.images && out.prev_loc < 32 ? module_from_glsl(0, out.glsl, "motion vectors, a vertex stage", &g_spv_unused) : NULL;
+    uint64_t vh = 0;
+    VkShaderModule vm = (out.prev_cbufs >> 14 & 1) && !out.nsmp && !out.ssbos && !out.images && out.prev_loc < 32 ? module_from_glsl(0, out.glsl, "motion vectors, a vertex stage", &vh) : NULL;
     free(out.glsl);
     if (!vm) { g_mvd.bad++; InterlockedExchange(&mp->state, -1); return; }
     if (!g_mv_fs[out.prev_loc]) {
@@ -915,7 +916,7 @@ static void fsr_mv_build(MvJob *j) {
     else gi.pNext = &ren;
     gi.stageCount = 2; gi.pStages = st; gi.pInputAssemblyState = &ia; gi.pViewportState = &vps;
     gi.pRasterizationState = &rs; gi.pMultisampleState = &ms; gi.pDepthStencilState = &dss; gi.pColorBlendState = &cb; gi.pDynamicState = &ds; gi.layout = g_mv_pl;
-    VkResult r = vkCreateGraphicsPipelines(V.device, g_pcache, 1, &gi, NULL, &mp->p);
+    VkResult r = cpf_make(1, fnv(vh, &mp->dfmt, sizeof mp->dfmt), &gi, &mp->p);      /* [issue 368] the game's vertex stage: the driver-fault guard */
     vkDestroyShaderModule(V.device, vm, NULL);
     if (r != VK_SUCCESS) { mp->p = NULL; g_mvd.bad++; InterlockedExchange(&mp->state, -1); return; }
     mp->prev = out.prev_cbufs; g_mvd.pipes++;
@@ -958,7 +959,7 @@ static MvPipe *fsr_mv_pipe(VStage *vs, VkFormat dfmt) {
         pli.setLayoutCount = 1; pli.pSetLayouts = &g_mv_dl; pli.pushConstantRangeCount = 2; pli.pPushConstantRanges = pr;
         VKC(vkCreatePipelineLayout(V.device, &pli, NULL, &g_mv_pl));
     }
-    if (!g_mvj_thread) { InitializeCriticalSection(&g_mvj_lock); InitializeConditionVariable(&g_mvj_cv); g_mvj_thread = CreateThread(NULL, 0, fsr_mv_thread, NULL, 0, NULL); }
+    if (!g_mvj_thread) { InitializeCriticalSection(&g_mvj_lock); InitializeConditionVariable(&g_mvj_cv); g_mvj_thread = CreateThread(NULL, 8 << 20, fsr_mv_thread, NULL, STACK_SIZE_PARAM_IS_A_RESERVATION, NULL); }      /* [issue 368] 8 MB, as nvn_vk_m4.c pw_main's */
     uint32_t cn = src.cdata ? src.cdata_size : 0;
     MvJob *j = malloc(sizeof *j + (size_t)src.code_len + cn);
     j->next = NULL; j->mp = mp; memcpy(j->key, vs->key, sizeof j->key); j->code_len = src.code_len; j->cdata_size = cn;
