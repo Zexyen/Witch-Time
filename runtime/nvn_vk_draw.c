@@ -692,7 +692,15 @@ typedef struct {
     uint32_t u0, u1, u2;
     uint64_t h0, h1;
 } BcRec;
-static int g_bc_on = -1, g_bc_sub_slot = -1;
+static int g_bc_on = -1, g_bc_sub_slot = -1, g_bc_iso, g_bc_iso_en = -1;
+static int bc_iso_enabled(void) {
+    if (g_bc_iso_en < 0) {
+        const char *e = getenv("WT_VK_BC_ISO");
+        g_bc_iso_en = e && e[0] ? atoi(e) != 0 : D.intel_old;
+        if (g_bc_iso_en) printf("nvn_vk: isolating post-depth-prepass passes into separate submissions (WT_VK_BC_ISO=1; issue 398)\n");
+    }
+    return g_bc_iso_en;
+}
 static VkBuffer g_bc_buf;
 static VMem g_bc_mem;
 static uint32_t g_bc_seq;
@@ -700,7 +708,7 @@ static BcRec g_bc_rec[BC_RING];
 static void bc_init_check(void) {
     if (g_bc_on >= 0) return;
     const char *e = getenv("WT_VK_BREADCRUMB");
-    g_bc_on = e && e[0] ? atoi(e) : (D.intel_old ? 2 : g_ck_rec != 0 ? 1 : 0);
+    g_bc_on = e && e[0] ? atoi(e) : (D.intel_old || g_ck_rec != 0 ? 1 : 0);
     if (g_bc_on > 0) {
         g_bc_buf = vbuf_new((uint64_t)BC_RING * 4u, VK_BUFFER_USAGE_TRANSFER_DST_BIT, &g_bc_mem);
         if (!g_bc_mem.map) { vkDestroyBuffer(V.device, g_bc_buf, NULL); vmem_free(g_bc_mem); g_bc_buf = VK_NULL_HANDLE; g_bc_on = 0; return; }
@@ -742,7 +750,7 @@ static void bc_print_rec(const char *tag, uint32_t id) {
     case BC_DISP_BEGIN: printf("  %s #%u f%lld sub%llu DISP_BEGIN cs=#%d(%016llx) groups=%ux%ux%u live=%d kept=%d wmask=0x%x\n", tag, id, r->frame, (unsigned long long)r->serial, r->a, (unsigned long long)r->h0, r->u0, r->u1, r->u2, r->b, r->c, (unsigned)r->d); break;
     case BC_DISP_END:   printf("  %s #%u f%lld sub%llu DISP_END cs=#%d(%016llx)\n", tag, id, r->frame, (unsigned long long)r->serial, r->a, (unsigned long long)r->h0); break;
     case BC_BLIT:       printf("  %s #%u f%lld sub%llu BLIT fmt %d->%d %dx%d->%ux%u kind=%u\n", tag, id, r->frame, (unsigned long long)r->serial, r->a, r->b, r->c, r->d, r->u0, r->u1, r->u2); break;
-    case BC_CMD_END:    printf("  %s #%u f%lld sub%llu CMD_END slot=%d draws=%u\n", tag, id, r->frame, (unsigned long long)r->serial, r->a, r->u0); break;
+    case BC_CMD_END:    printf("  %s #%u f%lld sub%llu CMD_END slot=%d draws=%u up=%d\n", tag, id, r->frame, (unsigned long long)r->serial, r->a, r->u0, r->b); break;
     default:            printf("  %s #%u f%lld sub%llu kind=%u\n", tag, id, r->frame, (unsigned long long)r->serial, (unsigned)r->kind); break;
     }
 }
@@ -800,6 +808,7 @@ static void bc_dump(void) {
 __attribute__((noinline)) static void pass_end(void) {
     if (R.in_pass) {
         uint32_t pflags = R.pass_flags | (R.pass_stores ? 1u : 0u);
+        int had_depth = R.pass_has_depth, pw = R.pass_w;
         passwhy_note(__builtin_return_address(0));
         oq_end();
         if (D.use_rp) vkCmdEndRenderPass(R.cmd); else vkCmdEndRendering(R.cmd);
@@ -807,6 +816,7 @@ __attribute__((noinline)) static void pass_end(void) {
         if (g_dump_on) dump_pass_end();
         if (R.pass_stores) { R.pass_stores = 0; storage_barrier(); }
         bc_mark(BC_PASS_END, R.pass_last_vs, R.pass_last_fs, (int)pflags, 0, R.pass_draws, (uint32_t)R.pass_first_vs, (uint32_t)R.pass_first_fs, R.pass_last_vs_hb, R.pass_last_fs_hb);
+        if (!R.ncol && had_depth && R.pass_draws >= 20 && pw < 1600 && bc_iso_enabled()) g_bc_iso = 8;      /* [issue 398] isolate passes after the depth pre-pass */
     }
 }
 static LONG64 g_tm[12];                          /* ticks: 0 wait for a submission, 1 copy-back, 2 dispatch, 3 batch replay, 4 present, 5 pipelines, 6 modules, 7 copy-back wait at batch start, 8 draw preparation */
@@ -1030,11 +1040,12 @@ static uint64_t cmd_submit(VkSemaphore wait, VkSemaphore signal) {
     if (g_done_on > 0) { uint64_t v = R.serial + 1; vkCmdUpdateBuffer(s->cmd, g_done_buf, (VkDeviceSize)R.cur * 8, 8, &v); }      /* slot_done */
     if (g_pt_on > 0 && g_pt_slot[R.cur].n) g_pt_draws[g_pt_slot[R.cur].kind[g_pt_slot[R.cur].n - 1]] += g_cmd_draws - g_pt_slot[R.cur].d0;
     if (g_tl_t0) { LONG64 now = tk(); if (!g_tl_first) g_tl_first = now; g_tl_last = now; }
-    bc_mark(BC_CMD_END, R.cur, 0, 0, 0, (uint32_t)g_cmd_draws, 0, 0, 0, 0);
+    bc_mark(BC_CMD_END, R.cur, s->up_rec, 0, 0, (uint32_t)g_cmd_draws, 0, 0, 0, 0);
     s->bc1 = g_bc_seq;
     VKC(vkEndCommandBuffer(s->cmd));
     ring_dev_sync();                               /* before gce_flush: its first barrier (all writes before it) orders the mirror's copy */
     if (g_gce_n) gce_flush();
+    if (g_bc_on > 0 && s->bc1 && g_bc_rec[s->bc1 & (BC_RING - 1)].id == s->bc1) g_bc_rec[s->bc1 & (BC_RING - 1)].b = s->up_rec;
     VkCommandBuffer cbs[2];
     uint32_t ncb = 0;
     if (s->up_rec) {                               /* [Recomps#1] finding 140: the copies into vertex buffers kept on the GPU, before the draws that read them */
@@ -2663,6 +2674,7 @@ static int pass_begin(void) {
     if (R.in_pass) return 1;
     if (g_split < 0) { const char *e = getenv("WT_VK_SPLIT"); g_split = e ? atoi(e) : (strstr(V.props.deviceName, "Turnip") || D.intel_old) ? 20 : VK_SPLIT_DEFAULT; g_split_dense = !e && !g_split; }      /* Turnip / old Intel Windows (issue 327): split submissions between passes */
     if (g_split > 0 && R.recording && g_cmd_draws >= g_split) { cmd_submit(NULL, NULL); g_splits++; }      /* round 16: the GPU starts on what is recorded so far (a pass has just ended: nothing is cut in two) */
+    else if (g_bc_iso > 0 && R.recording && g_cmd_draws > 0) { cmd_submit(NULL, NULL); g_splits++; g_bc_iso--; }      /* [issue 398] isolate each pass right after the depth pre-pass */
     cmd_begin();
     R.pass_rs = 0;
     memset(ca, 0, sizeof ca); memset(&da, 0, sizeof da);
