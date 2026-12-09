@@ -2,17 +2,27 @@
  * time, but the timeline starts them and its other sounds, so a scene that lags or rushes takes them along. On time the step
  * is even, so jitter in the measured length does not move the picture. *owed is how far the scene is behind real time: up to
  * one even step stays owed, past that an eighth of the rest goes each frame, at most 2.0 a frame, so a stall is paid without
- * a burst and a machine below the frame rate still keeps real time (down to 15 fps; slower, it lags by at most 90 frames). */
+ * a burst and a machine below the frame rate still keeps real time (down to 15 fps; slower, it lags by at most 90 frames).
+ * *avg is a slow mean of the frame length (#368): once it is clearly above even the frame rate is below the scene's, so the
+ * step is the mean, up to what real time has run (owed + due), and the picture keeps within one even step of the sound
+ * instead of 8 times the shortfall behind (133 ms at 30 fps in a 60 fps scene). A hitch moves the mean by 1/16 of its excess,
+ * so for about 30 frames after it the debt is paid a little faster (1.22 times the even step at most after 3 even steps late,
+ * against 1.13). The mean is the machine's: h_frame_clock keeps it through loads and pauses and feeds it gameplay frames too
+ * (scene_mean), so a scene starts at the frame rate the machine has been running instead of climbing to it. */
 #ifndef SCENE_STEP_H
 #define SCENE_STEP_H
-static float scene_step(float *owed, float due, float even) {
-    float o = *owed + due - even, k = even;
+static void scene_mean(float *avg, float due) { *avg += ((due < 2.0f ? due : 2.0f) - *avg) / 16.0f; }
+static float scene_step(float *owed, float *avg, float due, float even) {
+    float base = even, run = *owed + due < *avg ? *owed + due : *avg;    /* the mean, but never past real time (a stale mean after slow frames) */
+    if (*avg > even * 1.02f && run > even) base = run;
+    float o = *owed + due - base, k = base;
     if (o > 90.0f) o = 90.0f;                      /* a window held for minutes must not fast-forward the scene for minutes */
     if (o < -90.0f) o = -90.0f;
     if (o > even) k += (o - even) / 8.0f; else if (o < -even) k += (o + even) / 8.0f;
     if (k < 0.03125f) k = 0.03125f;                /* 1/32 of a 30 Hz frame = 1/16 of 60 Hz (960 fps floor) */
     if (k > 2.0f) k = 2.0f;
-    *owed = o + even - k;
+    *owed = o + base - k;
+    scene_mean(avg, due);
     return k;
 }
 /* The step of the spider ride's scene (eva142 with flag 16; the other rides' scenes take scene_step, #156): its prompt code
