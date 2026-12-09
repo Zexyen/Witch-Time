@@ -472,7 +472,7 @@ static struct {
     /* pass */
     int in_pass, pass_w, pass_h, pass_has_depth;
     int pass_rs; float pass_sx, pass_sy;           /* track O: the pass draws into scaled images (pass_w, pass_h are the images'; sx, sy = image / game) */
-    uint32_t pass_draws; int pass_last_vs, pass_last_fs; uint64_t pass_last_vs_hb, pass_last_fs_hb;      /* [issue 398] breadcrumb summary for the open pass */
+    uint32_t pass_draws, pass_flags; int pass_first_vs, pass_first_fs, pass_last_vs, pass_last_fs; uint64_t pass_last_vs_hb, pass_last_fs_hb;      /* [issue 398] breadcrumb summary for the open pass */
     /* NVN state as left by the commands executed so far */
     TexPool *tpool; SamplerPool *spool;
     Prog *prog[6];
@@ -700,13 +700,14 @@ static BcRec g_bc_rec[BC_RING];
 static void bc_init_check(void) {
     if (g_bc_on >= 0) return;
     const char *e = getenv("WT_VK_BREADCRUMB");
-    g_bc_on = e && e[0] ? atoi(e) != 0 : (D.intel_old || g_ck_rec != 0);
-    if (g_bc_on) {
+    g_bc_on = e && e[0] ? atoi(e) : (D.intel_old ? 2 : g_ck_rec != 0 ? 1 : 0);
+    if (g_bc_on > 0) {
         g_bc_buf = vbuf_new((uint64_t)BC_RING * 4u, VK_BUFFER_USAGE_TRANSFER_DST_BIT, &g_bc_mem);
         if (!g_bc_mem.map) { vkDestroyBuffer(V.device, g_bc_buf, NULL); vmem_free(g_bc_mem); g_bc_buf = VK_NULL_HANDLE; g_bc_on = 0; return; }
         memset(g_bc_mem.map, 0, (size_t)BC_RING * 4u);
-        printf("nvn_vk: GPU breadcrumbs enabled (%u-slot coherent ring; %s)\n", (unsigned)BC_RING,
-               e && e[0] ? "WT_VK_BREADCRUMB=1" : D.intel_old ? "default on old Intel Windows, issue 398; WT_VK_BREADCRUMB=0 off" : "WT_VK_CHECKPOINTS=1");
+        printf("nvn_vk: GPU breadcrumbs enabled (mode %d%s, %u-slot coherent ring; %s)\n", g_bc_on,
+               g_bc_on >= 2 ? " host-flushed" : "", (unsigned)BC_RING,
+               e && e[0] ? "WT_VK_BREADCRUMB" : D.intel_old ? "default on old Intel Windows, issue 398; WT_VK_BREADCRUMB=0 off" : "WT_VK_CHECKPOINTS=1");
     }
 }
 static void bc_mark(uint8_t kind, int a, int b, int c, int d, uint32_t u0, uint32_t u1, uint32_t u2, uint64_t h0, uint64_t h1) {
@@ -717,7 +718,18 @@ static void bc_mark(uint8_t kind, int a, int b, int c, int d, uint32_t u0, uint3
     BcRec *r = &g_bc_rec[idx];
     r->id = id; r->kind = kind; r->frame = nvn_front_frame_next(); r->serial = R.serial + 1;
     r->a = a; r->b = b; r->c = c; r->d = d; r->u0 = u0; r->u1 = u1; r->u2 = u2; r->h0 = h0; r->h1 = h1;
-    vkCmdUpdateBuffer(R.cmd, g_bc_buf, (VkDeviceSize)idx * 4u, 4u, &id);
+    if (g_bc_on >= 2) {
+        /* [issue 398] Mode 2 (default on D.intel_old): wait for prior work and flush each breadcrumb out of GPU L3
+         * to host-visible RAM immediately, so a mid-submission fault names the exact pass/dispatch rather than the
+         * previous completed command buffer. */
+        VkMemoryBarrier mb0 = {VK_STRUCTURE_TYPE_MEMORY_BARRIER, NULL, VK_ACCESS_MEMORY_WRITE_BIT, VK_ACCESS_TRANSFER_WRITE_BIT};
+        vkCmdPipelineBarrier(R.cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &mb0, 0, NULL, 0, NULL);
+        vkCmdUpdateBuffer(R.cmd, g_bc_buf, (VkDeviceSize)idx * 4u, 4u, &id);
+        VkMemoryBarrier mb1 = {VK_STRUCTURE_TYPE_MEMORY_BARRIER, NULL, VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_HOST_READ_BIT};
+        vkCmdPipelineBarrier(R.cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0, 1, &mb1, 0, NULL, 0, NULL);
+    } else {
+        vkCmdUpdateBuffer(R.cmd, g_bc_buf, (VkDeviceSize)idx * 4u, 4u, &id);
+    }
 }
 static void bc_print_rec(const char *tag, uint32_t id) {
     if (!id || id > g_bc_seq || g_bc_seq - id >= BC_RING) { printf("  %s #%u (overwritten)\n", tag, id); return; }
@@ -726,7 +738,7 @@ static void bc_print_rec(const char *tag, uint32_t id) {
     switch (r->kind) {
     case BC_CMD_BEGIN:  printf("  %s #%u f%lld sub%llu CMD_BEGIN slot=%d\n", tag, id, r->frame, (unsigned long long)r->serial, r->a); break;
     case BC_PASS_BEGIN: printf("  %s #%u f%lld sub%llu PASS_BEGIN %dx%d ncol=%d cfmt=%d dfmt=%u fb=%u\n", tag, id, r->frame, (unsigned long long)r->serial, r->a, r->b, r->c, r->d, r->u0, r->u1); break;
-    case BC_PASS_END:   printf("  %s #%u f%lld sub%llu PASS_END draws=%u last_vs=#%d(%016llx) last_fs=#%d(%016llx) stores=%d\n", tag, id, r->frame, (unsigned long long)r->serial, r->u0, r->a, (unsigned long long)r->h0, r->b, (unsigned long long)r->h1, r->c); break;
+    case BC_PASS_END:   printf("  %s #%u f%lld sub%llu PASS_END draws=%u first=#%d/#%d last=#%d(%016llx)/#%d(%016llx) flags=0x%x\n", tag, id, r->frame, (unsigned long long)r->serial, r->u0, (int)r->u1, (int)r->u2, r->a, (unsigned long long)r->h0, r->b, (unsigned long long)r->h1, (unsigned)r->c); break;
     case BC_DISP_BEGIN: printf("  %s #%u f%lld sub%llu DISP_BEGIN cs=#%d(%016llx) groups=%ux%ux%u live=%d kept=%d wmask=0x%x\n", tag, id, r->frame, (unsigned long long)r->serial, r->a, (unsigned long long)r->h0, r->u0, r->u1, r->u2, r->b, r->c, (unsigned)r->d); break;
     case BC_DISP_END:   printf("  %s #%u f%lld sub%llu DISP_END cs=#%d(%016llx)\n", tag, id, r->frame, (unsigned long long)r->serial, r->a, (unsigned long long)r->h0); break;
     case BC_BLIT:       printf("  %s #%u f%lld sub%llu BLIT fmt %d->%d %dx%d->%ux%u kind=%u\n", tag, id, r->frame, (unsigned long long)r->serial, r->a, r->b, r->c, r->d, r->u0, r->u1, r->u2); break;
@@ -764,20 +776,20 @@ static void bc_dump(void) {
     }
     if (last_gpu) {
         uint32_t from = last_gpu > 6 ? last_gpu - 6 : 1;
-        uint32_t to = last_gpu + 10 < g_bc_seq ? last_gpu + 10 : g_bc_seq;
-        printf("nvn_vk_bc: window around last retired #%u:\n", last_gpu);
+        uint32_t to = last_gpu + 96 < g_bc_seq ? last_gpu + 96 : g_bc_seq;
+        printf("nvn_vk_bc: window around last retired #%u (flags: 1=stores 2=tess 4=dclamp 8=cb 16=img 32=ssbow):\n", last_gpu);
         for (uint32_t id = from; id <= to; id++) {
             const char *tag = id == last_gpu ? "RETIRED->" : id == last_gpu + 1 ? "STUCK->  " : id < last_gpu ? "before   " : "after    ";
             bc_print_rec(tag, id);
         }
     } else {
-        uint32_t from = g_bc_seq > 16 ? g_bc_seq - 16 : 1;
+        uint32_t from = g_bc_seq > 32 ? g_bc_seq - 32 : 1;
         printf("nvn_vk_bc: no breadcrumb retired in ring; last %u recorded:\n", g_bc_seq - from + 1);
         for (uint32_t id = from; id <= g_bc_seq; id++) bc_print_rec("rec      ", id);
     }
     if (g_bc_sub_slot >= 0) {
         const Slot *s = &R.slot[g_bc_sub_slot];
-        if (s->bc1 > s->bc0 && (!last_gpu || s->bc0 + 1 > last_gpu + 10)) {
+        if (s->bc1 > s->bc0 && (!last_gpu || s->bc0 + 1 > last_gpu + 96)) {
             uint32_t from = s->bc1 > s->bc0 + 16 ? s->bc1 - 15 : s->bc0 + 1;
             printf("nvn_vk_bc: tail of submitting slot %d (#%u..#%u):\n", g_bc_sub_slot, from, s->bc1);
             for (uint32_t id = from; id <= s->bc1; id++) bc_print_rec("sub      ", id);
@@ -787,14 +799,14 @@ static void bc_dump(void) {
 }
 __attribute__((noinline)) static void pass_end(void) {
     if (R.in_pass) {
-        int had_stores = R.pass_stores;
+        uint32_t pflags = R.pass_flags | (R.pass_stores ? 1u : 0u);
         passwhy_note(__builtin_return_address(0));
         oq_end();
         if (D.use_rp) vkCmdEndRenderPass(R.cmd); else vkCmdEndRendering(R.cmd);
         R.in_pass = 0; R.pass_has_depth = 0;
-        bc_mark(BC_PASS_END, R.pass_last_vs, R.pass_last_fs, had_stores, 0, R.pass_draws, 0, 0, R.pass_last_vs_hb, R.pass_last_fs_hb);
         if (g_dump_on) dump_pass_end();
         if (R.pass_stores) { R.pass_stores = 0; storage_barrier(); }
+        bc_mark(BC_PASS_END, R.pass_last_vs, R.pass_last_fs, (int)pflags, 0, R.pass_draws, (uint32_t)R.pass_first_vs, (uint32_t)R.pass_first_fs, R.pass_last_vs_hb, R.pass_last_fs_hb);
     }
 }
 static LONG64 g_tm[12];                          /* ticks: 0 wait for a submission, 1 copy-back, 2 dispatch, 3 batch replay, 4 present, 5 pipelines, 6 modules, 7 copy-back wait at batch start, 8 draw preparation */
@@ -2771,7 +2783,7 @@ static int pass_begin(void) {
         vkCmdBeginRenderPass(R.cmd, &rbi, VK_SUBPASS_CONTENTS_INLINE);
     } else vkCmdBeginRendering(R.cmd, &ri);
     R.in_pass = 1; R.pass_w = w; R.pass_h = h; R.pass_has_depth = has_depth;
-    R.pass_draws = 0; R.pass_last_vs = R.pass_last_fs = -1; R.pass_last_vs_hb = R.pass_last_fs_hb = 0;
+    R.pass_draws = 0; R.pass_flags = 0; R.pass_first_vs = R.pass_first_fs = R.pass_last_vs = R.pass_last_fs = -1; R.pass_last_vs_hb = R.pass_last_fs_hb = 0;
     if (g_dump_on) dump_pass_begin(w, h);
     oq_begin();                                           /* [Recomps#1] SAMPLES_PASSED counter running */
     return 1;
@@ -5276,9 +5288,10 @@ static int draw_prepare(unsigned prim) {
     VRes *vkept[16];                               /* finding 140: the streams read from kept buffers */
     uint32_t streams = R.vi_streams & 0xffffu, present = 0, vkept_mask = 0;
     int from_cb = 0, vrc = vrc_use();
+    int img_stores = stores;
     for (int attempt = 0; ; attempt++) {           /* [issue 398] if cb_sync runs mid-draw, re-resolve CB/ring bindings cleanly (as compute_dispatch_run) */
         uint32_t epoch = g_cb_epoch;
-        nbuf = 0; g_dw_n = 0; stores = 0; need_war = 0; from_cb = 0; present = 0; vkept_mask = 0;
+        nbuf = 0; g_dw_n = 0; stores = img_stores; need_war = 0; from_cb = 0; present = 0; vkept_mask = 0;
         for (int j = 0; j < nsv; j++) {
             int s = sx[j];
             VStage *v = sv[j];
@@ -5570,7 +5583,16 @@ static int draw_prepare(unsigned prim) {
     }
     if (stores) { R.pass_stores = 1; g_gpu_writes++; }      /* [witchtime] pass_end makes the writes visible; indirect_src waits again */
     g_dp_fs_stores = fs && fs->images && !fs->ssbo_w;      /* [witchtime] issue 147 (rs_store_low): a stage that also writes buffers would write them twice */
-    R.pass_draws++; R.pass_last_vs = R.prog[0] ? R.prog[0]->serial : -1; R.pass_last_fs = R.prog[1] ? R.prog[1]->serial : -1; R.pass_last_vs_hb = vs->hb; R.pass_last_fs_hb = fs ? fs->hb : 0;
+    {
+        int vs_s = R.prog[0] ? R.prog[0]->serial : -1, fs_s = R.prog[1] ? R.prog[1]->serial : -1;
+        if (!R.pass_draws) { R.pass_first_vs = vs_s; R.pass_first_fs = fs_s; }
+        R.pass_draws++; R.pass_last_vs = vs_s; R.pass_last_fs = fs_s; R.pass_last_vs_hb = vs->hb; R.pass_last_fs_hb = fs ? fs->hb : 0;
+        if (tess) R.pass_flags |= 2u;
+        if (R.depth_clamp) R.pass_flags |= 4u;
+        if (from_cb) R.pass_flags |= 8u;
+        if (img_stores) R.pass_flags |= 16u;
+        if (g_dw_n) R.pass_flags |= 32u;
+    }
     ckpt(0, vs, fs, tes);                          /* [issue 26] */
     for (int i = 0; i < g_dw_n; i++) if (g_dw_cb[i]->state == 1 && R.recording) g_dw_cb[i]->wserial = R.serial + 1;
     return 1;
