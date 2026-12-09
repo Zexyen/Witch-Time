@@ -871,8 +871,8 @@ void h_frame_clock(Ctx *c) {
     if (!fixed) memcpy(&old_carry, (void *)(uintptr_t)(obj + 0xe4), 4);
     f_7100c1f600(c);
     {
-        static float owed;                         /* 30 Hz frames of real time the scene is behind (scene_step.h) */
-        static int was_fixed;
+        static float owed, avg;                    /* 30 Hz frames of real time the scene is behind, and its mean frame (scene_step.h) */
+        static int was_fixed, frames;
         if (fixed) {
             float v, ms;
             uint32_t flags = state_flags();
@@ -881,11 +881,18 @@ void h_frame_clock(Ctx *c) {
             if (g_one_pass && !g_exact && rate > 0 && rate != 60) even = 30.0f / (float)(rate > 60 && game_pace_hz >= 60 && game_pace_hz < rate ? game_pace_hz : rate);      /* frame generation's cap: the ticks the game gets */
             float due = ms > 0.0f && ms == ms ? ms / (1000.0f / 30.0f) : even;
             if (uncap_on() && !rate && due < even && !g_exact) even = due;
-            /* the load before a scene is not the scene's time, nor is its pause menu (flags 14 and 0: its clock stands) */
-            if (!was_fixed || flags & 0x4001) { owed = 0.0f; due = even; }
-            float k = g_exact ? scene_even(&owed, due, even, &g_one_pass, g_half) : scene_step(&owed, due, even);
+            /* the load before a scene is not the scene's time, nor is its pause menu (flags 14 and 0: its clock stands); the
+             * mean frame is kept through both (#368: reset to even, a slow machine fell 75-135 ms behind for 3-5 s after each) */
+            int reset = !was_fixed || flags & 0x4001;
+            if (reset) { owed = 0.0f; due = even; if (avg < even) avg = even; }
+            float k = g_exact ? scene_even(&owed, due, even, &g_one_pass, g_half) : reset ? even : scene_step(&owed, &avg, due, even);
+            if (!was_fixed) frames = 0;
+            if (!g_exact && !reset && ++frames % 600 == 0) printf("fixed-step clock: picture %.0f ms behind real time (avg frame %.1f ms, step %.3f)\n", owed * (1000.0f / 30.0f), avg * (1000.0f / 30.0f), k);
             v *= g_one_pass ? 2.0f * k : k;            /* one logic step: it is 2 of the 1/60 s ones of a 30 Hz frame */
             memcpy((void *)(uintptr_t)(obj + 0xe0), &v, 4);
+        } else {                                   /* gameplay's frames: a scene starts at the machine's frame rate */
+            float ms; memcpy(&ms, (void *)(uintptr_t)(obj + 0xf0), 4);
+            if (ms > 0.0f && ms == ms) scene_mean(&avg, ms / (1000.0f / 30.0f));
         }
         was_fixed = fixed;
     }
