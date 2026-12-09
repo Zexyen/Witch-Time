@@ -72,6 +72,7 @@ static struct {
 static uint32_t g_ckn;                             /* ckpt, below: read at a submission */
 static int g_ck_rec;                               /* WT_VK_CHECKPOINTS on any driver: records + ckpt_stuck (2 = self-test) */
 static int g_ck_on;                                /* [issue 26] WT_VK_CHECKPOINTS (ckpt, after nvn_vk_m4.c) */
+static int g_ck_amd;                               /* WT_VK_CHECKPOINTS with VK_AMD_buffer_marker (ckpt_markers) */
 static void vkd_fail(const char *fmt, ...) {
     va_list ap; va_start(ap, fmt); printf("nvn_vk: FATAL: "); vprintf(fmt, ap); printf("\n"); va_end(ap); fflush(stdout); ExitProcess(6);
 }
@@ -155,7 +156,11 @@ static void vkd_device_info(VkDeviceCreateInfo *di, const VkExtensionProperties 
         g_ck_rec = e ? atoi(e) : 0;
         g_ck_on = g_ck_rec && has_name(dext, ndext, "VK_NV_device_diagnostic_checkpoints");
         if (g_ck_on) D.exts[D.next++] = "VK_NV_device_diagnostic_checkpoints";
-        if (e && atoi(e)) printf("nvn_vk: WT_VK_CHECKPOINTS=1: %s\n", g_ck_on ? "a checkpoint before every draw and dispatch (VK_NV_device_diagnostic_checkpoints); a lost device prints the last ones the GPU passed" : "the driver has no VK_NV_device_diagnostic_checkpoints: records only; a wait for the GPU of over 0.5 s prints the submissions in flight and the draws of the first unfinished one (\"nvn_vk_stuck:\"; WT_VK_SPLIT=1 makes about one submission per pass)");
+        g_ck_amd = g_ck_rec && !g_ck_on && has_name(dext, ndext, "VK_AMD_buffer_marker");      /* phase-jump GPU hang: RADV and AMD have no checkpoints, these markers instead */
+        if (g_ck_amd) D.exts[D.next++] = "VK_AMD_buffer_marker";
+        if (e && atoi(e)) printf("nvn_vk: WT_VK_CHECKPOINTS=1: %s\n", g_ck_on ? "a checkpoint before every draw and dispatch (VK_NV_device_diagnostic_checkpoints); a lost device prints the last ones the GPU passed" :
+                                 g_ck_amd ? "a buffer marker before every draw and dispatch (VK_AMD_buffer_marker): a wait for the GPU of over 0.5 s and a lost device print the last marker the GPU started and the last one all work before had finished (\"nvn_vk_markers:\"), and the submissions in flight (\"nvn_vk_stuck:\")" :
+                                 "the driver has no VK_NV_device_diagnostic_checkpoints: records only; a wait for the GPU of over 0.5 s prints the submissions in flight and the draws of the first unfinished one (\"nvn_vk_stuck:\"; WT_VK_SPLIT=1 makes about one submission per pass)");
     }
     dlss_device_exts(dext, ndext);                 /* [witchtime] issue 190 (nvn_vk_dlss.c) */
     tail = fsr4_device_exts(dext, ndext, tail);    /* [witchtime] FSR 4 (nvn_vk_fsr4.c) */
@@ -2085,12 +2090,22 @@ static PFN_vkGetQueueCheckpointDataNV vkGetQueueCheckpointDataNV_;
 typedef struct { long long frame; uint32_t draw; uint8_t kind; uint64_t hb[3]; } CkRec;
 static CkRec g_ck[CK_N];
 static uint32_t g_ckn;                             /* records made; marker = 1 + the record's number */
+/* Phase-jump GPU hang (RX 9070 XT, RADV): a job in the first scene frame after a debug jump outlived amdgpu's 2 s gfx timeout,
+ * and RADV has neither NVIDIA's checkpoints nor a fault address for a timeout. With VK_AMD_buffer_marker every record also
+ * writes its marker into system memory twice: [0] when the command processor reaches it (top of pipe), [1] once all work
+ * before it has finished (bottom of pipe). The job that never ends is the record named by [1], or just after it. */
+static PFN_vkCmdWriteBufferMarkerAMD vkCmdWriteBufferMarkerAMD_;
+static VkBuffer g_ckm_buf; static VMem g_ckm_mem;
 static void ckpt(int kind, const VStage *a, const VStage *b, const VStage *c) {
     if (!g_ck_rec || !R.cmd) return;
     uint32_t i = g_ckn++ % CK_N;
     g_ck[i].frame = nvn_front_frame_next(); g_ck[i].draw = (uint32_t)R.frame_draws; g_ck[i].kind = (uint8_t)kind;
     g_ck[i].hb[0] = a ? a->hb : 0; g_ck[i].hb[1] = b ? b->hb : 0; g_ck[i].hb[2] = c ? c->hb : 0;
     if (vkCmdSetCheckpointNV_) vkCmdSetCheckpointNV_(R.cmd, (void *)(uintptr_t)g_ckn);
+    if (g_ckm_mem.map) {
+        vkCmdWriteBufferMarkerAMD_(R.cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, g_ckm_buf, 0, g_ckn);
+        vkCmdWriteBufferMarkerAMD_(R.cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, g_ckm_buf, 4, g_ckn);
+    }
 }
 static void ckpt_print(const char *what, uint32_t m) {
     if (!m || m > g_ckn || g_ckn - m >= CK_N) { printf("  %s: marker %u (no record)\n", what, m); return; }
@@ -2098,6 +2113,16 @@ static void ckpt_print(const char *what, uint32_t m) {
     printf("  %s: marker %u of %u: frame %lld, draw %u of the frame, %s, stages hb %016llx %016llx %016llx\n", what, m, g_ckn, k->frame, k->draw,
            k->kind == 3 ? "before an FSR pass (stages hb = the pass: 0 motion vectors, 1 prepare inputs, 2 luma pyramid, 3 shading change pyramid, 4 shading change, 5 reactivity, 6 luma instability, 7 accumulate, then its blit)" :
            k->kind == 2 ? "END of that draw or dispatch" : k->kind ? "before a compute dispatch" : k->hb[2] ? "before a draw (vertex, fragment, tessellation evaluation)" : "before a draw (vertex, fragment)", (unsigned long long)k->hb[0], (unsigned long long)k->hb[1], (unsigned long long)k->hb[2]);
+}
+static void ckpt_markers(const char *when) {
+    if (!g_ckm_mem.map) return;
+    uint32_t top = ((volatile uint32_t *)g_ckm_mem.map)[0], done = ((volatile uint32_t *)g_ckm_mem.map)[1];
+    printf("nvn_vk_markers: %s: the GPU reached marker %u and finished all work before marker %u (VK_AMD_buffer_marker; %u records made)\n", when, top, done, g_ckn);
+    if (!done) { fflush(stdout); return; }
+    if (g_ckn - done < CK_N && g_ck[(done - 1) % CK_N].kind == 2) { ckpt_print("STOPPED AFTER the end of this draw or dispatch, in the commands that follow it, before", done); ckpt_print("the next marker", done + 1); }
+    else ckpt_print("STOPPED IN this draw or dispatch (everything before it finished)", done);
+    for (uint32_t m = done + 1, n = 0; m <= top && n < 8; m++) if (g_ckn - m < CK_N && g_ck[(m - 1) % CK_N].kind != 2) { ckpt_print("started after it", m); n++; }
+    fflush(stdout);
 }
 static void ckpt_stuck(void) {
     static uint64_t told; static int tests;
@@ -2114,6 +2139,7 @@ static void ckpt_stuck(void) {
         printf("  submission %llu: %s, %u draw / dispatch records (markers %u..%u)\n", (unsigned long long)s->serial, r == VK_NOT_READY ? "NOT finished" : vk_result_name(r), (s->ck1 - s->ck0 + 1) / 2, s->ck0 + 1, s->ck1);
     }
     if (!stuck) return;
+    ckpt_markers(g_ck_rec > 1 ? "self-test" : "a wait of 0.5 s");
     uint32_t n = 0;
     for (uint32_t m = stuck->ck0 + 1; m - 1 != stuck->ck1 && n < 400; m++)
         if (g_ckn - m >= CK_N || g_ck[(m - 1) % CK_N].kind != 2) { ckpt_print("in the first unfinished submission", m); n++; }
@@ -2121,6 +2147,7 @@ static void ckpt_stuck(void) {
     fflush(stdout);
 }
 static void ckpt_dump(void) {
+    ckpt_markers("the device is lost or stuck");
     if (!g_ck_on || !vkGetQueueCheckpointDataNV_) return;
     VkCheckpointDataNV d[32];
     uint32_t n = 0;
@@ -7696,6 +7723,10 @@ static void vkd_init(void) {
     }
     printf("nvn_vk: descriptors: buffers (set 0) %s, textures (set 1) one set per distinct binding list per command buffer\n", D.has_push ? "pushed (VK_KHR_push_descriptor)" : "one allocated set per draw");
     vkGetPhysicalDeviceMemoryProperties(V.gpu, &D.mp);
+    if (g_ck_amd && (vkCmdWriteBufferMarkerAMD_ = (PFN_vkCmdWriteBufferMarkerAMD)vkGetDeviceProcAddr(V.device, "vkCmdWriteBufferMarkerAMD")) != NULL) {      /* ckpt: system memory (TRANSFER_DST only), still readable after a GPU reset */
+        g_ckm_buf = vbuf_new(8, VK_BUFFER_USAGE_TRANSFER_DST_BIT, &g_ckm_mem);
+        if (g_ckm_mem.map) memset(g_ckm_mem.map, 0, 8);
+    }
     { const char *e = getenv("WT_VK_HOSTCOUNT"); g_hostcount = e ? atoi(e) != 0 : gfx_pace_rate() > 120; }      /* every GPU (#317 had it on the RX 9070 on Windows only); =0: off */
     for (int i = 0; i < NSLOT; i++) {
         VkCommandBufferAllocateInfo ai = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
