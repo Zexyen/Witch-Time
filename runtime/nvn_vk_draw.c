@@ -692,7 +692,7 @@ typedef struct {
     uint32_t u0, u1, u2;
     uint64_t h0, h1;
 } BcRec;
-static int g_bc_on = -1, g_bc_sub_slot = -1, g_bc_iso, g_bc_iso_en = -1;
+static int g_bc_on = -1, g_bc_sub_slot = -1, g_bc_iso, g_bc_iso_en = -1, g_depth_split = -1;
 static int bc_iso_mode(void) {
     if (g_bc_iso_en < 0) {
         const char *e = getenv("WT_VK_BC_ISO");
@@ -701,6 +701,14 @@ static int bc_iso_mode(void) {
                                     g_bc_iso_en, g_bc_iso_en >= 2 ? " + fence wait" : "");
     }
     return g_bc_iso_en;
+}
+static int depth_split_draws(void) {               /* [issue 398] split large depth-only passes mid-pass on D.intel_old */
+    if (g_depth_split < 0) {
+        const char *e = getenv("WT_VK_DEPTH_SPLIT");
+        g_depth_split = e && e[0] ? atoi(e) : (D.intel_old ? 64 : 0);
+        if (g_depth_split > 0) printf("nvn_vk: splitting depth-only pre-passes every %d draws (WT_VK_DEPTH_SPLIT=%d; issue 398)\n", g_depth_split, g_depth_split);
+    }
+    return g_depth_split;
 }
 static VkBuffer g_bc_buf;
 static VMem g_bc_mem;
@@ -727,10 +735,9 @@ static void bc_mark(uint8_t kind, int a, int b, int c, int d, uint32_t u0, uint3
     BcRec *r = &g_bc_rec[idx];
     r->id = id; r->kind = kind; r->frame = nvn_front_frame_next(); r->serial = R.serial + 1;
     r->a = a; r->b = b; r->c = c; r->d = d; r->u0 = u0; r->u1 = u1; r->u2 = u2; r->h0 = h0; r->h1 = h1;
-    if (g_bc_on >= 2) {
-        /* [issue 398] Mode 2 (default on D.intel_old): wait for prior work and flush each breadcrumb out of GPU L3
-         * to host-visible RAM immediately, so a mid-submission fault names the exact pass/dispatch rather than the
-         * previous completed command buffer. */
+    if (g_bc_on >= 2 || (kind == BC_CMD_END && D.intel_old)) {
+        /* [issue 398] Mode 2 (or CMD_END on D.intel_old): wait for prior work and flush the breadcrumb out of GPU L3
+         * to host-visible RAM so CMD_END cannot race ahead of a faulting draw or HiZ layout transition. */
         VkMemoryBarrier mb0 = {VK_STRUCTURE_TYPE_MEMORY_BARRIER, NULL, VK_ACCESS_MEMORY_WRITE_BIT, VK_ACCESS_TRANSFER_WRITE_BIT};
         vkCmdPipelineBarrier(R.cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &mb0, 0, NULL, 0, NULL);
         vkCmdUpdateBuffer(R.cmd, g_bc_buf, (VkDeviceSize)idx * 4u, 4u, &id);
@@ -817,7 +824,7 @@ __attribute__((noinline)) static void pass_end(void) {
         if (g_dump_on) dump_pass_end();
         if (R.pass_stores) { R.pass_stores = 0; storage_barrier(); }
         bc_mark(BC_PASS_END, R.pass_last_vs, R.pass_last_fs, (int)pflags, 0, R.pass_draws, (uint32_t)R.pass_first_vs, (uint32_t)R.pass_first_fs, R.pass_last_vs_hb, R.pass_last_fs_hb);
-        if (!R.ncol && had_depth && R.pass_draws >= 20 && pw < 1600 && bc_iso_mode() > 0) g_bc_iso = 8;      /* [issue 398] isolate passes after the depth pre-pass */
+        if (!R.ncol && had_depth && R.pass_draws >= 20 && pw < 1600 && !depth_split_draws() && bc_iso_mode() > 0) g_bc_iso = 8;      /* [issue 398] isolate passes after the depth pre-pass */
     }
 }
 static LONG64 g_tm[12];                          /* ticks: 0 wait for a submission, 1 copy-back, 2 dispatch, 3 batch replay, 4 present, 5 pipelines, 6 modules, 7 copy-back wait at batch start, 8 draw preparation */
@@ -1526,6 +1533,13 @@ static void image_barrier(VkImage img, VkFlags aspect, VkImageLayout from, VkIma
 static void vt_layout(VTex *vt, VkImageLayout to) {
     if (vt->layout == to) return;
     pass_end();
+    if (vt->aspect != VK_IMAGE_ASPECT_COLOR_BIT && vt->layout == VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL &&
+        to == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL && R.recording && g_cmd_draws > 0 && bc_iso_mode() > 0) {      /* [issue 398] finish the depth pre-pass before its depth->sample HiZ resolve */
+        int slot = R.cur;
+        cmd_submit(NULL, NULL); g_splits++;
+        if (bc_iso_mode() >= 2 && R.slot[slot].pending) slot_wait(&R.slot[slot]);
+        g_bc_iso = 4;
+    }
     cmd_begin();
     image_barrier(vt->img, vt->aspect, vt->layout, to);
     vt->layout = to;
@@ -5213,6 +5227,17 @@ static void fsr_mv_commit(int indexed, VkBuffer ib, VkDeviceSize iboff, VkIndexT
  * preparation has ended (nothing between that and the draw call submits): that one is named. */
 static CB *g_dw_cb[32]; static int g_dw_n;
 static int draw_prepare(unsigned prim) {
+    if (R.in_pass && !R.ncol && R.pass_has_depth && R.pass_w < 1600) {      /* [issue 398] split large depth-only pre-passes mid-pass on D.intel_old */
+        int ds = depth_split_draws();
+        if (ds > 0 && (int)R.pass_draws >= ds) {
+            pass_end();
+            if (R.recording) {
+                int slot = R.cur;
+                cmd_submit(NULL, NULL); g_splits++;
+                if (bc_iso_mode() >= 2 && R.slot[slot].pending) slot_wait(&R.slot[slot]);
+            }
+        }
+    }
     g_dw_n = 0;
     g_dp_fs_stores = 0;
     if (g_ptm_on < 0) g_ptm_on = getenv("WT_VK_PREPTIME") && atoi(getenv("WT_VK_PREPTIME"));
