@@ -693,11 +693,12 @@ typedef struct {
     uint64_t h0, h1;
 } BcRec;
 static int g_bc_on = -1, g_bc_sub_slot = -1, g_bc_iso, g_bc_iso_en = -1;
-static int bc_iso_enabled(void) {
+static int bc_iso_mode(void) {
     if (g_bc_iso_en < 0) {
         const char *e = getenv("WT_VK_BC_ISO");
-        g_bc_iso_en = e && e[0] ? atoi(e) != 0 : D.intel_old;
-        if (g_bc_iso_en) printf("nvn_vk: isolating post-depth-prepass passes into separate submissions (WT_VK_BC_ISO=1; issue 398)\n");
+        g_bc_iso_en = e && e[0] ? atoi(e) : (D.intel_old ? 2 : 0);
+        if (g_bc_iso_en > 0) printf("nvn_vk: isolating post-depth-prepass passes into separate submissions (WT_VK_BC_ISO=%d%s; issue 398)\n",
+                                    g_bc_iso_en, g_bc_iso_en >= 2 ? " + fence wait" : "");
     }
     return g_bc_iso_en;
 }
@@ -816,7 +817,7 @@ __attribute__((noinline)) static void pass_end(void) {
         if (g_dump_on) dump_pass_end();
         if (R.pass_stores) { R.pass_stores = 0; storage_barrier(); }
         bc_mark(BC_PASS_END, R.pass_last_vs, R.pass_last_fs, (int)pflags, 0, R.pass_draws, (uint32_t)R.pass_first_vs, (uint32_t)R.pass_first_fs, R.pass_last_vs_hb, R.pass_last_fs_hb);
-        if (!R.ncol && had_depth && R.pass_draws >= 20 && pw < 1600 && bc_iso_enabled()) g_bc_iso = 8;      /* [issue 398] isolate passes after the depth pre-pass */
+        if (!R.ncol && had_depth && R.pass_draws >= 20 && pw < 1600 && bc_iso_mode() > 0) g_bc_iso = 8;      /* [issue 398] isolate passes after the depth pre-pass */
     }
 }
 static LONG64 g_tm[12];                          /* ticks: 0 wait for a submission, 1 copy-back, 2 dispatch, 3 batch replay, 4 present, 5 pipelines, 6 modules, 7 copy-back wait at batch start, 8 draw preparation */
@@ -900,6 +901,15 @@ static void slot_wait(Slot *s) {
     g_tm[0] += tk() - t0;
     if (r != VK_SUCCESS) { if (r == VK_ERROR_DEVICE_LOST) { fault_dump(); bc_dump(); } ckpt_dump(); vkd_fail(r == VK_TIMEOUT ? "a submitted command buffer did not finish within 20 s (%s): the GPU is stuck" : "the wait for a submitted command buffer ended with %s (no 20 s passed): the GPU hung or faulted and the driver or the system reset it", vk_result_name(r)); }      /* [issue 163] a lost device ends the wait at once: "within 20 s" was read as a 20 s wait */
     VKC(vkResetFences(V.device, 1, &s->fence));
+    if (g_bc_on > 0 && s->bc1 > s->bc0 && g_bc_seq - s->bc1 < BC_RING && g_bc_mem.map) {      /* [issue 398] catch silent WDDM reset where fence signals without executing the command buffer */
+        const volatile uint32_t *m = (const volatile uint32_t *)g_bc_mem.map;
+        if (m[s->bc1 & (BC_RING - 1)] != s->bc1) {
+            printf("nvn_vk_bc: submission %llu (slot %d, frame %lld) fence signalled but CMD_END #%u did not retire (silent GPU reset)\n",
+                   (unsigned long long)s->serial, (int)(s - R.slot), (long long)s->ts_frame, s->bc1);
+            bc_dump();
+            vkd_fail("submission %llu fence signalled without retiring its GPU commands (silent GPU reset)", (unsigned long long)s->serial);
+        }
+    }
     if (g_ts_on > 0) {                             /* WT_VK_GPUTIME=1: the GPU's own clock at the first and the last command of this buffer */
         uint64_t ts[2] = {0, 0};
         if (vkGetQueryPoolResults(V.device, g_ts_pool, (uint32_t)(s - R.slot) * 2, 2, sizeof ts, ts, 8, VK_QUERY_RESULT_64_BIT) == VK_SUCCESS && ts[1] >= ts[0]) { double ns = (double)(ts[1] - ts[0]) * (double)V.props.limits.timestampPeriod; g_ts_ns += ns; g_ts_n++; if (s->ts_frame >= 0 && s->ts_frame < FRSTAT_N) g_fr_gpu[s->ts_frame] += (float)(ns / 1e6); }
@@ -1238,7 +1248,7 @@ static VkFormat tex_vkfmt(int nf, int *expand, int *decode) {
     }
     switch (nf) {
     case 0x31: return VK_FORMAT_S8_UINT; case 0x32: return VK_FORMAT_D16_UNORM; case 0x33: return d24 ? VK_FORMAT_X8_D24_UNORM_PACK32 : VK_FORMAT_D32_SFLOAT; case 0x34: return VK_FORMAT_D32_SFLOAT;
-    case 0x35: return d24s8 ? VK_FORMAT_D24_UNORM_S8_UINT : VK_FORMAT_D32_SFLOAT_S8_UINT; case 0x36: return VK_FORMAT_D32_SFLOAT_S8_UINT;
+    case 0x35: { static int f32 = -1; if (f32 < 0) { const char *e = getenv("WT_VK_D32S8"); f32 = e && atoi(e) != 0; if (f32) printf("nvn_vk: forcing D32_SFLOAT_S8_UINT for NVN 0x35 (WT_VK_D32S8=1)\n"); } return (!f32 && d24s8) ? VK_FORMAT_D24_UNORM_S8_UINT : VK_FORMAT_D32_SFLOAT_S8_UINT; } case 0x36: return VK_FORMAT_D32_SFLOAT_S8_UINT;
     case 0x37: case 0x38: return VK_FORMAT_R8G8B8A8_SRGB; case 0x39: return VK_FORMAT_R4G4B4A4_UNORM_PACK16; case 0x3A: case 0x3B: return VK_FORMAT_R5G5B5A1_UNORM_PACK16;
     case 0x3C: return VK_FORMAT_R5G6B5_UNORM_PACK16; case 0x3D: return VK_FORMAT_A2B10G10R10_UNORM_PACK32; case 0x3E: return VK_FORMAT_A2B10G10R10_UINT_PACK32;
     case 0x3F: return VK_FORMAT_B10G11R11_UFLOAT_PACK32; case 0x40: return VK_FORMAT_E5B9G9R9_UFLOAT_PACK32;
@@ -2673,8 +2683,15 @@ static int pass_begin(void) {
     int w = 0, h = 0, samples = 1, has_depth = 0;
     if (R.in_pass) return 1;
     if (g_split < 0) { const char *e = getenv("WT_VK_SPLIT"); g_split = e ? atoi(e) : (strstr(V.props.deviceName, "Turnip") || D.intel_old) ? 20 : VK_SPLIT_DEFAULT; g_split_dense = !e && !g_split; }      /* Turnip / old Intel Windows (issue 327): split submissions between passes */
-    if (g_split > 0 && R.recording && g_cmd_draws >= g_split) { cmd_submit(NULL, NULL); g_splits++; }      /* round 16: the GPU starts on what is recorded so far (a pass has just ended: nothing is cut in two) */
-    else if (g_bc_iso > 0 && R.recording && g_cmd_draws > 0) { cmd_submit(NULL, NULL); g_splits++; g_bc_iso--; }      /* [issue 398] isolate each pass right after the depth pre-pass */
+    if (g_split > 0 && R.recording && g_cmd_draws >= g_split) {      /* round 16: the GPU starts on what is recorded so far (a pass has just ended: nothing is cut in two) */
+        int slot = R.cur;
+        cmd_submit(NULL, NULL); g_splits++;
+        if (g_bc_iso > 0 && bc_iso_mode() >= 2 && R.slot[slot].pending) slot_wait(&R.slot[slot]);
+    } else if (g_bc_iso > 0 && R.recording && g_cmd_draws > 0) {      /* [issue 398] isolate each pass right after the depth pre-pass */
+        int slot = R.cur;
+        cmd_submit(NULL, NULL); g_splits++; g_bc_iso--;
+        if (bc_iso_mode() >= 2 && R.slot[slot].pending) slot_wait(&R.slot[slot]);
+    }
     cmd_begin();
     R.pass_rs = 0;
     memset(ca, 0, sizeof ca); memset(&da, 0, sizeof da);
@@ -6376,7 +6393,7 @@ static void exec(const Cmd *m, int depth) {
         ckpt(2, NULL, NULL, NULL);
         primlog_add(0, a[2] * (a[4] ? a[4] : 1));
         R.frame_draws++; g_cmd_draws++; nvn_front_count(0, 1);
-        if (rs_store_low()) { int ok = draw_prepare((unsigned)a[0]); if (ok) vkCmdDraw(R.cmd, (uint32_t)a[2], (uint32_t)a[4], (uint32_t)a[1], (uint32_t)a[3]); rs_store_done(ok); }      /* [witchtime] issue 147 */
+        if (rs_store_low()) { int ok = draw_prepare((unsigned)a[0]); if (ok) { vkCmdDraw(R.cmd, (uint32_t)a[2], (uint32_t)a[4], (uint32_t)a[1], (uint32_t)a[3]); g_cmd_draws++; } rs_store_done(ok); }      /* [witchtime] issue 147 */
         break;
     case OP_DRAW_ELEMENTS: {
         static int vrc_ib = -1;
@@ -6408,7 +6425,7 @@ static void exec(const Cmd *m, int depth) {
         if (rs_store_low()) {                      /* [witchtime] issue 147; the indices again: the draw's preparation may have wrapped the ring */
             buf_ref(a[3], ib_bytes, (uint64_t)1 << t, &ib);
             int ok = draw_prepare((unsigned)a[0]);
-            if (ok) { vkCmdBindIndexBuffer(R.cmd, ib.buf, ib.off, it); g_dsh_ib = ib.buf; g_dsh_iboff = ib.off; g_dsh_it = it; g_dsh_ib_ok = 1; vkCmdDrawIndexed(R.cmd, (uint32_t)count, (uint32_t)a[6], 0, (int32_t)a[4], (uint32_t)a[5]); }
+            if (ok) { vkCmdBindIndexBuffer(R.cmd, ib.buf, ib.off, it); g_dsh_ib = ib.buf; g_dsh_iboff = ib.off; g_dsh_it = it; g_dsh_ib_ok = 1; vkCmdDrawIndexed(R.cmd, (uint32_t)count, (uint32_t)a[6], 0, (int32_t)a[4], (uint32_t)a[5]); g_cmd_draws++; }
             rs_store_done(ok);
         }
         break;
