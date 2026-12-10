@@ -693,10 +693,10 @@ typedef struct {
     uint64_t h0, h1;
 } BcRec;
 static int g_bc_on = -1, g_bc_sub_slot = -1, g_bc_iso, g_bc_iso_en = -1, g_depth_split = -1;
-static int bc_iso_mode(void) {
+static int bc_iso_mode(void) {                     /* [issue 398] opt-in diagnostic: 1 = isolate post-depth passes, 2 = + fence wait */
     if (g_bc_iso_en < 0) {
         const char *e = getenv("WT_VK_BC_ISO");
-        g_bc_iso_en = e && e[0] ? atoi(e) : (D.intel_old ? 2 : 0);
+        g_bc_iso_en = e && e[0] ? atoi(e) : 0;
         if (g_bc_iso_en > 0) printf("nvn_vk: isolating post-depth-prepass passes into separate submissions (WT_VK_BC_ISO=%d%s; issue 398)\n",
                                     g_bc_iso_en, g_bc_iso_en >= 2 ? " + fence wait" : "");
     }
