@@ -41,8 +41,9 @@ For technical progress and reverse-engineering details, see [`docs/STATUS.md`](d
 
 ## What You Need
 
-You must provide your own legally dumped copy of *Bayonetta 3* (Update **1.2.0**; exact hashes are checked by `verify` in [`tools/wtbuild/src/setup.rs`](tools/wtbuild/src/setup.rs)) in either format:
+You must provide your own legally dumped copy of *Bayonetta 3* (Update **1.2.0**; exact hashes are checked by `verify` in [`tools/wtbuild/src/setup.rs`](tools/wtbuild/src/setup.rs)) in one of these formats:
 
+- **A `.nup` package** (no keys needed) — One unencrypted file with the base game and Update 1.2.0 (or the update in a second `.nup`), made from your own dump with [NUP](https://github.com/a55uka/nup). It holds one program, so it usually comes without The Old Picture Book prologue; the rest of the game plays.
 - **NSP / XCI files** — Base game `.nsp`/`.xci` + Update 1.2.0 `.nsp` (or a merged `.xci`/`.nsp`, or a folder holding both) alongside your console's `prod.keys` (auto-detected next to the packages or in `~/.switch/prod.keys`, or passed with `--keys`). Witch Time extracts everything locally—including **Program 1 (The Old Picture Book prologue)**.
 - **Extracted dump folder** — Contains `exefs/` (`main`, `sdk`, `subsdk0`, `rtld`, `main.npdm` as plain NSO files), `romfs/` (`.pkz` archives and `movie/`), and optionally `program1/`.
 
