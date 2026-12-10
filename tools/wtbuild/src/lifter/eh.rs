@@ -1094,6 +1094,11 @@ fn mod_switches_c(im: &Image) -> String {
         t += if *d { "1, " } else { "0, " };
     }
     t += &format!("0}};\nunsigned char game_mod_on[{}];\n", k.len() + 1);
+    t += "/* per switch: its mod's folder as the player wrote it (the PC Settings panel's Mods page, runtime/pcmenu.c) */\nconst char *const game_mod_names[] = {\n";
+    for (i, (_, ks)) in k.iter().enumerate() {
+        t += &format!("  \"{}\",\n", esc(im.switches.names.get(i).unwrap_or(&ks[0])));
+    }
+    t += "  0\n};\n";
     t
 }
 
@@ -1434,6 +1439,7 @@ mod tests {
                 (false, ["n".into(), "n/\"q\".pchtxt".into(), "n/\"q\".pchtxt :: #1".into()]),
             ],
             words: [(f + 4 - im.base, vec![(0, 0xd65f03c0), (1, 0xd503201f)]), (f + 8 - im.base, vec![(1, bl)])].into_iter().collect(),
+            names: vec!["M".into(), "N".into()],
         };
         let dir = std::env::temp_dir().join(format!("wtbuild-switches-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
@@ -1447,6 +1453,7 @@ mod tests {
         assert!(table.contains("const int game_mod_count = 2;"));
         assert!(table.contains("\"n/\\042q\\042.pchtxt :: #1\""), "{}", table);
         assert!(table.contains("const unsigned char game_mod_default[] = {1, 0, 0};") && table.contains("unsigned char game_mod_on[3];"));
+        assert!(table.contains("const char *const game_mod_names[] = {\n  \"M\",\n  \"N\",\n  0\n};"), "{}", table);
         let _ = fs::remove_dir_all(&dir);
     }
 

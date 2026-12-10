@@ -589,34 +589,101 @@ static void builtin_mods_init(void) {
 /* [witchtime] #253: the code mods compiled in as switches (tools/wtbuild/src/pchtxt.rs Switches; the lifter writes each
  * word one patches as if (game_mod_on[k]) the mod's, else the game's). A switch is on when its mod, its file and its block
  * are on in config/mods.ini (mods_ini.h, read as pchtxt.rs reads it); a key not listed: mod and file on, the block as its
- * @enabled / @disabled line. Set once, before the game's first instruction (boot.c). WT_MODS=none: all off. */
+ * @enabled / @disabled line. Set before the game's first instruction (boot.c), and again when the PC Settings panel's Mods
+ * page switches a mod (pcmenu.c; the game is held then). WT_MODS=none: all off, and no Mods page. While any is on,
+ * achievements are not given (achievements.c). */
 __declspec(dllimport) extern const int game_mod_count;              /* the game library's mod_switches.c (lifter/eh.rs) */
 __declspec(dllimport) extern const char *const game_mod_keys[];     /* 3 per switch: mod, file, block */
 __declspec(dllimport) extern const unsigned char game_mod_default[];
 __declspec(dllimport) extern unsigned char game_mod_on[];
+__declspec(dllimport) extern const char *const game_mod_names[];    /* per switch: its mod's folder as written */
 #include "mods_ini.h"
-void mod_switches_init(void) {
-    int n = game_mod_count, on = 0;
-    if (n <= 0) return;
+static int mods_none(void) {
     const char *env = getenv("WT_MODS");
-    int none = env && (!_stricmp(env, "none") || !strcmp(env, "0"));
-    char path[MAX_PATH], *ini = NULL;
-    mods_ini_path(path);
-    FILE *f = none ? NULL : fopen(path, "rb");
-    if (f) {
-        fseek(f, 0, SEEK_END); long sz = ftell(f); fseek(f, 0, SEEK_SET);
-        ini = calloc(1, (size_t)(sz > 0 ? sz : 0) + 1);
-        if (ini && sz > 0 && fread(ini, 1, (size_t)sz, f) != (size_t)sz) ini[0] = 0;
-        fclose(f);
-    }
-    for (int k = 0; k < n; k++) {
+    return env && (!_stricmp(env, "none") || !strcmp(env, "0"));
+}
+static char *mods_read(const char *path) {                 /* the file's text, or NULL */
+    FILE *f = fopen(path, "rb");
+    if (!f) return NULL;
+    fseek(f, 0, SEEK_END); long sz = ftell(f); fseek(f, 0, SEEK_SET);
+    char *t = calloc(1, (size_t)(sz > 0 ? sz : 0) + 1);
+    if (t && sz > 0 && fread(t, 1, (size_t)sz, f) != (size_t)sz) t[0] = 0;
+    fclose(f);
+    return t;
+}
+static int mods_apply(const char *ini, int none) {         /* game_mod_on from ini; how many are on */
+    int on = 0;
+    for (int k = 0; k < game_mod_count; k++) {
         int v = !none && mods_switch_on(ini, game_mod_keys + 3 * k, game_mod_default[k]);
         game_mod_on[k] = (unsigned char)v;
         on += v;
     }
+    return on;
+}
+void mod_switches_init(void) {
+    int n = game_mod_count;
+    if (n <= 0) return;
+    int none = mods_none();
+    char path[MAX_PATH];
+    mods_ini_path(path);
+    char *ini = none ? NULL : mods_read(path);
+    int on = mods_apply(ini, none);
     free(ini);
     printf("code mod switches: %d compiled in, %d on%s (%s)\n", n, on, none ? " (WT_MODS=none)" : "", path);
     for (int k = 0; k < n; k++) if (game_mod_on[k]) printf("  on: %s\n", game_mod_keys[3 * k + 2]);
+}
+/* the PC Settings panel's Mods page (pcmenu.c): one row a mod that has switches, by its first switch */
+#define MOD_ROWS_MAX 256
+static int g_mod_rows = -1, g_mod_first[MOD_ROWS_MAX];
+static void mod_rows(void) {
+    if (g_mod_rows >= 0) return;
+    g_mod_rows = 0;
+    if (mods_none()) return;
+    for (int k = 0; k < game_mod_count && g_mod_rows < MOD_ROWS_MAX; k++) {
+        int seen = 0;
+        for (int i = 0; i < g_mod_rows && !seen; i++) seen = !strcmp(game_mod_keys[3 * g_mod_first[i]], game_mod_keys[3 * k]);
+        if (!seen) g_mod_first[g_mod_rows++] = k;
+    }
+}
+int mod_switch_mod_count(void) { mod_rows(); return g_mod_rows; }
+const char *mod_switch_mod_name(int i) {
+    if (i < 0 || i >= mod_switch_mod_count()) return "";
+    const char *n = game_mod_names[g_mod_first[i]];
+    return n && n[0] ? n : game_mod_keys[3 * g_mod_first[i]];
+}
+int mod_switch_mod_get(int i) {                            /* 1 when any of the mod's switches runs now (what achievements go by) */
+    if (i < 0 || i >= mod_switch_mod_count()) return 0;
+    for (int k = 0; k < game_mod_count; k++)
+        if (game_mod_on[k] && !strcmp(game_mod_keys[3 * k], game_mod_keys[3 * g_mod_first[i]])) return 1;
+    return 0;
+}
+/* writes the mod's line in mods.ini (as gfx_option_set does: a .tmp, then moved), then switches: 1 done; 0 mods.ini not
+ * written (nothing changed); 2 written on, but none of its switches is (its file or blocks are off there, or @disabled) */
+int mod_switch_mod_set(int i, int on) {
+    if (i < 0 || i >= mod_switch_mod_count()) return 0;
+    char path[MAX_PATH], tmp[MAX_PATH + 8];
+    mods_ini_path(path);
+    char *ini = mods_read(path), *t = mods_ini_set(ini, mod_switch_mod_name(i), on);
+    free(ini);
+    snprintf(tmp, sizeof tmp, "%s.tmp", path);
+    FILE *f = t ? fopen(tmp, "wb") : NULL;
+    int ok = f && fwrite(t, 1, strlen(t), f) == strlen(t);
+    if (f && fclose(f)) ok = 0;
+    if (!ok || !MoveFileExA(tmp, path, MOVEFILE_REPLACE_EXISTING)) {
+        if (f) DeleteFileA(tmp);
+        printf("code mod switches: %s = %s NOT written to %s\n", mod_switch_mod_name(i), on ? "on" : "off", path);
+        free(t);
+        return 0;
+    }
+    int n_on = mods_apply(t, 0);
+    free(t);
+    printf("code mod switches: %s switched %s, %d of %d on (%s)\n", mod_switch_mod_name(i), on ? "on" : "off", n_on, game_mod_count, path);
+    fflush(stdout);
+    return on && !mod_switch_mod_get(i) ? 2 : 1;
+}
+int mod_switch_any_on(void) {                              /* achievements.c: none is given while one is on */
+    for (int k = 0; k < game_mod_count; k++) if (game_mod_on[k]) return 1;
+    return 0;
 }
 static void rom_mods_init(void) {
     const char *env = getenv("WT_MODS");

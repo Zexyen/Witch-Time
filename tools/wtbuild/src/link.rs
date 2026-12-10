@@ -192,7 +192,7 @@ const GAME_EXPORTS: (&[&str], &[&str]) = (
         "game_mod_count",
         "game_mod_keys",
         "game_mod_default",
-        "game_mod_on",
+        "game_mod_on", "game_mod_names",
         "game_fsr_w",
         "game_fsr_h",
         "game_fsr_phases",

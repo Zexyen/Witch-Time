@@ -538,16 +538,20 @@ pub struct Switches {
     pub keys: Vec<(bool, [String; 3])>,
     /// image offset of a word -> (switch, the whole word with the switch's bytes), in file order: the last one on wins
     pub words: BTreeMap<i64, Vec<(usize, u32)>>,
+    /// per switch: its mod's folder as the player wrote it (the PC Settings panel's Mods page)
+    pub names: Vec<String>,
 }
 
 const SWITCHES_HEAD: &str = "# Witch Time: code mods compiled in as switches (wtbuild mods step, tools/wtbuild/src/pchtxt.rs)\n";
 
 impl Switches {
-    /// the file beside main.elf (main.switches) the lift reads: `s <default> <mod> <file> <block>` (tabs), `w <offset> <switch> <word>`
+    /// the file beside main.elf (main.switches) the lift reads: `s <default> <mod> <file> <block> <mod's name>` (tabs),
+    /// `w <offset> <switch> <word>`
     pub fn to_text(&self) -> String {
         let mut t = String::from(SWITCHES_HEAD);
-        for (d, k) in &self.keys {
-            t += &format!("s {}\t{}\n", *d as u8, k.iter().map(|s| s.replace(['\t', '\n', '\r'], " ")).collect::<Vec<_>>().join("\t"));
+        for (i, (d, k)) in self.keys.iter().enumerate() {
+            let f: Vec<String> = k.iter().chain(self.names.get(i)).map(|s| s.replace(['\t', '\n', '\r'], " ")).collect();
+            t += &format!("s {}\t{}\n", *d as u8, f.join("\t"));
         }
         for (off, ws) in &self.words {
             for (k, w) in ws {
@@ -563,8 +567,13 @@ impl Switches {
             let bad = || format!("main.switches line {}: {}", n + 1, l);
             if let Some(r) = l.strip_prefix("s ") {
                 let f: Vec<&str> = r.split('\t').collect();
-                let [d, m, fl, b] = f[..] else { return Err(bad()) };
+                let (d, m, fl, b, name) = match f[..] {
+                    [d, m, fl, b, name] => (d, m, fl, b, name),
+                    [d, m, fl, b] => (d, m, fl, b, m),
+                    _ => return Err(bad()),
+                };
                 sw.keys.push((d == "1", [m.to_string(), fl.to_string(), b.to_string()]));
+                sw.names.push(name.to_string());
             } else if let Some(r) = l.strip_prefix("w ") {
                 let f: Vec<&str> = r.split(' ').collect();
                 let [o, k, w] = f[..] else { return Err(bad()) };
@@ -693,6 +702,7 @@ pub fn split(elf: &[u8], blocks: Vec<Blk>) -> (Vec<Mod>, Switches) {
                     sw.words.entry(w).or_default().push((sw.keys.len(), v));
                 }
                 sw.keys.push((b.default, b.keys));
+                sw.names.push(mod_of(&b.file));
             }
             None if b.on => build.push((b.file, b.title, b.recs)),
             None => {}
@@ -1403,6 +1413,8 @@ mod tests {
         let keys: Vec<&str> = sw.keys.iter().map(|k| k.1[2].as_str()).collect();
         assert_eq!(keys, ["a/exefs/x.pchtxt :: one", "a/exefs/x.pchtxt :: two", "c/exefs/z.pchtxt :: z"]);
         assert_eq!(sw.keys.iter().map(|k| k.0).collect::<Vec<_>>(), [true, false, true]);
+        assert_eq!(sw.names, ["a", "a", "c"]);
+        assert_eq!(Switches::parse("s 1\tm\tm/f\tm/f :: b\n").unwrap().names, ["m"]); // a file without the names
         assert_eq!(sw.words[&0x10], [(0, 0xd65f03c0), (2, 0xd503201f)]);
         assert_eq!(sw.words[&0x20], [(1, (stock(0x20) & 0xffff) | 0x201f << 16)]);
         assert_eq!(sw.on(&st), [true, false, true]);

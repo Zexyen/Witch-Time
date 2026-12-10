@@ -75,3 +75,4 @@ const int game_mod_count = 0;
 const char *const game_mod_keys[1] = {0};
 const unsigned char game_mod_default[1] = {0};
 unsigned char game_mod_on[1];
+const char *const game_mod_names[1] = {0};
