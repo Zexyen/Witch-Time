@@ -260,7 +260,7 @@ fn flow(
             put(&mut st, &mut work, j, refine(&after, true));
         }
         // a code mod switch (#253) may turn a stock b or ret into a word that goes on
-        if i + 1 < n && (!ends(w, text) || text.starts_with("{ extern unsigned char game_mod_on")) {
+        if i + 1 < n && (!ends(w, text) || text.starts_with("{ extern volatile unsigned char game_mod_on")) {
             put(&mut st, &mut work, i + 1, refine(&after, false));
         }
     }

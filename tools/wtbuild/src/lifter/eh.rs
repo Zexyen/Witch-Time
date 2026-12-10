@@ -694,7 +694,7 @@ fn switch_lines(im: &Image, env: &mut dyn CallEnv, f: &mut Fn, lines: &mut [(i64
     let n = lines.len();
     for (i, (pc, stmt)) in lines.iter_mut().enumerate() {
         let Some(ws) = im.switches.words.get(&(*pc - im.base)).filter(|_| !im.patches.contains_key(pc)) else { continue };
-        let mut s = String::from("{ extern unsigned char game_mod_on[]; ");
+        let mut s = String::from("{ extern volatile unsigned char game_mod_on[]; ");
         for &(k, w) in ws.iter().rev() {
             let alt = f.lift(env, w, *pc).unwrap_or_else(|Unimpl(e)| format!("guest_unimpl(0x{}ULL, 0x{:08x}U, \"{}\");", hx(*pc), w, e));
             s += &format!("if (game_mod_on[{}]) {{ {} }} else ", k, alt);
@@ -1093,7 +1093,8 @@ fn mod_switches_c(im: &Image) -> String {
     for (d, _) in k {
         t += if *d { "1, " } else { "0, " };
     }
-    t += &format!("0}};\nunsigned char game_mod_on[{}];\n", k.len() + 1);
+    t += &format!("0}};\n/* volatile: the PC Settings panel switches them while the game runs (a loop must not keep an old one) */\nvolatile unsigned char game_mod_on[{}];\n", k.len() + 1);
+    t += &format!("/* blocks patched into main.elf, not switches: code mods on for the whole run (no achievements) */\nconst int game_mod_patched = {};\n", im.switches.patched);
     t += "/* per switch: its mod's folder as the player wrote it (the PC Settings panel's Mods page, runtime/pcmenu.c) */\nconst char *const game_mod_names[] = {\n";
     for (i, (_, ks)) in k.iter().enumerate() {
         t += &format!("  \"{}\",\n", esc(im.switches.names.get(i).unwrap_or(&ks[0])));
@@ -1440,19 +1441,20 @@ mod tests {
             ],
             words: [(f + 4 - im.base, vec![(0, 0xd65f03c0), (1, 0xd503201f)]), (f + 8 - im.base, vec![(1, bl)])].into_iter().collect(),
             names: vec!["M".into(), "N".into()],
+            patched: 0,
         };
         let dir = std::env::temp_dir().join(format!("wtbuild-switches-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         lift_main(&im, &dir, &mut |_| {}).unwrap();
         let all: String = fs::read_dir(&dir).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().starts_with("c_")).map(|e| fs::read_to_string(e.path()).unwrap()).collect();
-        let (a, b) = (format!("L_{}: {{ extern unsigned char game_mod_on[]; if (game_mod_on[1]) {{ ; }} else if (game_mod_on[0]) {{ ", hx(f + 4)), format!("L_{}: {{ extern unsigned char game_mod_on[]; if (game_mod_on[1]) {{ ", hx(f + 8)));
+        let (a, b) = (format!("L_{}: {{ extern volatile unsigned char game_mod_on[]; if (game_mod_on[1]) {{ ; }} else if (game_mod_on[0]) {{ ", hx(f + 4)), format!("L_{}: {{ extern volatile unsigned char game_mod_on[]; if (game_mod_on[1]) {{ ", hx(f + 8)));
         assert!(all.contains(&a), "{}", a);
         assert!(all.contains(&b) && all.contains(&format!("f_{}(c);", hx(callee))), "{}", b);
         assert!(all.contains(&format!("void f_{}(Ctx *c)", hx(callee))), "the switch's call target is lifted");
         let table = fs::read_to_string(dir.join("mod_switches.c")).unwrap();
         assert!(table.contains("const int game_mod_count = 2;"));
         assert!(table.contains("\"n/\\042q\\042.pchtxt :: #1\""), "{}", table);
-        assert!(table.contains("const unsigned char game_mod_default[] = {1, 0, 0};") && table.contains("unsigned char game_mod_on[3];"));
+        assert!(table.contains("const unsigned char game_mod_default[] = {1, 0, 0};") && table.contains("volatile unsigned char game_mod_on[3];") && table.contains("const int game_mod_patched = 0;"));
         assert!(table.contains("const char *const game_mod_names[] = {\n  \"M\",\n  \"N\",\n  0\n};"), "{}", table);
         let _ = fs::remove_dir_all(&dir);
     }

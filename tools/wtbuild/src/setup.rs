@@ -1192,7 +1192,7 @@ fn step_mods(cx: &mut Ctx) -> Result<(), Fail> {
     let mut img = nso_elf(&nso_p).map_err(|e| Fail(format!("main: NSO conversion error\n{}", e)))?;
     let (mods, switches) = pchtxt::split(&img, blocks);
     let want = pchtxt::build_fingerprint(&mods, &switches);
-    let (sw_p, sw_text) = (elf.with_extension("switches"), (!switches.keys.is_empty()).then(|| switches.to_text()));
+    let (sw_p, sw_text) = (elf.with_extension("switches"), (!switches.keys.is_empty() || switches.patched > 0).then(|| switches.to_text()));
     let sw_on = switches.on(&settings);
     let sw_line = || {
         format!(

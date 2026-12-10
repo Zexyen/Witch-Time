@@ -28,6 +28,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <ctype.h>
+#include <errno.h>
 #include <windows.h>
 #include <io.h>                 /* [Recomps#1] _get_osfhandle: was implicitly declared (int return), an error in clang >= 16 */
 #include "runtime.h"
@@ -595,19 +596,23 @@ static void builtin_mods_init(void) {
 __declspec(dllimport) extern const int game_mod_count;              /* the game library's mod_switches.c (lifter/eh.rs) */
 __declspec(dllimport) extern const char *const game_mod_keys[];     /* 3 per switch: mod, file, block */
 __declspec(dllimport) extern const unsigned char game_mod_default[];
-__declspec(dllimport) extern unsigned char game_mod_on[];
+__declspec(dllimport) extern volatile unsigned char game_mod_on[];
+__declspec(dllimport) extern const int game_mod_patched;           /* blocks patched into main.elf: code mods on all run */
 __declspec(dllimport) extern const char *const game_mod_names[];    /* per switch: its mod's folder as written */
 #include "mods_ini.h"
 static int mods_none(void) {
     const char *env = getenv("WT_MODS");
     return env && (!_stricmp(env, "none") || !strcmp(env, "0"));
 }
-static char *mods_read(const char *path) {                 /* the file's text, or NULL */
+/* the file's text, or NULL: *bad 0 when there is no file, 1 when it is there but was not read whole (a write must not
+ * replace it then: every other line would be lost) or holds a NUL (UTF-16: the text routines would cut it) */
+static char *mods_read(const char *path, int *bad) {
+    *bad = 0;
     FILE *f = fopen(path, "rb");
-    if (!f) return NULL;
-    fseek(f, 0, SEEK_END); long sz = ftell(f); fseek(f, 0, SEEK_SET);
-    char *t = calloc(1, (size_t)(sz > 0 ? sz : 0) + 1);
-    if (t && sz > 0 && fread(t, 1, (size_t)sz, f) != (size_t)sz) t[0] = 0;
+    if (!f) { *bad = errno != ENOENT; return NULL; }
+    long sz = fseek(f, 0, SEEK_END) ? -1 : ftell(f);
+    char *t = sz >= 0 && !fseek(f, 0, SEEK_SET) ? calloc(1, (size_t)sz + 1) : NULL;
+    if (!t || (sz > 0 && fread(t, 1, (size_t)sz, f) != (size_t)sz) || memchr(t, 0, (size_t)sz)) { free(t); t = NULL; *bad = 1; }
     fclose(f);
     return t;
 }
@@ -621,12 +626,13 @@ static int mods_apply(const char *ini, int none) {         /* game_mod_on from i
     return on;
 }
 void mod_switches_init(void) {
-    int n = game_mod_count;
+    int n = game_mod_count, bad;
+    if (game_mod_patched > 0) printf("code mods: %d block(s) patched into main, on for the whole run (no achievements)\n", game_mod_patched);
     if (n <= 0) return;
     int none = mods_none();
     char path[MAX_PATH];
     mods_ini_path(path);
-    char *ini = none ? NULL : mods_read(path);
+    char *ini = none ? NULL : mods_read(path, &bad);
     int on = mods_apply(ini, none);
     free(ini);
     printf("code mod switches: %d compiled in, %d on%s (%s)\n", n, on, none ? " (WT_MODS=none)" : "", path);
@@ -663,7 +669,8 @@ int mod_switch_mod_set(int i, int on) {
     if (i < 0 || i >= mod_switch_mod_count()) return 0;
     char path[MAX_PATH], tmp[MAX_PATH + 8];
     mods_ini_path(path);
-    char *ini = mods_read(path), *t = mods_ini_set(ini, mod_switch_mod_name(i), on);
+    int bad;
+    char *ini = mods_read(path, &bad), *t = bad ? NULL : mods_ini_set(ini, mod_switch_mod_name(i), on);
     free(ini);
     snprintf(tmp, sizeof tmp, "%s.tmp", path);
     FILE *f = t ? fopen(tmp, "wb") : NULL;
@@ -675,13 +682,18 @@ int mod_switch_mod_set(int i, int on) {
         free(t);
         return 0;
     }
-    int n_on = mods_apply(t, 0);
+    const char *mk = game_mod_keys[3 * g_mod_first[i]];
+    for (int k = 0; k < game_mod_count; k++)                /* this mod's switches only: the others run as they do */
+        if (!strcmp(game_mod_keys[3 * k], mk)) game_mod_on[k] = (unsigned char)mods_switch_on(t, game_mod_keys + 3 * k, game_mod_default[k]);
     free(t);
+    int n_on = 0;
+    for (int k = 0; k < game_mod_count; k++) n_on += game_mod_on[k] != 0;
     printf("code mod switches: %s switched %s, %d of %d on (%s)\n", mod_switch_mod_name(i), on ? "on" : "off", n_on, game_mod_count, path);
     fflush(stdout);
     return on && !mod_switch_mod_get(i) ? 2 : 1;
 }
-int mod_switch_any_on(void) {                              /* achievements.c: none is given while one is on */
+int mod_switch_any_on(void) {                              /* achievements.c: none is given while a code mod is on */
+    if (game_mod_patched > 0) return 1;                    /* patched into main.elf (not a switch): on all run */
     for (int k = 0; k < game_mod_count; k++) if (game_mod_on[k]) return 1;
     return 0;
 }

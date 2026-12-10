@@ -122,8 +122,8 @@ IPSwitch text patches (`.pchtxt`) and IPS / IPS32 patches (`.ips`), the formats 
   `mods.ini` before the game's first instruction (`runtime/nnfs.c` `mod_switches_init`, `runtime/mods_ini.h` with the
   same keys and rules; its log line is `code mod switches:`; `WT_MODS=none` turns them all off). The in-game PC
   Settings panel (F1, or Start + Select) has a Mods page: one row a mod, switched at once while the game is held, and
-  written to `mods.ini`. While any switch is on, no achievement is given and the session counts as Casual
-  (`docs/ACHIEVEMENTS.md`). The mods step lists
+  written to `mods.ini`. While any switch is on, or any block is patched in, no achievement is given and the
+  session counts as Casual (`docs/ACHIEVEMENTS.md`). `main.switches` also counts the patched-in blocks (`p <n>`). The mods step lists
   them in `targets/exefs/main.switches` (the lift reads it, the link step copies it to `build/main.switches`) and keeps
   them out of `main.elf`; its fingerprint leaves out which are on, so switching one reruns nothing. A mod is built in
   once, when it is added or changed. Other blocks (data, caves, `br`) are patched into `main.elf` when on, as before,

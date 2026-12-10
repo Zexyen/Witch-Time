@@ -9,7 +9,7 @@ dynamic 26450 dynsym 1a2e0 (439 syms) dynstr 1cc08
 bc4b596acfa69eef91560e8e650826b4eb84c6f94682adafa2215d3409581ac2  c_0002.c
 f721d4b54f1e45695a9133d7597a8922f9d90123f0c8542b7d8c33b5d300d8b0  funcs.h
 c99245013750417014e0881a68a537e0cd38c2c5434ab8e0db22bbe6e87b3c9e  imports.c
-71acae4817b61eaf8061b36cc0e3bf9574c3dec21663b68578c5a4f3e8dd75a2  mod_switches.c
+3406d470e485602b3a2ab3f766c1660356a9ed3c2d88b83939d9d5d9c7d65899  mod_switches.c
 0e3d784067db001d6fbd49255e379f561392bbd4ffff2ab747a880d9ae7a1ec7  table.c
 exception tables of main: 5 functions with an LSDA, 16 landing pads, 3 functions entered through nro_catch_call (10 call-site records lead straight to __clang_call_terminate and need none)
 FDE function starts: 418

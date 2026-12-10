@@ -53,15 +53,21 @@ int main(void) {
     assert(mods_setting(long_ini, long_key) == -1);
     /* writing: a line rewritten in place, a new one where it counts, line ends kept; what it writes reads back */
     static const struct { const char *in, *key; int on; const char *out; } w[] = {
-        {NULL, "Infinite-HP", 0, "Infinite-HP = off\n"},
-        {"", "a", 1, "a = on\n"},
+        {NULL, "Infinite-HP", 0, "[mods]\nInfinite-HP = off\n"},
+        {"", "a", 1, "[mods]\na = on\n"},
         {"[mods]\ninfinite-hp = on ; x\n[other]\nx = 1\n", "Infinite-HP", 0, "[mods]\nInfinite-HP = off\n[other]\nx = 1\n"},
         {"a = on\n[mods]\nA = off\n", "a", 1, "a = on\n[mods]\na = on\n"},
         {"[mods]\na = on\n\n[other]\nx = 1\n", "k", 0, "[mods]\na = on\nk = off\n\n[other]\nx = 1\n"},
         {"[other]\nx = 1", "k", 0, "[other]\nx = 1\n[mods]\nk = off\n"},
         {"[other]\nk = on\n", "k", 0, "[other]\nk = on\n[mods]\nk = off\n"},
-        {"; mods\r\na = on\r\n[x]\r\n", "k", 1, "; mods\r\na = on\r\nk = on\r\n[x]\r\n"},
+        {"; mods\r\na = on\r\n[x]\r\n", "k", 1, "; mods\r\na = on\r\n[x]\r\n[mods]\r\nk = on\r\n"},
         {"[Mods]\n; only a comment\n", "k", 0, "[Mods]\n; only a comment\nk = off\n"},
+        {"[mods]\n", "k", 0, "[mods]\nk = off\n"},
+        {"Foo = on\n", "Foo", 0, "Foo = off\n[mods]\nFoo = off\n"},      /* text before any section: the data mods' reader skips it */
+        {"\xef\xbb\xbf[prompts]\nxbox = X\n", "k", 0, "\xef\xbb\xbf[prompts]\nxbox = X\n[mods]\nk = off\n"},
+        {"\xef\xbb\xbf", "k", 1, "\xef\xbb\xbf[mods]\nk = on\n"},
+        {"[prompts]\rx = 1\r", "k", 0, "[prompts]\rx = 1\r[mods]\rk = off\r"},
+        {"[mods]\ra = on", "k", 1, "[mods]\ra = on\rk = on\r"},
     };
     for (size_t i = 0; i < sizeof w / sizeof w[0]; i++) {
         char *o = mods_ini_set(w[i].in, w[i].key, w[i].on), nk[64];

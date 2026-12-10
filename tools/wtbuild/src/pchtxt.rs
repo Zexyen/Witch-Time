@@ -540,6 +540,8 @@ pub struct Switches {
     pub words: BTreeMap<i64, Vec<(usize, u32)>>,
     /// per switch: its mod's folder as the player wrote it (the PC Settings panel's Mods page)
     pub names: Vec<String>,
+    /// blocks patched into main.elf (on, not switches): code mods on for the whole run, so no achievements (achievements.c)
+    pub patched: usize,
 }
 
 const SWITCHES_HEAD: &str = "# Witch Time: code mods compiled in as switches (wtbuild mods step, tools/wtbuild/src/pchtxt.rs)\n";
@@ -549,6 +551,9 @@ impl Switches {
     /// `w <offset> <switch> <word>`
     pub fn to_text(&self) -> String {
         let mut t = String::from(SWITCHES_HEAD);
+        if self.patched > 0 {
+            t += &format!("p {}\n", self.patched);
+        }
         for (i, (d, k)) in self.keys.iter().enumerate() {
             let f: Vec<String> = k.iter().chain(self.names.get(i)).map(|s| s.replace(['\t', '\n', '\r'], " ")).collect();
             t += &format!("s {}\t{}\n", *d as u8, f.join("\t"));
@@ -574,6 +579,8 @@ impl Switches {
                 };
                 sw.keys.push((d == "1", [m.to_string(), fl.to_string(), b.to_string()]));
                 sw.names.push(name.to_string());
+            } else if let Some(r) = l.strip_prefix("p ") {
+                sw.patched = r.parse().map_err(|_| bad())?;
             } else if let Some(r) = l.strip_prefix("w ") {
                 let f: Vec<&str> = r.split(' ').collect();
                 let [o, k, w] = f[..] else { return Err(bad()) };
@@ -708,6 +715,7 @@ pub fn split(elf: &[u8], blocks: Vec<Blk>) -> (Vec<Mod>, Switches) {
             None => {}
         }
     }
+    sw.patched = build.len();
     (build, sw)
 }
 
@@ -1414,6 +1422,7 @@ mod tests {
         assert_eq!(keys, ["a/exefs/x.pchtxt :: one", "a/exefs/x.pchtxt :: two", "c/exefs/z.pchtxt :: z"]);
         assert_eq!(sw.keys.iter().map(|k| k.0).collect::<Vec<_>>(), [true, false, true]);
         assert_eq!(sw.names, ["a", "a", "c"]);
+        assert_eq!(sw.patched, 3); // Ro, Br, Near
         assert_eq!(Switches::parse("s 1\tm\tm/f\tm/f :: b\n").unwrap().names, ["m"]); // a file without the names
         assert_eq!(sw.words[&0x10], [(0, 0xd65f03c0), (2, 0xd503201f)]);
         assert_eq!(sw.words[&0x20], [(1, (stock(0x20) & 0xffff) | 0x201f << 16)]);
