@@ -90,6 +90,7 @@ fn main() {
             let mut im = lifter::Image::main(img);
             if !args.iter().any(|a| a == "--no-patches") {
                 lifter::eh::options_row_patches(&mut im).unwrap_or_else(|e| die(e));
+                im.switches = pchtxt::Switches::read(&Path::new(&args[1]).with_extension("switches")).unwrap_or_else(|e| die(e));
             }
             lifter::eh::lift_main(&im, Path::new(&args[2]), &mut |l| println!("{}", l)).unwrap_or_else(|e| die(e));
         }
@@ -163,7 +164,9 @@ fn main() {
                 .collect();
             let settings = pchtxt::read_settings(&ini);
             let r = if args[0] == "mods-tree" && !rest.is_empty() {
-                pchtxt::tree(Path::new(rest[0]), rest.get(1).map(Path::new), &settings).map(|lines| println!("{}", lines.join("\n")))
+                // the switches the game was linked with: a mod made only of them switches without a rebuild (#253)
+                let sw = pchtxt::Switches::read(&layout::build(&repo_root(&args)).join("main.switches")).unwrap_or_default();
+                pchtxt::tree(Path::new(rest[0]), rest.get(1).map(Path::new), &settings, Some(&sw)).map(|lines| println!("{}", lines.join("\n")))
             } else if rest.len() == 4 {
                 pchtxt::load_mods(Path::new(rest[0]), Some(Path::new(rest[1])), &settings).and_then(|mods| {
                     let mut elf = std::fs::read(rest[2]).unwrap_or_else(|e| die(e));

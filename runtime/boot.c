@@ -246,6 +246,8 @@ static DWORD WINAPI guest_main(LPVOID arg) {
     g_main_stack_base = (uint64_t)stack;
     g_main_stack_size = stack_size;
 
+    { void mod_switches_init(void); mod_switches_init(); }    /* nnfs.c: #253, the code mods' switches, before any of main runs */
+
     /* [witchtime] main's DT_INIT first, as the loader runs it: its __nnmusl_init_dso registers main's TLS (b3_imports.c) */
     printf("\n[phase 0] DT_INIT\n");
     call_guest(&c, GUEST_BASE + DT_INIT_OFF);

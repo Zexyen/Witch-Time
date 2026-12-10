@@ -586,6 +586,38 @@ static void builtin_mods_init(void) {
     if (game_training_inf_hp)
         printf("builtin mods: %s is on (mods.ini)\n", WT_MOD_TRAINING_INF_HP_KEY);
 }
+/* [witchtime] #253: the code mods compiled in as switches (tools/wtbuild/src/pchtxt.rs Switches; the lifter writes each
+ * word one patches as if (game_mod_on[k]) the mod's, else the game's). A switch is on when its mod, its file and its block
+ * are on in config/mods.ini (mods_ini.h, read as pchtxt.rs reads it); a key not listed: mod and file on, the block as its
+ * @enabled / @disabled line. Set once, before the game's first instruction (boot.c). WT_MODS=none: all off. */
+__declspec(dllimport) extern const int game_mod_count;              /* the game library's mod_switches.c (lifter/eh.rs) */
+__declspec(dllimport) extern const char *const game_mod_keys[];     /* 3 per switch: mod, file, block */
+__declspec(dllimport) extern const unsigned char game_mod_default[];
+__declspec(dllimport) extern unsigned char game_mod_on[];
+#include "mods_ini.h"
+void mod_switches_init(void) {
+    int n = game_mod_count, on = 0;
+    if (n <= 0) return;
+    const char *env = getenv("WT_MODS");
+    int none = env && (!_stricmp(env, "none") || !strcmp(env, "0"));
+    char path[MAX_PATH], *ini = NULL;
+    mods_ini_path(path);
+    FILE *f = none ? NULL : fopen(path, "rb");
+    if (f) {
+        fseek(f, 0, SEEK_END); long sz = ftell(f); fseek(f, 0, SEEK_SET);
+        ini = calloc(1, (size_t)(sz > 0 ? sz : 0) + 1);
+        if (ini && sz > 0 && fread(ini, 1, (size_t)sz, f) != (size_t)sz) ini[0] = 0;
+        fclose(f);
+    }
+    for (int k = 0; k < n; k++) {
+        int v = !none && mods_switch_on(ini, game_mod_keys + 3 * k, game_mod_default[k]);
+        game_mod_on[k] = (unsigned char)v;
+        on += v;
+    }
+    free(ini);
+    printf("code mod switches: %d compiled in, %d on%s (%s)\n", n, on, none ? " (WT_MODS=none)" : "", path);
+    for (int k = 0; k < n; k++) if (game_mod_on[k]) printf("  on: %s\n", game_mod_keys[3 * k + 2]);
+}
 static void rom_mods_init(void) {
     const char *env = getenv("WT_MODS");
     char dir[MAX_PATH], tmp[MAX_PATH], ini_path[MAX_PATH], pat[MAX_PATH], want[2][MAX_PATH];

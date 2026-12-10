@@ -30,6 +30,8 @@ pub struct Image {
     pub patches: HashMap<i64, u32>,
     /// the frame counters that move by the game time due (fps::counters; main's, as the patches: empty for a stand-in)
     pub fps_counters: std::collections::HashSet<i64>,
+    /// [witchtime] #253: the code mods compiled in as switches (main.switches beside main.elf; the mods step writes it)
+    pub switches: crate::pchtxt::Switches,
     /// [witchtime] this main is Bayonetta 3 (PRJ_040): only then do its address tables (host overrides, UI sites, the
     /// Options rows, the frame counters) apply; program 1 of the same game (the picture book, PRJ_041) has other code
     pub b3: bool,
@@ -122,6 +124,7 @@ impl Image {
             strtab: g(5),
             patches: HashMap::new(),
             fps_counters: Default::default(),
+            switches: Default::default(),
             b3: is_b3(&img),
             img,
         }

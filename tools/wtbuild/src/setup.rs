@@ -1019,12 +1019,18 @@ fn copy2(from: &Path, to: &Path) -> std::io::Result<()> {
 }
 
 fn convert_nso(src: &Path, dst: &Path) -> Result<Vec<u8>, String> {
+    let elf = nso_elf(src)?;
+    fs::write(dst, &elf).map_err(|e| format!("{}: {}", dst.display(), e))?;
+    Ok(elf)
+}
+
+/// an NSO as its ELF, in memory
+fn nso_elf(src: &Path) -> Result<Vec<u8>, String> {
     let d = fs::read(src).map_err(|e| format!("{}: {}", src.display(), e))?;
     let c = nso::nso2elf(&d)?;
     if !c.hashes_ok {
         return Err(c.report.join("\n"));
     }
-    fs::write(dst, &c.elf).map_err(|e| format!("{}: {}", dst.display(), e))?;
     Ok(c.elf)
 }
 
@@ -1162,6 +1168,7 @@ fn step_mods(cx: &mut Ctx) -> Result<(), Fail> {
     let applied = cx.state.get("mods").and_then(|v| v.as_str()).map(String::from);
     let files = pchtxt::find_mods(&folder_p);
     if files.is_empty() && applied.is_none() {
+        let _ = fs::remove_file(elf.with_extension("switches")); // no switches of mods long gone in the next lift
         say(format!("  no mods (no .pchtxt / .ips files in {}): main.elf as converted", folder));
         return Ok(());
     }
@@ -1180,10 +1187,25 @@ fn step_mods(cx: &mut Ctx) -> Result<(), Fail> {
         off.dedup();
         say(format!("  switched off in config/mods.ini: {}", off.join(", ")));
     }
-    let mods = pchtxt::load_mods(&folder_p, Some(&nso_p), &settings).map_err(|pchtxt::ModError(e)| Fail(e))?;
-    let want = pchtxt::fingerprint(&mods);
+    let blocks = pchtxt::load_all(&folder_p, Some(&nso_p), &settings).map_err(|pchtxt::ModError(e)| Fail(e))?;
+    // main as the dump has it (as convert makes it): which blocks are switches (#253), and the image the others go into
+    let mut img = nso_elf(&nso_p).map_err(|e| Fail(format!("main: NSO conversion error\n{}", e)))?;
+    let (mods, switches) = pchtxt::split(&img, blocks);
+    let want = pchtxt::build_fingerprint(&mods, &switches);
+    let (sw_p, sw_text) = (elf.with_extension("switches"), (!switches.keys.is_empty()).then(|| switches.to_text()));
+    let sw_on = switches.on(&settings);
+    let sw_line = || {
+        format!(
+            "{} switch(es) compiled in, {} on in config/mods.ini (switched at the game's start, no rebuild)",
+            sw_on.len(),
+            sw_on.iter().filter(|o| **o).count()
+        )
+    };
     let elf_hash = || sha256_file(&elf).ok();
-    if want == applied && (want.is_none() || elf_hash().as_deref() == cx.state.get("mods_elf").and_then(|v| v.as_str())) {
+    if want == applied
+        && fs::read_to_string(&sw_p).ok() == sw_text
+        && (want.is_none() || elf_hash().as_deref() == cx.state.get("mods_elf").and_then(|v| v.as_str()))
+    {
         say(format!(
             "  {} mod file(s), {}",
             files.len(),
@@ -1193,11 +1215,13 @@ fn step_mods(cx: &mut Ctx) -> Result<(), Fail> {
                 "no enabled patches"
             }
         ));
+        if !sw_on.is_empty() {
+            say(format!("  {}", sw_line()));
+        }
         return Ok(());
     }
     // main.elf again from the NSO, exactly as convert makes it, then the patches on top
     let tmp = elf.with_extension("elf.tmp");
-    let mut img = convert_nso(&nso_p, &tmp).map_err(|e| Fail(format!("main: NSO conversion error\n{}", e)))?;
     let mut lines = Vec::new();
     let n = match pchtxt::apply(&mut img, &mods, &mut |l| lines.push(l)) {
         Ok(n) => n,
@@ -1208,6 +1232,15 @@ fn step_mods(cx: &mut Ctx) -> Result<(), Fail> {
     };
     fs::write(&tmp, &img).map_err(|e| Fail(e.to_string()))?;
     fs::rename(&tmp, &elf).map_err(|e| Fail(e.to_string()))?;
+    match &sw_text {
+        Some(t) => fs::write(&sw_p, t).map_err(|e| Fail(format!("{}: {}", sw_p.display(), e)))?,
+        None => {
+            let _ = fs::remove_file(&sw_p);
+        }
+    }
+    for ((d, k), on) in switches.keys.iter().zip(&sw_on) {
+        lines.push(format!("  switch: {}  ({}; default {})", k[2], if *on { "on" } else { "off" }, if *d { "on" } else { "off" }));
+    }
     let _ = fs::create_dir_all(&cx.logs);
     if let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(cx.logs.join("mods.log")) {
         let _ = write!(
@@ -1224,12 +1257,15 @@ fn step_mods(cx: &mut Ctx) -> Result<(), Fail> {
     }
     say(format!(
         "  main.elf: {}",
-        if want.is_some() {
+        if !mods.is_empty() {
             format!("{} bytes patched by {} enabled patch(es) from {} file(s)", n, mods.len(), files.len())
         } else {
-            "unpatched again (no enabled patches left)".into()
+            "unpatched (no enabled patches outside the switches)".into()
         }
     ));
+    if !sw_on.is_empty() {
+        say(format!("  {}", sw_line()));
+    }
     if want != applied {
         let after = &STEPS[STEPS.iter().position(|s| *s == "mods").unwrap() + 1..];
         let done = cx.done();
@@ -1267,6 +1303,7 @@ fn step_lift(cx: &mut Ctx) -> Result<(), Fail> {
         let img = fs::read(&elf).map_err(|e| format!("{}: {}", elf.display(), e))?;
         let mut im = lifter::Image::main(img);
         lifter::eh::options_row_patches(&mut im)?;
+        im.switches = pchtxt::Switches::read(&elf.with_extension("switches"))?; // the mods step's (#253)
         lifter::eh::lift_main(&im, &out, log).map(|_| ())
     })
     .map(|_| ())
@@ -1300,6 +1337,12 @@ fn step_link(cx: &mut Ctx) -> Result<(), Fail> {
                 cx.logs.join("link.log").display()
             )));
         }
+    }
+    // #253: the code mod switches this game has (the Mods window trusts these, not a mods step whose rebuild never ran)
+    let (sw, built) = (cx.targets.join("exefs").join("main.switches"), cx.build.join("main.switches"));
+    let _ = fs::remove_file(&built);
+    if sw.is_file() {
+        fs::copy(&sw, &built).map_err(|e| Fail(format!("{}: {}", built.display(), e)))?;
     }
     let mb = |f: &str| fs::metadata(cx.build.join(f)).map(|m| m.len()).unwrap_or(0) as f64 / (1u64 << 20) as f64;
     say(format!(

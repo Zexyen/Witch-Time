@@ -9,8 +9,9 @@
 //! file lying directly in it), a file (its path below the mods folder, with /), or one block of a .pchtxt
 //! (`<file> :: <block title>`, or `<file> :: #<n>` for an untitled or repeated title; `on` also applies a block written
 //! under @disabled). Keys are compared without case. Anything not listed keeps its default: mods and files on, blocks as
-//! their @enabled / @disabled line says. A mod or file switched off is not read at all, so one for another version of
-//! the game does not stop the build. Renaming a file (e.g. to .pchtxt.off) also leaves it out.
+//! their @enabled / @disabled line says. A mod or file switched off that cannot be read, or is for another
+//! version of the game, is left out and does not stop the build. Renaming a file (e.g. to .pchtxt.off) also leaves it out. A block in main's code
+//! is compiled in as a switch instead (#253, Switches and split below): on or off at the game's start, no rebuild.
 //!
 //! Offsets, as the emulators apply them: the patched buffer is the 0x100-byte NSO header followed by the program image
 //! (text, rodata, data at their memory offsets). So a .pchtxt offset X means image offset X + offset_shift - 0x100
@@ -22,7 +23,7 @@
 use crate::py;
 use crate::util::{hex, u16_at, u32_at, u64_at};
 use sha2::{Digest, Sha256};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -481,22 +482,236 @@ fn check_build(rel: &str, bid: &str, want: &Option<String>) -> R<()> {
 
 /// the enabled patches; refuses a file for another build
 pub fn load_mods(folder: &Path, main_nso: Option<&Path>, settings: &HashMap<String, bool>) -> R<Vec<Mod>> {
+    Ok(load_all(folder, main_nso, settings)?.into_iter().filter(|b| b.on).map(|b| (b.file, b.title, b.recs)).collect())
+}
+
+/// one block of a mod file, on or off
+pub struct Blk {
+    pub file: String,
+    pub title: String,
+    /// (image offset, bytes, "file:line"), as in Mod
+    pub recs: Vec<(i64, Vec<u8>, String)>,
+    /// its mod, its file and itself, as norm_key makes them: each must be on in mods.ini
+    pub keys: [String; 3],
+    /// its @enabled / @disabled line
+    pub default: bool,
+    /// on in mods.ini now
+    pub on: bool,
+}
+
+/// every block with records of every file for this main, on or off (load_mods: the ones on). A file that is on and cannot
+/// be read, or is for another build, is refused; one that is off is left out, as load_mods never reads it.
+pub fn load_all(folder: &Path, main_nso: Option<&Path>, settings: &HashMap<String, bool>) -> R<Vec<Blk>> {
     let want = main_nso.map(nso_build_id).transpose()?;
     let mut out = Vec::new();
     for path in find_mods(folder) {
         let r = rel(folder, &path);
-        if !file_on(&r, settings) {
-            continue;
-        }
-        let (bid, blocks) = read_mod(folder, &path)?;
-        check_build(&r, &bid, &want)?;
+        let on = file_on(&r, settings);
+        let blocks = match read_mod(folder, &path).and_then(|(bid, blocks)| check_build(&r, &bid, &want).map(|_| blocks)) {
+            Ok(b) => b,
+            Err(e) if on => return Err(e),
+            Err(_) => continue,
+        };
         for (key, (title, enabled, recs)) in block_keys(&r, &blocks).into_iter().zip(blocks) {
-            if *settings.get(&norm_key(&key)).unwrap_or(&enabled) && !recs.is_empty() {
-                out.push((r.clone(), title, recs.into_iter().map(|(o, b, w)| (o, b, format!("{}:{}", r, w))).collect()));
+            if recs.is_empty() {
+                continue;
             }
+            out.push(Blk {
+                keys: [norm_key(&mod_of(&r)), norm_key(&r), norm_key(&key)],
+                on: on && *settings.get(&norm_key(&key)).unwrap_or(&enabled),
+                default: enabled,
+                recs: recs.into_iter().map(|(o, b, w)| (o, b, format!("{}:{}", r, w))).collect(),
+                file: r.clone(),
+                title,
+            });
         }
     }
     Ok(out)
+}
+
+/// [witchtime] #253: the code mod blocks compiled in as switches. The lifter writes each word one patches as
+/// `if (game_mod_on[k]) { the mod's instruction } else { the game's }`, and the runtime sets game_mod_on at the game's
+/// start from mods.ini (runtime/nnfs.c mod_switches_init): switching one needs no rebuild.
+#[derive(Default, Debug, Clone, PartialEq)]
+pub struct Switches {
+    /// per switch: its block's default, and its mod, file and block keys (norm_key)
+    pub keys: Vec<(bool, [String; 3])>,
+    /// image offset of a word -> (switch, the whole word with the switch's bytes), in file order: the last one on wins
+    pub words: BTreeMap<i64, Vec<(usize, u32)>>,
+}
+
+const SWITCHES_HEAD: &str = "# Witch Time: code mods compiled in as switches (wtbuild mods step, tools/wtbuild/src/pchtxt.rs)\n";
+
+impl Switches {
+    /// the file beside main.elf (main.switches) the lift reads: `s <default> <mod> <file> <block>` (tabs), `w <offset> <switch> <word>`
+    pub fn to_text(&self) -> String {
+        let mut t = String::from(SWITCHES_HEAD);
+        for (d, k) in &self.keys {
+            t += &format!("s {}\t{}\n", *d as u8, k.iter().map(|s| s.replace(['\t', '\n', '\r'], " ")).collect::<Vec<_>>().join("\t"));
+        }
+        for (off, ws) in &self.words {
+            for (k, w) in ws {
+                t += &format!("w {:x} {} {:08x}\n", off, k, w);
+            }
+        }
+        t
+    }
+
+    pub fn parse(text: &str) -> Result<Switches, String> {
+        let mut sw = Switches::default();
+        for (n, l) in text.lines().enumerate().filter(|(_, l)| !l.is_empty() && !l.starts_with('#')) {
+            let bad = || format!("main.switches line {}: {}", n + 1, l);
+            if let Some(r) = l.strip_prefix("s ") {
+                let f: Vec<&str> = r.split('\t').collect();
+                let [d, m, fl, b] = f[..] else { return Err(bad()) };
+                sw.keys.push((d == "1", [m.to_string(), fl.to_string(), b.to_string()]));
+            } else if let Some(r) = l.strip_prefix("w ") {
+                let f: Vec<&str> = r.split(' ').collect();
+                let [o, k, w] = f[..] else { return Err(bad()) };
+                let (o, k, w) = (i64::from_str_radix(o, 16), k.parse::<usize>(), u32::from_str_radix(w, 16));
+                let (Ok(o), Ok(k), Ok(w)) = (o, k, w) else { return Err(bad()) };
+                if k >= sw.keys.len() {
+                    return Err(bad());
+                }
+                sw.words.entry(o).or_default().push((k, w));
+            } else {
+                return Err(bad());
+            }
+        }
+        Ok(sw)
+    }
+
+    /// main.switches beside an ELF, or none
+    pub fn read(path: &Path) -> Result<Switches, String> {
+        match fs::read_to_string(path) {
+            Ok(t) => Switches::parse(&t).map_err(|e| format!("{}: {}", path.display(), e)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Switches::default()),
+            Err(e) => Err(format!("{}: {}", path.display(), e)),
+        }
+    }
+
+    /// which switches mods.ini turns on, by the rules of load_mods (runtime/nnfs.c mod_switches_init does the same)
+    pub fn on(&self, settings: &HashMap<String, bool>) -> Vec<bool> {
+        let get = |k: &str, d: bool| *settings.get(k).unwrap_or(&d);
+        self.keys.iter().map(|(d, [m, f, b])| get(m, true) && get(f, true) && get(b, *d)).collect()
+    }
+
+    /// the words of the switches on, written into an ELF of main (the Android table runs main's code in place: no lift)
+    pub fn apply_on(&self, elf: &mut [u8], settings: &HashMap<String, bool>) -> usize {
+        let on = self.on(settings);
+        let Some(code) = load_segments(elf).into_iter().find(|s| s.flags & 1 != 0) else { return 0 };
+        let mut n = 0;
+        for (off, ws) in &self.words {
+            if let Some((_, w)) = ws.iter().rev().find(|(k, _)| on[*k]) {
+                let fo = (code.foff + off - code.vaddr) as usize;
+                elf[fo..fo + 4].copy_from_slice(&w.to_le_bytes());
+                n += 1;
+            }
+        }
+        n
+    }
+}
+
+/// [witchtime] #253: which blocks become switches and which are patched into main.elf as before. A block is a switch when
+/// every byte it writes is in main's code as the dump has it (the first executable segment, not a cave after it), none of
+/// its words is or replaces a register branch (`br`: the lifter decodes its jump table from the code around it), its file
+/// and title are ASCII (the runtime matches mods.ini with ASCII lower-casing), every other switch writing one of its words
+/// writes the same bytes of it, and it shares no word with a block patched in that is on. Every switch is compiled in
+/// whether it is on or not, so switching one never changes the build. -> (the blocks to patch in: those on and not
+/// switches, the switches)
+pub fn split(elf: &[u8], blocks: Vec<Blk>) -> (Vec<Mod>, Switches) {
+    let code = load_segments(elf).into_iter().find(|s| s.flags & 1 != 0);
+    let br = |w: u32| crate::lifter::lift_word(w, 0x7100000000, 0x7100000000, 0x7100000004).1;
+    // per block: its words as the switch would write them and the bytes it writes of each, or None when it cannot be one
+    let mut words: Vec<Option<BTreeMap<i64, (u32, u32)>>> = blocks
+        .iter()
+        .map(|b| {
+            let code = code.as_ref()?;
+            if !b.file.is_ascii() || !b.title.is_ascii() {
+                return None;
+            }
+            let stock = |w: i64| u32_at(elf, (code.foff + w - code.vaddr) as usize);
+            let mut bytes: BTreeMap<i64, u8> = BTreeMap::new();
+            for (off, data, _) in &b.recs {
+                if data.is_empty() {
+                    continue;
+                }
+                let end = off.checked_add(data.len() as i64)?;
+                if *off < code.vaddr || end > code.vaddr + code.orig_filesz {
+                    return None;
+                }
+                for (i, &v) in data.iter().enumerate() {
+                    bytes.insert(off + i as i64, v);
+                }
+            }
+            let mut ws: BTreeMap<i64, (u32, u32)> = BTreeMap::new();
+            for (&a, &v) in &bytes {
+                let w = a & !3;
+                let cur = ws.entry(w).or_insert_with(|| (stock(w), 0));
+                let sh = 8 * (a - w) as u32;
+                *cur = ((cur.0 & !(0xff << sh)) | (v as u32) << sh, cur.1 | 0xff << sh);
+            }
+            (!ws.is_empty() && !ws.iter().any(|(&w, &(v, _))| br(v) || br(stock(w)))).then_some(ws)
+        })
+        .collect();
+    // switches writing different bytes of one word: none can be chosen whole, so all of them are patched in
+    let mut masks: HashMap<i64, Vec<u32>> = HashMap::new();
+    for ws in words.iter().flatten() {
+        for (&w, &(_, m)) in ws {
+            masks.entry(w).or_default().push(m);
+        }
+    }
+    for ws in &mut words {
+        if ws.as_ref().is_some_and(|ws| ws.keys().any(|w| masks[w].iter().any(|&m| m != ws[w].1))) {
+            *ws = None;
+        }
+    }
+    // a switch sharing a word with a block patched in that is on is patched in too, and so on (to a fixpoint)
+    loop {
+        let taken: std::collections::HashSet<i64> = blocks
+            .iter()
+            .zip(&words)
+            .filter(|(b, w)| b.on && w.is_none())
+            .flat_map(|(b, _)| b.recs.iter().flat_map(|(o, d, _)| (*o..o.saturating_add(d.len() as i64)).map(|a| a & !3)).collect::<Vec<_>>())
+            .collect();
+        let mut changed = false;
+        for ws in &mut words {
+            if ws.as_ref().is_some_and(|ws| ws.keys().any(|w| taken.contains(w))) {
+                *ws = None;
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    let (mut build, mut sw) = (Vec::new(), Switches::default());
+    for (b, ws) in blocks.into_iter().zip(words) {
+        match ws {
+            Some(ws) => {
+                for (w, (v, _)) in ws {
+                    sw.words.entry(w).or_default().push((sw.keys.len(), v));
+                }
+                sw.keys.push((b.default, b.keys));
+            }
+            None if b.on => build.push((b.file, b.title, b.recs)),
+            None => {}
+        }
+    }
+    (build, sw)
+}
+
+/// None when the build changes nothing of main; else a hash of what is patched in and what is compiled in as switches
+/// (not of which switches are on: switching never rebuilds). Without switches, the hash fingerprint() gives.
+pub fn build_fingerprint(build: &[Mod], sw: &Switches) -> Option<String> {
+    let patched = fingerprint(build);
+    if sw.keys.is_empty() {
+        return patched;
+    }
+    let mut h = Sha256::new();
+    h.update(patched.unwrap_or_default());
+    h.update(sw.to_text());
+    Some(hex(&h.finalize()))
 }
 
 fn has_romfs(m: &Path) -> bool {
@@ -514,9 +729,21 @@ fn has_romfs(m: &Path) -> bool {
         .unwrap_or(false)
 }
 
-/// every mod, file and block with its switch: the launcher's Mods window (`wtbuild mods-tree`)
-pub fn tree(folder: &Path, main_nso: Option<&Path>, settings: &HashMap<String, bool>) -> R<Vec<String>> {
+/// every mod, file and block with its switch: the launcher's Mods window (`wtbuild mods-tree`). With `compiled` (the
+/// switches the game was linked with, build/main.switches): a mod line ends in `switch` when every block of its code is one
+/// of them, so switching the mod needs no rebuild (#253). Only while the mods as they are now give those same switches: a
+/// mod file changed since (other bytes, a new block) needs a rebuild to be switched.
+pub fn tree(folder: &Path, main_nso: Option<&Path>, settings: &HashMap<String, bool>, compiled: Option<&Switches>) -> R<Vec<String>> {
     let want = main_nso.map(nso_build_id).transpose()?;
+    let compiled = compiled.filter(|c| {
+        !c.keys.is_empty()
+            && main_nso.is_some_and(|nso| {
+                let elf = fs::read(nso).ok().and_then(|b| crate::nso::nso2elf(&b).ok());
+                let blocks = load_all(folder, Some(nso), settings).ok();
+                elf.zip(blocks).is_some_and(|(e, b)| split(&e.elf, b).1 == **c)
+            })
+    });
+    let mut live: HashMap<String, bool> = HashMap::new();
     let on = |k: &str, d: bool| (*settings.get(&norm_key(k)).unwrap_or(&d) as u8).to_string();
     let mut lines: Vec<Vec<String>> = Vec::new();
     let mut seen: Vec<String> = Vec::new();
@@ -533,17 +760,28 @@ pub fn tree(folder: &Path, main_nso: Option<&Path>, settings: &HashMap<String, b
                 };
                 match &want {
                     Some(w) if !same_build(&bid, w) => (
-                        Vec::new(),
+                        None,
                         format!(
                             "for build ID {}, not your main: another version of the game or another module",
                             bid.to_lowercase().trim_end_matches('0')
                         ),
                     ),
-                    _ => (blocks, note),
+                    _ => (Some(blocks), note),
                 }
             }
-            Err(ModError(e)) => (Vec::new(), e.replace(&format!("{}: ", r), "")),
+            Err(ModError(e)) => (None, e.replace(&format!("{}: ", r), "")),
         };
+        if let Some(c) = compiled {
+            let fk = norm_key(&r);
+            let ok = blocks.as_ref().is_some_and(|bs| {
+                block_keys(&r, bs).iter().zip(bs).filter(|(_, b)| !b.2.is_empty()).all(|(k, _)| {
+                    let k = norm_key(k);
+                    c.keys.iter().any(|(_, ks)| ks[1] == fk && ks[2] == k)
+                })
+            });
+            *live.entry(m.clone()).or_insert(true) &= ok;
+        }
+        let blocks = blocks.unwrap_or_default();
         if !seen.contains(&m) {
             seen.push(m.clone());
             lines.push(vec![
@@ -592,6 +830,9 @@ pub fn tree(folder: &Path, main_nso: Option<&Path>, settings: &HashMap<String, b
                 lines.push(vec!["mod".into(), d.clone(), on(&d, true), d, String::new(), "romfs-only".into()]);
             }
         }
+    }
+    for l in lines.iter_mut().filter(|l| l[0] == "mod" && live.get(&l[1]) == Some(&true)) {
+        l.push("switch".into());
     }
     match load_mods(folder, main_nso, settings) {
         Ok(mods) => lines.push(vec!["state".into(), fingerprint(&mods).unwrap_or_else(|| "none".into()), String::new()]),
@@ -1017,7 +1258,7 @@ mod tests {
             g += &format!("== case {}\n", i);
             for (what, with) in [("tree", Some(main.as_path())), ("tree without main", None)] {
                 g += &format!("-- {}\n", what);
-                match tree(&mods, with, &settings) {
+                match tree(&mods, with, &settings, None) {
                     Ok(lines) => g += &(lines.join("\n") + "\n"),
                     Err(ModError(e)) => g += &format!("error: {}\n", e),
                 }
@@ -1124,6 +1365,105 @@ mod tests {
         );
         assert!(same_build("ABC000", "abc") && same_build("abc", "abc0") && same_build("0", "00"));
         assert!(!same_build("abc0001", "abc"));
+    }
+
+    /// #253: which blocks become switches (all in the code, no br, no word shared with a block patched in), the words they
+    /// write, the file the lift reads, mods.ini's switches, a fingerprint that switching never changes, the tree's flag
+    #[test]
+    fn switches_split_settings_and_tree() {
+        let nso_p = Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata/fake_main/main.nso");
+        let elf = crate::nso::nso2elf(&fs::read(&nso_p).unwrap()).unwrap().elf;
+        let segs = load_segments(&elf);
+        let ro = segs[1].vaddr;
+        let stock = |o: i64| u32_at(&elf, (0x1000 + o) as usize);
+        let bid = nso_build_id(&nso_p).unwrap();
+        let dir = std::env::temp_dir().join(format!("wt_switches_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let put = |rel: &str, body: &str| {
+            let p = dir.join(rel);
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(p, format!("@nsobid-{}\n@flag offset_shift 0x100\n{}", bid, body)).unwrap();
+        };
+        // a: two switches, one off by default, one 2-byte (the word keeps the game's other half); b: rodata and a br
+        // (patched in when on), and a word of the code shared with b's patched-in block (patched in too); c: all switches
+        put("a/exefs/x.pchtxt", &format!("// One\n@enabled\n{:08X} C0035FD6\n// Two\n@disabled\n{:08X} 1F20\n", 0x10, 0x22));
+        put("b/exefs/y.pchtxt", &format!("// Ro\n@enabled\n{:08X} 01020304\n// Br\n@enabled\n{:08X} 00001FD6\n// Near\n@enabled\n{:08X} 1F2003D5\n", ro, 0x40, 0x40));
+        put("c/exefs/z.pchtxt", &format!("// Z\n@enabled\n{:08X} 1F2003D5\n", 0x10));
+        let ini = dir.join("mods.ini");
+        let load = |text: &str| {
+            fs::write(&ini, text).unwrap();
+            let st = read_settings(&ini);
+            let blocks = load_all(&dir, Some(&nso_p), &st).map_err(|e| e.0).unwrap();
+            let (build, sw) = split(&elf, blocks);
+            (st, build, sw)
+        };
+        let (st, build, sw) = load("");
+        let titles: Vec<&str> = build.iter().map(|m| m.1.as_str()).collect();
+        assert_eq!(titles, ["Ro", "Br", "Near"]);
+        let keys: Vec<&str> = sw.keys.iter().map(|k| k.1[2].as_str()).collect();
+        assert_eq!(keys, ["a/exefs/x.pchtxt :: one", "a/exefs/x.pchtxt :: two", "c/exefs/z.pchtxt :: z"]);
+        assert_eq!(sw.keys.iter().map(|k| k.0).collect::<Vec<_>>(), [true, false, true]);
+        assert_eq!(sw.words[&0x10], [(0, 0xd65f03c0), (2, 0xd503201f)]);
+        assert_eq!(sw.words[&0x20], [(1, (stock(0x20) & 0xffff) | 0x201f << 16)]);
+        assert_eq!(sw.on(&st), [true, false, true]);
+        assert_eq!(Switches::parse(&sw.to_text()), Ok(sw.clone()));
+        let fp = build_fingerprint(&build, &sw);
+        // switching a switch: the same build; switching a block patched in: another
+        let (st2, build2, sw2) = load("[mods]\nc = off\na/exefs/x.pchtxt :: Two = on\n");
+        assert_eq!((build_fingerprint(&build2, &sw2), sw2.on(&st2)), (fp.clone(), vec![true, true, false]));
+        let (_, build3, sw3) = load("b/exefs/y.pchtxt::Ro=off\n");
+        assert_ne!(build_fingerprint(&build3, &sw3), fp);
+        // the Android table's main: the words of the switches on, the last one on winning
+        let mut e = elf.clone();
+        assert_eq!(sw.apply_on(&mut e, &st), 1);
+        assert_eq!(u32_at(&e, 0x1010), 0xd503201f);
+        assert_eq!(sw2.apply_on(&mut e, &st2), 2);
+        assert_eq!((u32_at(&e, 0x1010), u32_at(&e, 0x1020)), (0xd65f03c0, sw.words[&0x20][0].1));
+        // the Mods window: a and c switch without a rebuild, b does not; nothing without a build's switches
+        let flags = |sw: Option<&Switches>| -> Vec<String> {
+            tree(&dir, Some(&nso_p), &HashMap::new(), sw).unwrap().into_iter().filter(|l| l.starts_with("mod\t")).map(|l| format!("{} {}", l.split('\t').nth(1).unwrap(), l.ends_with("\tswitch"))).collect()
+        };
+        assert_eq!(flags(Some(&sw)), ["a true", "b false", "c true"]);
+        assert_eq!(flags(Some(&Switches::default())), ["a false", "b false", "c false"]);
+        assert_eq!(flags(None), ["a false", "b false", "c false"]);
+        // c's file changed since the build: nothing switches until the next build
+        put("c/exefs/z.pchtxt", &format!("// Z\n@enabled\n{:08X} 1F2003D5\n", 0x14));
+        assert_eq!(flags(Some(&sw)), ["a false", "b false", "c false"]);
+        put("c/exefs/z.pchtxt", &format!("// Z\n@enabled\n{:08X} 1F2003D5\n", 0x10));
+        assert_eq!(flags(Some(&sw)), ["a true", "b false", "c true"]);
+        // a file for another build: refused when on, left out when off
+        fs::create_dir_all(dir.join("d/exefs")).unwrap();
+        fs::write(dir.join("d/exefs/w.pchtxt"), "@nsobid-0123\n@enabled\n00000010 1F2003D5\n").unwrap();
+        fs::write(&ini, "").unwrap();
+        assert!(load_all(&dir, Some(&nso_p), &read_settings(&ini)).is_err());
+        let (_, _, sw4) = load("d = off\n");
+        assert_eq!(sw4, sw);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn split_demotes_what_cannot_switch() {
+        let nso_p = Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata/fake_main/main.nso");
+        let elf = crate::nso::nso2elf(&fs::read(&nso_p).unwrap()).unwrap().elf;
+        assert!(load_segments(&elf)[0].orig_filesz > 0xa0);
+        let bid = nso_build_id(&nso_p).unwrap();
+        let dir = std::env::temp_dir().join(format!("wt_split_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let put = |rel: &str, body: &str| {
+            let p = dir.join(rel);
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(p, format!("@nsobid-{}\n@flag offset_shift 0x100\n{}", bid, body)).unwrap();
+        };
+        // P (a br) is patched in; S1 shares a word with it, S2 one with S1: both patched in. M1 and M2 write other halves
+        // of one word: both patched in. Big's offset overflows (off: no panic, no switch). Q's file is not ASCII. Ok switches.
+        put("e/exefs/p.pchtxt", "// P\n@enabled\n00000060 00001FD61F2003D5\n// S1\n@enabled\n00000064 1F2003D51F2003D5\n// S2\n@enabled\n00000068 1F2003D5\n// M1\n@enabled\n00000080 1F20\n// M2\n@enabled\n00000082 03D5\n// Big\n@disabled\n7FFFFFFFFFFFFFFE 1F2003D5\n// Ok\n@enabled\n00000090 1F2003D5\n");
+        put("\u{e9}/exefs/q.pchtxt", "// Q\n@enabled\n00000094 1F2003D5\n");
+        let blocks = load_all(&dir, Some(&nso_p), &HashMap::new()).map_err(|e| e.0).unwrap();
+        let (build, sw) = split(&elf, blocks);
+        let titles: Vec<&str> = build.iter().map(|m| m.1.as_str()).collect();
+        assert_eq!(titles, ["P", "S1", "S2", "M1", "M2", "Q"]);
+        assert_eq!(sw.keys.iter().map(|k| k.1[2].as_str()).collect::<Vec<_>>(), ["e/exefs/p.pchtxt :: ok"]);
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
