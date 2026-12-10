@@ -1421,6 +1421,11 @@ Bayonetta 2's. Now:
   bits at 0.5). **Camera**: mouse movement becomes right-stick deflection proportional to its speed (1200 counts/s =
   full, times `mouse_sensitivity`; `mouse_invert_y`). The pointer is captured (SDL relative mode) after a click into
   the window (at once when fullscreen); that click is not given to the game; Esc or losing the focus releases it.
+  Since issue 404 (2026-12-10) that is `mouse_camera = stick` and the fallback: with `on` the gameplay camera takes the
+  mouse's movement as an angle (0.001 rad a count times `mouse_sensitivity`, at any frame rate), with no dead zone and no
+  top speed (the stick's are 0.2 and 120 degrees a second); the camera's own rules still apply (lock-on, the Options'
+  inverts, the pitch limits). Checked in the training room with `WT_KBM_SCRIPT`; cameras that do not run that code (not
+  looked for: a controlled demon's, Viola's, rides) get the stick as before (`docs/RE_NOTES.md` section 9).
 - **Pad and keyboard together**: both drive player 1 at once (buttons add up; a pad's stick wins while it is off
   centre), so switching is just using the other device. The button prompts are chosen at start (`button_prompts`, below).
 - **Button prompts** (`runtime/prompts.c`, no mod): all prompts come from one atlas (`core_sys_btn`, texture 0

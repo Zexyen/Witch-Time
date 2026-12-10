@@ -184,9 +184,9 @@ static const Row k_rows[] = {
     /* issue 338: the keyboard and mouse page, [keyboard] of controllers.ini */
     {"kb_reset", "Reset to defaults", "Every key, mouse button and mouse setting as the game came. A asks once more first.", NULL, "reset", A_KB_RESET, 0,
      {"reset"}, {"Reset"}},
-    {"mouse_camera", "Mouse camera", "The mouse moves the camera while the game window is in front. Esc or Alt+Tab lets the cursor go.", NULL, "on", A_MOUSE_CAM, 0,
-     {"off", "on"}, {"Off", "On"}},
-    {"mouse_sensitivity", "Mouse sensitivity", "How fast the mouse turns the camera. 1.0\xC3\x97: full speed at 1200 counts a second.", NULL, "1.0", A_MOUSE_SENS, 0,
+    {"mouse_camera", "Mouse camera", "The mouse moves the camera while the game window is in front. Esc or Alt+Tab lets the cursor go. Right stick: as a stick, with its dead zone and top speed.", NULL, "on", A_MOUSE_CAM, 0,
+     {"off", "stick", "on"}, {"Off", "Right stick", "On"}},
+    {"mouse_sensitivity", "Mouse sensitivity", "How far the mouse turns the camera. 1.0\xC3\x97: about 0.06 degrees a count.", NULL, "1.0", A_MOUSE_SENS, 0,
      {"0.25", "0.5", "0.75", "1.0", "1.25", "1.5", "2.0", "2.5", "3.0"},
      {"0.25\xC3\x97", "0.5\xC3\x97", "0.75\xC3\x97", "1.0\xC3\x97", "1.25\xC3\x97", "1.5\xC3\x97", "2.0\xC3\x97", "2.5\xC3\x97", "3.0\xC3\x97"}},
     {"mouse_invert_y", "Invert mouse Y", "On: the mouse up turns the camera down.", NULL, "off", A_MOUSE_INV, 0,
@@ -268,7 +268,7 @@ static void kb_show(void) {                                /* the keys' rows fro
     for (int i = 0; i < NROW; i++) {
         const Row *r = &k_rows[i];
         if (r->apply == A_KB) g_cur[i] = g_kb[r->slot];
-        else if (r->apply == A_MOUSE_CAM) g_cur[i] = cam != 0;
+        else if (r->apply == A_MOUSE_CAM) g_cur[i] = cam == 2 ? 1 : cam ? 2 : 0;
         else if (r->apply == A_MOUSE_INV) g_cur[i] = inv != 0;
         else if (r->apply == A_MOUSE_SPIN) g_cur[i] = find_val(i, nnpad_mouse_spin_setting());
         else if (r->apply == A_MOUSE_SENS) { if ((g_cur[i] = find_val(i, sv)) < 0) snprintf(g_raw[i], sizeof g_raw[i], "%s\xC3\x97", sv); }

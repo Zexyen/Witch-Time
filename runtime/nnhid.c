@@ -558,25 +558,31 @@ static void fight_shot_poll(int ticks) {
 /* [Recomps#1] The mouse as the keyboard player's right stick (the camera): display.c gathers the raw mouse movement while the
  * game window is active (and hides / holds the cursor there); here the movement since the last poll becomes a stick position
  * proportional to the mouse's speed: full deflection at 1200 counts per second x mouse_sensitivity (controllers.ini
- * [keyboard]). Polls closer together than 4 ms (the game reads the pads more than once a frame) get the same value. */
-int nnpad_mouse_cfg(float *sens, int *invert);          /* nnpad_sdl.c */
+ * [keyboard]). Polls closer together than 4 ms (the game reads the pads more than once a frame) get the same value.
+ * [witchtime] issue 404: while the gameplay camera takes the mouse itself (game_shim_eh.c mouse_cam; mouse_camera = on), the
+ * movement is an angle for it instead (*ax right, *ay up, microradians: MOUSE_URAD a count x mouse_sensitivity) and the
+ * stick position is only what tells a mouse in use (returns 2); elsewhere, and with mouse_camera = stick, the stick (1). */
+#define MOUSE_URAD 1000.0
+int nnpad_mouse_cfg(float *sens, int *invert);          /* nnpad_sdl.c: 0 off, 1 on, 2 the right stick only */
+__declspec(dllimport) extern volatile int game_mouse_cam[2], game_mouse_cam_live;        /* game_shim_eh.c (#404) */
 int nnpad_mouse_spin(void);                             /* nnpad_sdl.c (#194) */
 void display_mouse_want(int on); void display_mouse_take(int *dx, int *dy);      /* display.c */
 __declspec(dllimport) extern volatile int game_mouse_spin;                       /* game_shim_eh.c (#194) */
 static MouseSpin g_mouse_spin;
 static int g_used = -1;                                     /* the device player 1 used last: 0 pad, 1 keyboard / mouse, -1 none yet */
-static int mouse_stick(int *ox, int *oy) {
+static int mouse_stick(int *ox, int *oy, int *ax, int *ay) {
     static LARGE_INTEGER fq, last;
-    static int lx, ly, want = -1;
+    static int lx, ly, want = -1, mode = 1;
     float sens = 1.0f;
-    int inv = 0, on = keyboard_ours() && nnpad_mouse_cfg(&sens, &inv);
+    int inv = 0, cam = keyboard_ours() ? nnpad_mouse_cfg(&sens, &inv) : 0, on = cam != 0;
+    *ax = *ay = 0;
     if (want != on) { want = on; display_mouse_want(on); }
     if (!on) { last.QuadPart = 0; mouse_spin_reset(&g_mouse_spin); game_mouse_spin = 0; return 0; }
     LARGE_INTEGER now;
     if (!fq.QuadPart) QueryPerformanceFrequency(&fq);
     QueryPerformanceCounter(&now);
     double raw_dt = last.QuadPart ? (double)(now.QuadPart - last.QuadPart) / (double)fq.QuadPart : 0.0;
-    if (last.QuadPart && raw_dt < 0.004) { *ox = lx; *oy = ly; return 1; }
+    if (last.QuadPart && raw_dt < 0.004) { *ox = lx; *oy = ly; return mode; }
     int dx, dy;
     if (g_kb_test_on) { dx = g_mouse_test_dx; dy = g_mouse_test_dy; g_mouse_test_dx = g_mouse_test_dy = 0; }
     else display_mouse_take(&dx, &dy);
@@ -587,6 +593,8 @@ static int mouse_stick(int *ox, int *oy) {
     if (inv) ky = -ky;
     if (kx > 1) kx = 1; if (kx < -1) kx = -1; if (ky > 1) ky = 1; if (ky < -1) ky = -1;
     lx = (int)(kx * STICK_MAX); ly = (int)(ky * STICK_MAX);
+    mode = cam == 1 && game_mouse_cam_live ? 2 : 1;
+    if (mode == 2) { *ax = (int)(dx * sens * MOUSE_URAD); *ay = (int)((inv ? dy : -dy) * sens * MOUSE_URAD); }
     if (!nnpad_mouse_spin()) {
         mouse_spin_reset(&g_mouse_spin);
         game_mouse_spin = 0;
@@ -595,7 +603,7 @@ static int mouse_stick(int *ox, int *oy) {
         game_mouse_spin = mouse_spin_update(&g_mouse_spin, creep ? 0.0 : (double)dx, creep ? 0.0 : (double)dy, raw_dt > 0.0 ? raw_dt : dt, sens);
     }
     *ox = lx; *oy = ly;
-    return 1;
+    return mode;
 }
 static void fill_pad(uint64_t out, uint32_t id, int style_is_fullkey) {
     memset((void *)(uintptr_t)out, 0, 0x28);
@@ -622,16 +630,21 @@ static void fill_pad(uint64_t out, uint32_t id, int style_is_fullkey) {
         if (lx && ly) { lx = lx * 23170 / STICK_MAX; ly = ly * 23170 / STICK_MAX; }       /* [witchtime] a diagonal is as long as a straight push (round gate) */
         if (rx && ry) { rx = rx * 23170 / STICK_MAX; ry = ry * 23170 / STICK_MAX; }
         if ((lx || ly) && key_for(id, 0, 24)) { lx = lx * 2 / 5; ly = ly * 2 / 5; }      /* [witchtime] WALK held: 0.4 of the travel, below the 0.5 of the stick-as-button bits */
-        int mx, my;
-        if (sdl_on() && (int)id == g_keyboard_player && mouse_stick(&mx, &my)) {      /* [Recomps#1] the mouse moves the camera */
+        int mx, my, ax, ay, mouse = 0, mouse_used = 0;
+        if (sdl_on() && (int)id == g_keyboard_player && (mouse = mouse_stick(&mx, &my, &ax, &ay))) {      /* [Recomps#1] the mouse moves the camera */
             /* [witchtime] #178: while the pad is the device in use, a mouse below the "use" speed (resting on a desk, its sensor
              * creeping one way) does not steer: it tilted the camera slowly whenever the pad's right stick was centred */
-            if (g_used == 0 && abs(mx) <= STICK_MAX / 4 && abs(my) <= STICK_MAX / 4) mx = my = 0;
-            rx += mx; ry += my;
-            if (rx > STICK_MAX) rx = STICK_MAX; if (rx < -STICK_MAX) rx = -STICK_MAX;
-            if (ry > STICK_MAX) ry = STICK_MAX; if (ry < -STICK_MAX) ry = -STICK_MAX;
+            if (g_used == 0 && abs(mx) <= STICK_MAX / 4 && abs(my) <= STICK_MAX / 4) mx = my = ax = ay = 0;
+            if (mouse == 2) {                                 /* #404: the camera takes the angle; no stick from the mouse */
+                __atomic_fetch_add(&game_mouse_cam[0], ax, __ATOMIC_RELAXED); __atomic_fetch_add(&game_mouse_cam[1], ay, __ATOMIC_RELAXED);
+                mouse_used = abs(mx) > STICK_MAX / 4 || abs(my) > STICK_MAX / 4;
+            } else {
+                rx += mx; ry += my;
+                if (rx > STICK_MAX) rx = STICK_MAX; if (rx < -STICK_MAX) rx = -STICK_MAX;
+                if (ry > STICK_MAX) ry = STICK_MAX; if (ry < -STICK_MAX) ry = -STICK_MAX;
+            }
         }
-        if (buttons || lx || ly || abs(rx) > STICK_MAX / 4 || abs(ry) > STICK_MAX / 4) prompts_used = 1;     /* a nudged mouse is not use */
+        if (buttons || lx || ly || abs(rx) > STICK_MAX / 4 || abs(ry) > STICK_MAX / 4 || mouse_used) prompts_used = 1;     /* a nudged mouse is not use */
     }
     int slot = g_source[id];
     if (sdl_on()) {

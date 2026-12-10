@@ -434,6 +434,18 @@ the pad's bits. The other readers of the menus' copy there test the confirm vari
 
 **360-degree stick spin** (2026-11-28; mouse Bullet Climax, issue 194): `0x710055a7ec` (called every frame from `0x7100559c2c` -> `0x7100559ebc` on `player + 0x1780`) maintains two sets of eight `int32` octant timers: `+376..+404` (refreshed to `22` frames when left stick `lx^2 + ly^2 > 800^2`) and `+408..+436` (refreshed to `27` frames). Each frame it decrements active timers, counts how many of each set remain `> 0`, and sets `+444` (`player + 6460`, read by player combat at `0x710044fe00`, `0x7100450998`, `0x71004f2708`, `0x710053c450` for Bullet Climax and all weapon 360+P/K skills) when `>= 6` of the short timers are active, and `+448` (`player + 6464`, read by `0x710055b058` for Demon Slave 360 commands) when `>= 6` of the long timers are active, even when the left stick is centered. `game_shim_eh.c` `mouse_spin_tick` (from `h_rebind_pads`, no re-lift needed) keeps both octant timer arrays at `>= 5` while `nnhid.c` reports a circular mouse sweep (`runtime/mouse_spin.h`, `[keyboard] mouse_spin`).
 
+**The camera and the right stick** (2026-12-10; the mouse camera, issue 404): the gameplay camera reads the player's block
+(`[camera + 0x7a8]` = player + 0x1780; sticks are floats of +-1000, right x / y at +0x18 / +0x1c) in `0x710063c148`
+(camera x0; w1, w2 pitch and yaw allowed; s0 the pitch limit, 1.257; s1, s2 the speeds), called from `0x7100629c60`; found
+with a read watchpoint on the block. Yaw is `camera + 0x6a4`, pitch `+0x6a0`, radians. It returns early while the camera
+recentres or eases (`+0x324`, `+0x62c`, `+0x3f4`, `+0x734`, and the input flags at `[0x710249c388] + 0x12 / 0x16`). A stick
+past 200 on either axis counts as in use (`0x710063c4b8`; sets `+0x3e8`, stops the camera's own following); the turn is
+`(|v| - 200) / 800`, at most 1, times the speed, a zoom ratio, the Options' camera speed (`[0x710249da90] + 8`: 10 = 1.0)
+and the frame's step: 0.0349 rad a frame at 60 at most. The two results (pitch s9, yaw s0 at `0x710063c7c4`) then pass the
+allowed axes, a lock-on scale (`+0x9e0`), the Options' inverts (`[0x710249da90]` bits 2 and 3) and the pitch limit.
+`game_shim_eh.c` `mouse_cam` is called at `0x710063c4bc` and `0x710063c7c4` (lifter/eh.rs `FPS_EASE_SITES`) and adds the
+mouse's angle there. The camera also turns on its own in the training room seconds after the last input, stick or mouse.
+
 ## 10. What the player is doing (2026-11-01; Discord Rich Presence)
 
 `runtime/presence.c` shows these; `game_shim_eh.c` `presence_tick` reads them on the game's thread once every 64 frames, in the empty
