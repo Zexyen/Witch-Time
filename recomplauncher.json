@@ -6,8 +6,9 @@
   "inputs": [
     {
       "id": "game",
-      "label": "Your Bayonetta 3 dump: the base game's .nsp or .xci (Update 1.2.0 merged in, or picked below), or an extracted folder with exefs and romfs from Update 1.2.0.",
+      "label": "Your Bayonetta 3 dump (.nup, or .xci/.nsp with keys): a .nup or the base game's .nsp or .xci (Update 1.2.0 in it, or picked below), or an extracted folder with exefs and romfs from Update 1.2.0.",
       "formats": [
+        { "type": "file", "extensions": ["nup"] },
         { "type": "file", "extensions": ["nsp", "xci"], "requires": ["keys", "title-keys"] },
         { "type": "folder" }
       ],
@@ -15,10 +16,13 @@
     },
     {
       "id": "update",
-      "label": "Update 1.2.0 (.nsp), unless your base game file already has it.",
+      "label": "Update 1.2.0 (.nup, or .nsp with keys), unless your game file already has it.",
       "role": "update",
       "optional": true,
-      "formats": [{ "type": "file", "extensions": ["nsp", "xci"], "requires": ["keys", "title-keys"] }]
+      "formats": [
+        { "type": "file", "extensions": ["nup"] },
+        { "type": "file", "extensions": ["nsp", "xci"], "requires": ["keys", "title-keys"] }
+      ]
     },
     { "id": "keys", "label": "Your Nintendo Switch prod.keys", "role": "key", "formats": [{ "type": "file", "extensions": ["keys"] }] },
     { "id": "title-keys", "label": "Your Nintendo Switch title.keys", "role": "key", "optional": true, "formats": [{ "type": "file", "extensions": ["keys"] }] },
