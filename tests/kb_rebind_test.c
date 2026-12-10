@@ -12,6 +12,7 @@
 #include <string.h>
 #include <windows.h>
 #include "nnpad.h"
+volatile int game_mouse_cam[2], game_mouse_cam_live;     /* game_shim_eh.c (issue 404): the pad self-test of nnpad_sdl.c names them */
 
 static char *slurp(const char *path) {
     FILE *f = fopen(path, "rb");

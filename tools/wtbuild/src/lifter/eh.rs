@@ -120,11 +120,16 @@ const UI_MARK_SITES: &[(i64, u32, u32, &str)] = &[(0x71009a83e8, 1, 0, "&c->v[1]
 /// eased only while the chapter select's update (0x710091dba8, register -1) runs.
 /// The table also serves issue 223: 0x710082064c stores an object's default draw cutoff (0.05 of the screen) from w11,
 /// which model_lod = highest shrinks for the puff under the flower groups (game_shim_eh.c lod_cut).
+/// And issue 404, the mouse camera: 0x710063c148 turns the gameplay camera by the right stick (docs/RE_NOTES.md section 9).
+/// 0x710063c4bc: the stick just loaded (s1 x, s0 y), where a moving mouse counts as a stick in use; 0x710063c7c4: the
+/// frame's pitch (s9) and yaw (s0) from the stick, where the mouse's angle is added (game_shim_eh.c mouse_cam).
 const FPS_EASE_SITES: &[(i64, &str, i32, &str)] = &[
     (0x710091f1c8, "fps_ease", 1, "&c->v[1], 0, F_MLA"),
     (0x710091dba8, "fps_ease_map", -1, "c->x[31] +="),
     (0x7100626404, "fps_ease_map", 0, "c->x[8] = (uint64_t)(c->x[19] + 496ULL);"),
     (0x710082064c, "lod_cut", 11, "wr32(a, (uint32_t)c->x[11]);"),
+    (0x710063c4bc, "mouse_cam", 0, "fcmp_f(&fl, (double)c->v[0].f[0], (double)c->v[11].f[0]);"),
+    (0x710063c7c4, "mouse_cam", 1, "adds32_f(&fl, (uint32_t)c->x[21]"),
 ];
 
 /// [witchtime] B3's two attachment-effect updates blend neighbouring transforms.

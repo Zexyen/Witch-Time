@@ -317,6 +317,29 @@ static void mouse_spin_tick(Ctx *c) {
         if (t2[i] < 5) t2[i] = 5;
     }
 }
+/* [witchtime] The mouse turns the gameplay camera itself (issue 404, docs/RE_NOTES.md section 9): as a right stick it had the
+ * camera's dead zone and its top speed. nnhid.c adds the mouse's movement to game_mouse_cam as an angle (microradians: right,
+ * up) while game_mouse_cam_live says the camera took it in the frame before; elsewhere the mouse stays a stick. The camera's
+ * stick function 0x710063c148 calls here at two places (lifter/eh.rs FPS_EASE_SITES): site 0, the stick just loaded (s1 x,
+ * s0 y, +-1000, dead zone 200): a moving mouse puts a resting stick just past the dead zone, so the camera knows it is being
+ * steered (it stops following on its own); site 1, the frame's pitch (s9) and yaw (s0) from the stick (0.0349 a frame at
+ * most: 120 degrees a second): the mouse's angle is added before the camera's own rules (axes off, lock-on, the Options'
+ * inverts, the pitch limits). */
+__declspec(dllexport) volatile int game_mouse_cam[2], game_mouse_cam_live;
+static int g_mouse_cam_ran;
+void mouse_cam(Ctx *c, int site) {
+    if (site == 0) {
+        if ((game_mouse_cam[0] | game_mouse_cam[1]) && __builtin_fabsf(c->v[1].f[0]) <= 200.0f && __builtin_fabsf(c->v[0].f[0]) <= 200.0f) c->v[1].f[0] = 200.0001f;
+        return;
+    }
+    g_mouse_cam_ran = 1;
+    c->v[0].f[0] += (float)__atomic_exchange_n(&game_mouse_cam[0], 0, __ATOMIC_RELAXED) * 1e-6f;
+    c->v[9].f[0] -= (float)__atomic_exchange_n(&game_mouse_cam[1], 0, __ATOMIC_RELAXED) * 1e-6f;     /* the stick's up is a negative pitch here */
+}
+static void mouse_cam_tick(void) {                           /* once a frame: an angle no camera took is dropped, not kept for later */
+    if (!(game_mouse_cam_live = g_mouse_cam_ran)) game_mouse_cam[0] = game_mouse_cam[1] = 0;
+    g_mouse_cam_ran = 0;
+}
 /* [witchtime] Built-in mod: infinite enemy HP in the training room (issue #214, runtime/training_mod.h).
  * Set by nnfs.c from config/mods.ini ([mods] training-infinite-hp = on) or WT_TRAINING_INF_HP=1. */
 #include "training_mod.h"
@@ -369,6 +392,7 @@ void h_rebind_pads(Ctx *c) {
     debug_tick(c);
     achieve_tick(c);
     mouse_spin_tick(c);
+    mouse_cam_tick();
     training_inf_hp_tick(c);
     if (!game_rebind_live || !(game_rebind_on[0] | game_rebind_on[1])) return;
     const uint8_t *r = rebind_cur(c);

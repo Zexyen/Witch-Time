@@ -28,7 +28,7 @@ static int g_tkb[25], g_mcam = 1, g_minv, g_any_vk;
 static float g_msens = 1.0f;
 static const char *g_mouse_spin = "on";
 int nnpad_mouse_cfg(float *s, int *i) { *s = g_msens; *i = g_minv; return g_mcam; }
-int nnpad_mouse_cam_set(const char *v) { g_mcam = !strcmp(v, "on"); return 1; }
+int nnpad_mouse_cam_set(const char *v) { g_mcam = !strcmp(v, "stick") ? 2 : !strcmp(v, "on"); return 1; }
 int nnpad_mouse_sens_set(const char *v) { g_msens = (float)atof(v); return 1; }
 int nnpad_mouse_inv_set(const char *v) { g_minv = !strcmp(v, "on"); return 1; }
 int nnpad_kb_vk(int idx) { return g_tkb[idx]; }
@@ -290,6 +290,7 @@ int main(int argc, char **argv) {
         { int n = 0; for (int i = 0; i < NROW; i++) n += row_on(i); assert(n == 30); }
         panel(dir, "keys_1280x720", 1280, 720);
         change(sens, 1, 0); assert(fabsf(g_msens - 1.25f) < 0.01f);
+        { int mc = row_of("mouse_camera"); assert(g_cur[mc] == 2); change(mc, -1, 0); assert(g_mcam == 2 && g_cur[mc] == 1); change(mc, 1, 0); assert(g_mcam == 1 && g_cur[mc] == 2); }      /* issue 404: off, right stick, on */
         assert(row_on(spin) && g_cur[spin] == 1); change(spin, -1, 0); assert(!strcmp(g_mouse_spin, "off") && g_cur[spin] == 0);      /* issue 194 */
         change(kick, 1, 0); change(kick, -1, 1); assert(g_tkb[0] == g_tkb_def[0]);      /* left / right step through nothing on a key row */
         AcquireSRWLockExclusive(&g_lock); g_sel = dodge; g_kb_col = 0; activate(dodge, 1); ReleaseSRWLockExclusive(&g_lock);
