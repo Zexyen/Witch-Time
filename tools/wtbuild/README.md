@@ -23,7 +23,7 @@ and the link step splits the runtime from the player's tables (below).
 
 ```
 cargo build --release --manifest-path tools/wtbuild/Cargo.toml
-tools/wtbuild/target/release/wtbuild setup --dump <folder|.nsp|.xci> [--update <.nsp|.xci>] [--keys <prod.keys>]
+tools/wtbuild/target/release/wtbuild setup --dump <folder|.nup|.nsp|.xci> [--update <.nup|.nsp|.xci>] [--keys <prod.keys>]
                                            [--title-keys <title.keys>] [--jobs N] [--only <step> | --from <step>] [--status]
                                            [--accept-modified] [--move-dump] [--mods <folder>] [--llvm <folder>]
 ```
@@ -38,7 +38,8 @@ where it was never built, the launcher says to run the `cargo build` line above.
 
 ## Steps
 
-Your dump can be either your own Switch **NSP / XCI** packages (base + Update 1.2.0, a merged XCI/NSP, or a folder holding
+Your dump can be a **.nup** (unencrypted: no keys; the base game with Update 1.2.0, or the update in a second .nup; read by
+`src/switch/nup.rs`, made with https://github.com/a55uka/nup), your own Switch **NSP / XCI** packages (base + Update 1.2.0, a merged XCI/NSP, or a folder holding
 both) together with your own console `prod.keys` (`src/switch/`; no keys or game data are ever shipped), or an already-extracted
 folder holding `exefs/` (`main`, `sdk`, `subsdk0`, `rtld`, `main.npdm`, plain NSO files), `romfs/` (the `.pkz` archives and
 `movie/`), and optionally `program1/`. Every step derives its files from the dump into `targets/` and `build/` (both ignored

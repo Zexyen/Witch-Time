@@ -7,6 +7,7 @@ pub mod container;
 pub mod crypto;
 pub mod keys;
 pub mod nca;
+pub mod nup;
 pub mod storage;
 
 use container::open_package;
@@ -19,7 +20,7 @@ use std::path::{Path, PathBuf};
 
 pub const BAYO3_TITLE_MASK: u64 = 0xFFFF_FFFF_FFFF_F000;
 pub const BAYO3_BASE_ID: u64 = 0x0100_4A40_10FE_A000;
-const MAIN_BUILD_ID: &str = "b47cc79b88b7091ea514b2b725c50ae01c6f00df";
+pub const MAIN_BUILD_ID: &str = "b47cc79b88b7091ea514b2b725c50ae01c6f00df";
 const PROGRAM1_MAIN_SHA256: &str = "d6e43604b86503373c108e40800af680c8f4133d6d42af869f462a39dd7f3cdf";
 
 /// True if `path` has a `.nsp` or `.xci` extension (case-insensitive).
@@ -38,14 +39,28 @@ pub fn is_compressed_package(path: &Path) -> bool {
         .unwrap_or(false)
 }
 
-/// Classify whether `--dump` (and optional `--update`) points to NSP/XCI package(s) or an extracted folder.
+/// Classify whether `--dump` (and optional `--update`) points to NSP/XCI package(s), `.nup` package(s) or an extracted folder.
 pub enum DumpSource {
     ExtractedDir,
     Packages(Vec<PathBuf>),
+    /// the game's `.nup`, and the update's when it is a second one: unencrypted, no keys
+    Nup(Vec<PathBuf>),
 }
 
 /// Resolve user-supplied dump + optional update paths into either an extracted folder or a list of `.nsp`/`.xci` files.
 pub fn classify_dump(dump: &Path, update: Option<&Path>) -> Result<DumpSource, String> {
+    // a .nup goes with a .nup: the update of an NSP/XCI game needs its base NCA and keys, which a .nup has not
+    let upd_nup = update.map_or(false, |u| u.is_file() && nup::is_nup_file(u));
+    if dump.is_file() && nup::is_nup_file(dump) {
+        return match update {
+            None => Ok(DumpSource::Nup(vec![dump.to_path_buf()])),
+            Some(_) if upd_nup => Ok(DumpSource::Nup(vec![dump.to_path_buf(), update.unwrap().to_path_buf()])),
+            Some(u) => Err(format!("--update {}: with a .nup game, give the update as a .nup too (or leave it out when the game's .nup has it)", u.display())),
+        };
+    }
+    if upd_nup {
+        return Err(format!("--update {}: a .nup update goes with a .nup game; give the game as a .nup too", update.unwrap().display()));
+    }
     let mut files: Vec<PathBuf> = Vec::new();
     let mut compressed: Vec<String> = Vec::new();
 
@@ -58,7 +73,7 @@ pub fn classify_dump(dump: &Path, update: Option<&Path>) -> Result<DumpSource, S
         }
         if !is_package_file(dump) {
             return Err(format!(
-                "{}: expected an extracted dump folder or a Switch .nsp / .xci file",
+                "{}: expected an extracted dump folder or a Switch .nup, .nsp or .xci file",
                 dump.display()
             ));
         }
@@ -477,6 +492,9 @@ pub fn main_extract(args: &[String], repo: &Path) -> Result<(), String> {
             }
             DumpSource::ExtractedDir => {
                 return Err(format!("{}: no .nsp or .xci files found", p.display()));
+            }
+            DumpSource::Nup(_) => {
+                return Err(format!("{}: a .nup is read as it is: give it to `wtbuild setup --dump` (or unpack it with the NUP tool)", p.display()));
             }
         }
     }

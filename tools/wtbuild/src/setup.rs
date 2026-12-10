@@ -15,7 +15,7 @@
 //!   check    skipped: the lifter against Unicorn is a developer's tool (tools/lifter-check)
 
 use crate::compile::{self, which};
-use crate::switch::{self, DumpSource, TitleSet};
+use crate::switch::{self, nup::NupSet, DumpSource, TitleSet};
 use crate::target::{self, Target};
 use crate::util::{fmt_secs, py_repr, sha256_file};
 use crate::{fixes, lifter, link, nso, pchtxt, tables, text};
@@ -109,7 +109,7 @@ const WINDOWS_LIBS: [(&str, &str, &str); 4] = [
     ("FFmpeg", "libavformat/avformat.h", "-lavformat -lavcodec -lswscale -lswresample -lavutil"),
 ];
 
-const USAGE: &str = "usage: wtbuild setup [--dump <folder|.nsp|.xci>] [--update <.nsp|.xci>] [--keys <prod.keys>] [--title-keys <title.keys>] [--jobs N] [--only <step> | --from <step>] [--status] [--accept-modified] [--move-dump]
+const USAGE: &str = "usage: wtbuild setup [--dump <folder|.nup|.nsp|.xci>] [--update <.nup|.nsp|.xci>] [--keys <prod.keys>] [--title-keys <title.keys>] [--jobs N] [--only <step> | --from <step>] [--status] [--accept-modified] [--move-dump]
                      [--accept-licenses <nvidia,amd,intel>]
                      [--mods <folder>] [--llvm <folder>] [--repo <folder>]
 steps: deps verify convert mods tables lift compile link book text check (tools/wtbuild/README.md, \"Steps\", describes them)";
@@ -278,6 +278,7 @@ impl Ctx {
         };
         let p = Path::new(dump);
         switch::is_package_file(p)
+            || switch::nup::is_nup_file(p)
             || matches!(switch::classify_dump(p, None), Ok(DumpSource::Packages(_)))
     }
 
@@ -775,12 +776,112 @@ fn step_verify_packages(cx: &mut Ctx, dump: &str, pkg_files: &[PathBuf]) -> Resu
     Ok(())
 }
 
+/// a .nup (unencrypted: no keys) read in place, from its table of contents: the sizes and SHA-256 it keeps for each file
+/// (convert checks every file's bytes against them as it writes it out). Program 0's ExeFS is the update's, its RomFS the
+/// base's with the update's on top (switch/nup.rs)
+fn step_verify_nup(cx: &mut Ctx, dump: &str, nup_files: &[PathBuf]) -> Result<(), Fail> {
+    let set = NupSet::open(nup_files).map_err(Fail)?;
+    let mut warnings = Vec::new();
+    for (name, _size, digest, bid) in EXEFS {
+        let Some(&f) = set.prog0.exefs.get(name) else {
+            if REQUIRED.contains(&name) {
+                return Err(Fail(format!("exefs/{} is missing from the .nup (expected main, sdk, subsdk0, rtld, main.npdm)", name)));
+            }
+            warnings.push(format!("exefs/{} is missing", name));
+            continue;
+        };
+        if crate::util::hex(&set.file(f).sha256) == digest {
+            continue;
+        }
+        let data = set.read(f).map_err(Fail)?;
+        let magic: &[u8] = if name == "main.npdm" { b"META" } else { b"NSO0" };
+        if data.get(..4) != Some(magic) {
+            return Err(Fail(format!(
+                "exefs/{} is not a plain {} file (magic {}): the .nup must hold the game's decrypted files",
+                name,
+                if name == "main.npdm" { "NPDM" } else { "NSO" },
+                crate::py::repr_bytes(&data[..data.len().min(4)])
+            )));
+        }
+        let got = if data.len() >= 0x54 { Some(crate::util::hex(&data[0x40..0x54])) } else { None };
+        if bid.is_some() && got.as_deref() == bid {
+            say(format!("  exefs/{}: same build ID, different file (recompressed?); segment hashes are checked in convert", name));
+        } else if name == "main" && !set.has_update {
+            return Err(Fail(format!(
+                "the .nup holds the base game without Update 1.2.0 (main build ID {}). Pick the update's .nup as the update too, or make one .nup with the game and Update 1.2.0.",
+                got.unwrap_or_else(|| "None".into())
+            )));
+        } else if name == "main" || name == "sdk" {
+            return Err(Fail(format!(
+                "exefs/{} is a different version (another update or region), or a modified file (build ID {}). This port handles only {} (main build ID {}).",
+                name,
+                got.unwrap_or_else(|| "None".into()),
+                VERSION,
+                EXEFS[0].3.unwrap()
+            )));
+        } else {
+            warnings.push(format!("exefs/{} differs from the expected version (modified or other version)", name));
+        }
+    }
+    let (count, total, digest) = NupSet::manifest(&set.prog0.romfs, &set);
+    if digest != ROMFS_MANIFEST.2 {
+        let missing: Vec<&str> = ROMFS_FILES.iter().map(|(p, _, _)| *p).filter(|p| !set.prog0.romfs.contains_key(*p)).collect();
+        let msg = format!("romfs: {} files / {} bytes, expected {} / {}", count, total, ROMFS_MANIFEST.0, ROMFS_MANIFEST.1);
+        if !missing.is_empty() {
+            return Err(Fail(format!("{}: {} not found in the .nup's RomFS (wrong game or not {})", msg, missing.join(", "), VERSION)));
+        }
+        if count < ROMFS_MANIFEST.0 {
+            return Err(Fail(format!("{}: files are missing (incomplete .nup: the base game's RomFS with the update's, or not {})", msg, VERSION)));
+        }
+        warnings.push(format!("{}: the file list differs (other version, or modded)", msg));
+    }
+    for (rel, size, want) in ROMFS_FILES {
+        let ok = set.prog0.romfs.get(rel).map(|&f| set.file(f)).map_or(false, |f| f.size == size && crate::util::hex(&f.sha256) == want);
+        if !ok {
+            warnings.push(format!("romfs/{} differs (corrupt, other version, or modded)", rel));
+        }
+    }
+    // Program 1 (The Old Picture Book prologue): a .nup holds one program, so usually without it; the book step skips it
+    match &set.prog1 {
+        Some(p1) => {
+            for (name, size, want) in PROGRAM1_EXEFS {
+                let ok = p1.exefs.get(name).map(|&f| set.file(f)).map_or(false, |f| f.size == size && crate::util::hex(&f.sha256) == want);
+                if !ok {
+                    warnings.push(format!("program1/exefs/{} differs from the expected version", name));
+                }
+            }
+            if NupSet::manifest(&p1.romfs, &set).2 != PROGRAM1_ROMFS_MANIFEST.2 {
+                warnings.push("program1/romfs differs from the expected Program 1 RomFS".into());
+            }
+        }
+        None => say("  no Program 1 in the .nup: the game plays, The Old Picture Book prologue cannot open (README, \"The picture book\")"),
+    }
+    for w in &warnings {
+        say(format!("  warning: {}", w));
+    }
+    if !warnings.is_empty() && !cx.a.accept_modified {
+        return Err(Fail(format!(
+            "the .nup differs from the supported version, {} (above). Fix it, or run again with --accept-modified to continue at your own risk (mods are not blocked, but are unsupported).",
+            VERSION
+        )));
+    }
+    cx.state.insert("dump".into(), json!(dump));
+    match &cx.update {
+        Some(upd) => cx.state.insert("update".into(), json!(upd)),
+        None => cx.state.remove("update"),
+    };
+    say(format!("  exefs and romfs match the supported version: {} ({} RomFS files, from the .nup: no keys needed)", VERSION, count));
+    Ok(())
+}
+
 fn step_verify(cx: &mut Ctx) -> Result<(), Fail> {
     let Some(dump) = cx.dump.clone() else {
-        return Err(Fail("--dump <folder|.nsp|.xci> is required".into()));
+        return Err(Fail("--dump <folder|.nup|.nsp|.xci> is required".into()));
     };
-    if let Some(DumpSource::Packages(pkg_files)) = cx.dump_source()? {
-        return step_verify_packages(cx, &dump, &pkg_files);
+    match cx.dump_source()? {
+        Some(DumpSource::Packages(pkg_files)) => return step_verify_packages(cx, &dump, &pkg_files),
+        Some(DumpSource::Nup(nup_files)) => return step_verify_nup(cx, &dump, &nup_files),
+        _ => {}
     }
     // unsupported encrypted packages anywhere outside romfs/
     fn scan(d: &Path) -> Result<(), Fail> {
@@ -1086,12 +1187,78 @@ fn step_convert_packages(cx: &mut Ctx, pkg_files: &[PathBuf]) -> Result<(), Fail
     Ok(())
 }
 
+/// the ExeFS and RomFS of a .nup written out into targets/, where an NSP/XCI's go (step_convert_packages)
+fn step_convert_nup(cx: &mut Ctx, nup_files: &[PathBuf]) -> Result<(), Fail> {
+    let set = NupSet::open(nup_files).map_err(Fail)?;
+    let out = cx.targets.join("exefs");
+    for name in set.prog0.exefs.keys() {
+        let _ = fs::remove_file(out.join(name)); // always the .nup's own, never one of an earlier dump of the same size
+    }
+    let (n_exe, _) = set.extract(&set.prog0.exefs, &out, &mut |_, _, _, _| {}).map_err(Fail)?;
+    say(format!("  extracted {} ExeFS files -> targets/exefs", n_exe));
+    for name in ["main", "sdk", "subsdk0"] {
+        convert_nso(&out.join(name), &out.join(format!("{}.elf", name)))
+            .map_err(|e| Fail(format!("{}: NSO segment hash mismatch or conversion error: corrupt or modified file\n{}", name, e)))?;
+        say(format!("  {} -> targets/exefs/{}.elf, segment hashes ok", name, name));
+    }
+    let romfs_dst = cx.targets.join("romfs");
+    if fs::symlink_metadata(&romfs_dst).map(|m| m.file_type().is_symlink()).unwrap_or(false) {
+        target::remove_dir_link(&romfs_dst).map_err(|e| Fail(e.to_string()))?;
+    }
+    say("  extracting RomFS from the .nup into targets/romfs (resumes if interrupted)...");
+    let mut last_report = Instant::now();
+    let (total_f, extracted_f) = set
+        .extract(&set.prog0.romfs, &romfs_dst, &mut |done_f, tot_f, done_b, tot_b| {
+            if done_f == tot_f || last_report.elapsed().as_millis() >= 750 {
+                say(format!(
+                    "  extracting romfs: [{}/{}] {:.2} / {:.2} GB",
+                    done_f,
+                    tot_f,
+                    done_b as f64 / (1u64 << 30) as f64,
+                    tot_b as f64 / (1u64 << 30) as f64
+                ));
+                last_report = Instant::now();
+            }
+        })
+        .map_err(Fail)?;
+    say(format!("  targets/romfs: {} files ({} extracted from the .nup)", total_f, extracted_f));
+    extract_nup_program1(cx, &set)?;
+    if cx.targets.join("sysdata").join("fonts").is_dir() {
+        say("  targets/sysdata/fonts: in place");
+    } else {
+        say("  no sysdata/fonts in the dump: a font of this PC will stand in for the console's system fonts (BUILDING.md)");
+    }
+    Ok(())
+}
+
+/// Program 1 of a .nup, when it has one, into targets/program1; false when it has none
+fn extract_nup_program1(cx: &Ctx, set: &NupSet) -> Result<bool, Fail> {
+    let Some(p1) = &set.prog1 else { return Ok(false) };
+    let targets1 = crate::layout::folders(cx.root(), 1).0;
+    let p1_romfs = targets1.join("romfs");
+    if fs::symlink_metadata(&p1_romfs).map(|m| m.file_type().is_symlink()).unwrap_or(false) {
+        target::remove_dir_link(&p1_romfs).map_err(|e| Fail(e.to_string()))?;
+    }
+    for name in p1.exefs.keys() {
+        let _ = fs::remove_file(targets1.join("exefs").join(name));
+    }
+    let (p1_exe, _) = set.extract(&p1.exefs, &targets1.join("exefs"), &mut |_, _, _, _| {}).map_err(Fail)?;
+    let (p1_tot, p1_ext) = set.extract(&p1.romfs, &p1_romfs, &mut |_, _, _, _| {}).map_err(Fail)?;
+    say(format!(
+        "  targets/program1: {} ExeFS files, {} RomFS files ({} extracted) [The Old Picture Book prologue]",
+        p1_exe, p1_tot, p1_ext
+    ));
+    Ok(true)
+}
+
 fn step_convert(cx: &mut Ctx) -> Result<(), Fail> {
     let Some(dump) = cx.dump.clone() else {
-        return Err(Fail("the dump folder is not known: run with --dump <folder|.nsp|.xci>".into()));
+        return Err(Fail("the dump folder is not known: run with --dump <folder|.nup|.nsp|.xci>".into()));
     };
-    if let Some(DumpSource::Packages(pkg_files)) = cx.dump_source()? {
-        return step_convert_packages(cx, &pkg_files);
+    match cx.dump_source()? {
+        Some(DumpSource::Packages(pkg_files)) => return step_convert_packages(cx, &pkg_files),
+        Some(DumpSource::Nup(nup_files)) => return step_convert_nup(cx, &nup_files),
+        _ => {}
     }
     let out = cx.targets.join("exefs");
     let d = exefs_source(Path::new(&dump), &cx.targets);
@@ -1478,6 +1645,12 @@ fn step_book(cx: &mut Ctx) -> Result<(), Fail> {
                 say("  skipped: no Program 1 found in the NSP/XCI files, so the Old Picture Book cannot open (README, \"The picture book\")");
                 return Ok(());
             }
+        } else if let Ok(Some(DumpSource::Nup(nup_files))) = cx.dump_source() {
+            if !extract_nup_program1(cx, &NupSet::open(&nup_files).map_err(Fail)?)? {
+                say("  skipped: no Program 1 in the .nup, so the Old Picture Book cannot open (README, \"The picture book\")");
+                return Ok(());
+            }
+            targets1.clone()
         } else {
             say("  skipped: the NSP/XCI package is not accessible and targets/program1 is missing");
             return Ok(());
@@ -1538,7 +1711,7 @@ fn build_program(cx: &mut Ctx, repo: &Path, src: &Path) -> Result<(), Fail> {
         }
         say(format!("  targets/program1/romfs: {}", place_folder(&targets.join("romfs"), &src.join("romfs"), cx.a.move_dump)?));
     } else if cx.is_package_dump() {
-        say("  targets/program1: extracted from NSP/XCI");
+        say("  targets/program1: extracted from the NSP/XCI or .nup");
     } else {
         say("  targets/program1: from the last build (the dump folder is gone)");
     }

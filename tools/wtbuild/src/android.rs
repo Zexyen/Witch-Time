@@ -109,6 +109,19 @@ pub fn phone(dir: &Path, dump: Option<PathBuf>, log: &mut dyn FnMut(String)) -> 
                     }
                 }
             }
+            DumpSource::Nup(files) => {
+                let set = crate::switch::nup::NupSet::open(&files)?;
+                log("step reading the game's code".into());
+                set.extract(&set.prog0.exefs, &exefs, &mut |_, _, _, _| {})?;
+                let mut last = 0;
+                set.extract(&set.prog0.romfs, &romfs, &mut |_, _, done, total| {
+                    let pct = if total > 0 { done * 100 / total } else { 0 };
+                    if pct != last {
+                        last = pct;
+                        log(format!("step extracting the game's data: {} %", pct));
+                    }
+                })?;
+            }
             DumpSource::Packages(files) => {
                 let ts = TitleSet::open(&files, None, None, Some(dir))?;
                 log("step reading the game's code".into());
