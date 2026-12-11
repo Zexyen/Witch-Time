@@ -181,8 +181,8 @@ static const char *const g_default_ini =
 "rumble = on\r\n"
 "rumble_strength = 1.0\r\n"
 "; HD Rumble for player 1 (Windows, Linux): on / off. RenHDrum (github.com/trzz1214/RenHDrum) plays the game's detailed\r\n"
-";   rumble on a DualSense, Switch Pro, Xbox or Steam Controller (2026) pad; other pads keep normal rumble. Its own settings\r\n"
-";   are in renhdrum.ini beside the game, and rumble_strength does not apply to a pad it drives.\r\n"
+";   rumble on a DualSense, DualShock 4, Switch Pro, Switch 2 Pro, Xbox or Steam Controller (2026) pad; other pads keep\r\n"
+";   normal rumble. Its own settings are in renhdrum.ini beside the game, and rumble_strength does not apply to a pad it drives.\r\n"
 "hd_rumble = on\r\n"
 "; Button prompts the game shows: auto (follows what you use, at once: a PlayStation pad -> playstation, an Xbox pad -> xbox,\r\n"
 ";   other pads -> switch, keyboard or mouse -> keyboard, and no pad -> keyboard), switch, playstation, xbox, keyboard (the keys\r\n"
@@ -670,14 +670,24 @@ static void dev_add(SDL_JoystickID id) {
     if (d->slot >= 0) say("%d\n", d->slot + 1);
 }
 /* [witchtime] #389: the pad of player 1, and only it, is RenHDrum's. Called after every change of slots (lock held). */
+#ifdef WT_HD_RUMBLE
+static const float g_hd_rest[4] = {0.0f, 160.0f, 0.0f, 320.0f};
+static float g_hd_v[2][4];                        /* player 1's last value per handle, resent by nnpad_poll (lock held) */
+static volatile LONG64 g_hd_at;                   /* when it last reached the bridge (hos_now_ns); 0 = resting */
+static void hd_send_locked(int side, const float *v) {   /* lock held: values reach the bridge in the order they are set */
+    memcpy(g_hd_v[side], v, sizeof g_hd_rest);
+    rh_vibration(side, v[0], v[1], v[2], v[3]);
+}
+#endif
 static void hd_sync(void) {
 #ifdef WT_HD_RUMBLE
     static const Uint8 pro_rest[10] = {0x10, 0, 0x00, 0x01, 0x40, 0x40, 0x00, 0x01, 0x40, 0x40};
-    for (int i = 0; i < MAXDEV; i++) {
+    int changed = 0;
+    for (int pass = 0; pass < 2; pass++) for (int i = 0; i < MAXDEV; i++) {     /* detach first: the bridge takes one pad of a kind */
         Dev *d = &g_dev[i];
         int want = d->used && !d->ignored && d->gp && d->slot == 0 && !is_steam_virtual_pad(d);
-        if (want == d->hd) continue;
-        d->hd = want;
+        if (want == d->hd || want != pass) continue;
+        d->hd = want; changed = 1;
         if (!want) { if (d->gp) rh_detach(d->gp); continue; }
         /* a Switch Pro that SDL drives without its HID driver (no hidraw access on Linux) takes no raw packet: normal rumble */
         if (dev_vid(d) == 0x057e && dev_pid(d) == 0x2009 && !SDL_SendGamepadEffect(d->gp, pro_rest, sizeof pro_rest)) {
@@ -686,6 +696,7 @@ static void hd_sync(void) {
         }
         rh_attach(d->gp);                         /* Steam Input's stand-ins and SDL's virtual pads are refused there */
     }
+    if (changed) { memcpy(g_hd_v[0], g_hd_rest, sizeof g_hd_rest); memcpy(g_hd_v[1], g_hd_rest, sizeof g_hd_rest); InterlockedExchange64(&g_hd_at, 0); }   /* a new player 1 starts still */
 #endif
 }
 static void dev_remove(Dev *d) {
@@ -997,38 +1008,37 @@ int hos_sdl_init(uint32_t subsystems) {
     if ((subsystems & SDL_INIT_AUDIO) && !SDL_WasInit(SDL_INIT_AUDIO) && !plat_audio_init()) return 0;
     return SDL_InitSubSystem(subsystems) ? 1 : 0;
 }
-static float g_hd_v[2][4];                        /* player 1's last value per handle, resent by nnpad_poll */
-static volatile LONG64 g_hd_at;                   /* when it last reached the bridge (hos_now_ns) */
-static void hd_send(int side, const float *v) { rh_vibration(side, v[0], v[1], v[2], v[3]); }
+static int hd_on(void) {                          /* lock held: player 1's pad is RenHDrum's and may rumble */
+    Dev *d = dev_of(0);
+    return d && d->hd && !d->dropped && eff_rumble(d) && g_cfg.input != 1;
+}
 #endif
 /* [witchtime] #389: one handle's whole value {ampLow, freqLow, ampHigh, freqHigh} (NULL = rest) for RenHDrum. The game
  * sends a value when it changes; the bridge rests a side after 250 ms without one, so nnpad_poll repeats it. */
 void nnpad_hd_rumble(int player, int side, const float *v) {
 #ifdef WT_HD_RUMBLE
-    static const float rest[4] = {0.0f, 160.0f, 0.0f, 320.0f};
-    Dev *d; int on;
     if (!g_sdl_ok || player != 0 || side < 0 || side > 1) return;
     lock();
-    on = (d = dev_of(player)) != NULL && d->hd && eff_rumble(d) && g_cfg.input != 1;
-    memcpy(g_hd_v[side], on && v ? v : rest, sizeof rest);
-    unlock();
-    hd_send(side, on && v ? v : rest);
+    hd_send_locked(side, v && hd_on() ? v : g_hd_rest);
     InterlockedExchange64(&g_hd_at, hos_now_ns());
+    unlock();
 #else
     (void)player; (void)side; (void)v;
 #endif
 }
 static void hd_keepalive(void) {                  /* lock not held */
 #ifdef WT_HD_RUMBLE
-    float v[2][4];
     int64_t now = hos_now_ns(), at = InterlockedCompareExchange64(&g_hd_at, 0, 0);
     if (!at || now - at < 100000000LL) return;    /* every 100 ms, well inside the bridge's 250 */
     lock();
-    memcpy(v, g_hd_v, sizeof v);
+    if (InterlockedCompareExchange64(&g_hd_at, 0, 0) == at) {     /* nothing newer came meanwhile */
+        float v[2][4];
+        memcpy(v, g_hd_v, sizeof v);
+        if (!hd_on()) memcpy(v[0], g_hd_rest, sizeof g_hd_rest), memcpy(v[1], g_hd_rest, sizeof g_hd_rest);   /* unplugged, dropped, rumble off */
+        hd_send_locked(0, v[0]); hd_send_locked(1, v[1]);
+        InterlockedExchange64(&g_hd_at, v[0][0] > 0 || v[0][2] > 0 || v[1][0] > 0 || v[1][2] > 0 ? now : 0);   /* resting: nothing to hold */
+    }
     unlock();
-    if (v[0][0] <= 0 && v[0][2] <= 0 && v[1][0] <= 0 && v[1][2] <= 0) { InterlockedExchange64(&g_hd_at, 0); return; }   /* resting: nothing to hold */
-    InterlockedExchange64(&g_hd_at, now);
-    hd_send(0, v[0]); hd_send(1, v[1]);
 #endif
 }
 void nnpad_shutdown(void) {                       /* a normal quit or a program switch: motors, speaker and triggers released */
