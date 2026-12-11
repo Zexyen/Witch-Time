@@ -916,9 +916,12 @@ static void fsr_mv_build(MvJob *j) {
     else gi.pNext = &ren;
     gi.stageCount = 2; gi.pStages = st; gi.pInputAssemblyState = &ia; gi.pViewportState = &vps;
     gi.pRasterizationState = &rs; gi.pMultisampleState = &ms; gi.pDepthStencilState = &dss; gi.pColorBlendState = &cb; gi.pDynamicState = &ds; gi.layout = g_mv_pl;
-    VkResult r = cpf_make(1, fnv(vh, &mp->dfmt, sizeof mp->dfmt), &gi, &mp->p);      /* [issue 368] the game's vertex stage: the driver-fault guard */
+    uint64_t mk = fnv(vh, &mp->dfmt, sizeof mp->dfmt);
+    LONG64 t_mk = tk();
+    VkResult r = cpf_make(1, mk, &gi, &mp->p);      /* [issue 368] the game's vertex stage: the driver-fault guard */
     vkDestroyShaderModule(V.device, vm, NULL);
     if (r != VK_SUCCESS) { mp->p = NULL; g_mvd.bad++; InterlockedExchange(&mp->state, -1); return; }
+    pc_dirty_note(mk, NULL, t_mk);
     mp->prev = out.prev_cbufs; g_mvd.pipes++;
     {   LARGE_INTEGER fq; QueryPerformanceFrequency(&fq); g_mvd.pipe_ms += (double)(tk() - t0) * 1000.0 / (double)fq.QuadPart; }
     InterlockedExchange(&mp->state, 1);

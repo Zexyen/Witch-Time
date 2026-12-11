@@ -5053,9 +5053,14 @@ static void compute_pipe_make(VStage *v) {         /* any thread */
         VkPipeline cp = NULL;
         /* [issue 368] an Intel driver faults in here on one stage: the last of these lines before a HOST EXCEPTION names it */
         printf("nvn_vk: compute stage %u (variant %016llx, %d bytes): pipeline asked of the driver%s\n", v->id, (unsigned long long)v->h, v->code_len, faults ? " without its optimisation" : ""); fflush(stdout);
+        FbRec fb = {0, 0};
+        FbInfo fbi = {(VkStructureType)1000192000, NULL, &fb, 0, NULL};
+        ci.pNext = &fbi;
+        LONG64 t_mk = tk();
         VkResult r = cpf_make(0, v->h, &ci, &cp);
         if (r == VK_CPF_FAULT) { v->cp = NULL; return; }      /* [issue 368] the driver faulted on it */
         if (r != VK_SUCCESS) vkd_fail("vkCreateComputePipelines (compute stage %u): %s", v->id, vk_result_name(r));
+        pc_dirty_note(v->h, &fb, t_mk);
         v->cp = cp;
         InterlockedIncrement64(&R.pipelines);
     }
