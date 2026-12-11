@@ -907,6 +907,7 @@ static void vib_apply(uint32_t id) {
         for (int d = 0; d < 2; d++) if (g_vib[id][d].set) { if (g_vib[id][d].v[0] > lo) lo = g_vib[id][d].v[0]; if (g_vib[id][d].v[2] > hi) hi = g_vib[id][d].v[2]; }
         if (!devices_live()) lo = hi = 0;
         nnpad_rumble((int)id, lo, hi);
+        for (int d = 0; d < 2; d++) if (g_vib[id][d].set) nnpad_hd_rumble((int)id, d, devices_live() ? g_vib[id][d].v : NULL);   /* #389: the frequencies too */
         return;
     }
     if (!x_set_state || !x_present(slot)) return;

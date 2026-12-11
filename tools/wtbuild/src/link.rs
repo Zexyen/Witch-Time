@@ -110,6 +110,8 @@ const RL_ACH_SOURCES: &[&str] = &[
     "third_party/rl_achievements/third_party/rcheevos/src/util/rc_version.c",
 ];
 const POSIX_SOURCES: &[&str] = &["plat_posix.c"];
+/// Windows only: the RenHDrum bridge (issue 389), Win32 code that loads the player's renhdrum.dll
+const WIN_SOURCES: &[&str] = &["third_party/renhdrum/renhdrum_recomp_bridge.c"];
 /// the player's tables, compiled on their PC into game.so: the dump's sdk data, the lifted sdk code, and the values
 /// the runtime reads (runtime/split)
 pub const TABLE_SOURCES: &[&str] = &["gen/sdkdata.c", "gen/sdklift_gen.c", "wt_tables.c"];
@@ -451,7 +453,7 @@ pub fn build_runtime(
     let mut sources: Vec<&str> = HOST_SOURCES
         .iter()
         .chain(RL_ACH_SOURCES.iter())
-        .chain(if t.windows() { &[][..] } else { POSIX_SOURCES })
+        .chain(if t.windows() { WIN_SOURCES } else { POSIX_SOURCES })
         .cloned()
         .collect();
     if t.android() {

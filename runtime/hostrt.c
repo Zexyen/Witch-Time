@@ -481,6 +481,7 @@ void os_thread_report(FILE *out);            /* os_threads.c: every thread the g
 
 
 void report_and_exit(int code) {
+    if (code == 0) { void nnpad_shutdown(void); nnpad_shutdown(); }     /* #389: not from a fault (the bridge joins its threads) */
     audit_exit_counts();
     print_import_summary(stdout);
     print_hostfn_summary(stdout);

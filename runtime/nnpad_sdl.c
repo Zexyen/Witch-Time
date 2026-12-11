@@ -7,6 +7,7 @@
  * controllers.ini or `--pad-map` corrects.
  * What the file does and how it is written: see the comment block written to controllers.ini (default_ini below)
  * and plan\phases\C1_controllers.md. */
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -15,6 +16,16 @@
 #include <SDL3/SDL.h>
 #include "nnpad.h"
 #include "rebind.h"
+#ifdef _WIN32
+/* [witchtime] #389: HD Rumble through RenHDrum, when the player has put renhdrum.dll beside the game (Windows only: the
+ * bridge is Win32 code). It claims the pads it knows; every other pad keeps the two-motor rumble below. */
+#include "third_party/renhdrum/renhdrum_recomp_bridge.h"
+#define HD_ACTIVE(gp) ((gp) && rh_is_active(gp))
+#define HD_DETACH(gp) do { if (gp) rh_detach(gp); } while (0)
+#else
+#define HD_ACTIVE(gp) 0
+#define HD_DETACH(gp) ((void)0)
+#endif
 
 #define MAXDEV 16
 #define MAXCFG 64
@@ -40,6 +51,7 @@ typedef struct {
     float mouse_sens;                   /* [Recomps#1] [keyboard] mouse_sensitivity (default 1.0) */
     int prompts;                        /* [Recomps#1] [general] button_prompts: 0 auto, 1 switch, 2 playstation, 3 xbox */
     int menu_swap;                      /* [witchtime] [general] swap_confirm */
+    int hd;                             /* [witchtime] [general] hd_rumble (default on; needs renhdrum.dll, #389) */
     unsigned char bind[2][16];          /* [witchtime] [general] bind_bayonetta, bind_viola: the layout (rebind.h) */
     int bind_on[2];                     /* 0 = game: the game's own control type */
     int input;                          /* [Recomps#1] [general] input: 0 both, 1 keyboard (pads unused), 2 controller (keyboard and mouse unused) */
@@ -165,6 +177,10 @@ static const char *const g_default_ini =
 "; Vibration: on / off and a strength factor (0..2)\r\n"
 "rumble = on\r\n"
 "rumble_strength = 1.0\r\n"
+"; HD Rumble (Windows): on / off. Needs renhdrum.dll (RenHDrum 0.8.0 or newer, github.com/trzz1214/RenHDrum) beside\r\n"
+";   witch-time-game.exe; without it nothing changes. Its own settings are in renhdrum.ini there, and rumble_strength\r\n"
+";   does not apply to a controller it drives.\r\n"
+"hd_rumble = on\r\n"
 "; Button prompts the game shows: auto (follows what you use, at once: a PlayStation pad -> playstation, an Xbox pad -> xbox,\r\n"
 ";   other pads -> switch, keyboard or mouse -> keyboard, and no pad -> keyboard), switch, playstation, xbox, keyboard (the keys\r\n"
 ";   bound in [keyboard] below). All built in, no mod needed.\r\n"
@@ -269,7 +285,7 @@ static void cfg_defaults(Cfg *c) {
     c->def.layout = 2; c->def.dz = 0.10f; c->def.outer = 0.98f; c->def.trig = 0.33f; c->def.rstr = 1.0f; c->def.rumble = 1;
     c->kb_player = -2;
     memcpy(c->kb_vk, g_kb_default, sizeof c->kb_vk);
-    c->mouse_cam = 1; c->mouse_sens = 1.0f; c->mouse_spin = 1;
+    c->mouse_cam = 1; c->mouse_sens = 1.0f; c->mouse_spin = 1; c->hd = 1;
 }
 static int parse_vk1(const char *t) {
     char b[24];
@@ -430,6 +446,7 @@ static void cfg_parse(Cfg *c, char *text) {
         else if (sect == 1 && !_stricmp(key, "button_prompts"))                                /* [Recomps#1] */
             c->prompts = prompts_value(val);
         else if (sect == 1 && !_stricmp(key, "swap_confirm")) c->menu_swap = !_stricmp(val, "on");
+        else if (sect == 1 && !_stricmp(key, "hd_rumble")) c->hd = parse_bool(val);
         else if (sect == 1 && (!_stricmp(key, "bind_bayonetta") || !_stricmp(key, "bind_viola"))) {
             int ch = !_stricmp(key, "bind_viola");
             c->bind_on[ch] = bind_parse(val, c->bind[ch]);
@@ -637,6 +654,7 @@ static void dev_add(SDL_JoystickID id) {
     } else if (is_steam_deck_pad(d)) {
         for (int i = 0; i < MAXDEV; i++) if (&g_dev[i] != d && g_dev[i].used && !g_dev[i].ignored && is_steam_virtual_pad(&g_dev[i]) && !guid_pinned(g_dev[i].guid)) {
             say("nn::pad: replacing \"%s\" (slot %d) with physical Steam Deck \"%s\"\n", g_dev[i].name, g_dev[i].slot + 1, d->name);
+            HD_DETACH(g_dev[i].gp);
             if (g_dev[i].gp) SDL_CloseGamepad(g_dev[i].gp); else if (g_dev[i].js) SDL_CloseJoystick(g_dev[i].js);
             g_dev[i].gp = NULL; g_dev[i].js = NULL; g_dev[i].slot = -1; g_dev[i].ignored = 1;
         }
@@ -647,9 +665,13 @@ static void dev_add(SDL_JoystickID id) {
     say("nn::pad: connected \"%s\" (%s, %s%s) GUID %s -> %s", d->name, d->gp ? "gamepad" : "joystick WITHOUT mapping (guessed layout)", d->gp ? type_name(d->gtype) : "raw",
         d->has_gyro ? ", gyro" : "", d->guid, d->slot >= 0 ? "player " : "no free slot\n");
     if (d->slot >= 0) say("%d\n", d->slot + 1);
+#ifdef _WIN32
+    if (d->gp) rh_attach(d->gp);                  /* virtual pads and Steam Input's stand-ins are refused there */
+#endif
 }
 static void dev_remove(Dev *d) {
     if (d->used && !d->ignored) {
+        HD_DETACH(d->gp);
         if (d->gp) { SDL_RumbleGamepad(d->gp, 0, 0, 0); SDL_CloseGamepad(d->gp); } else if (d->js) SDL_CloseJoystick(d->js);
         say("nn::pad: disconnected \"%s\" (player %d)\n", d->name, d->slot + 1);
     }
@@ -757,6 +779,9 @@ static void check_config(int force) {             /* lock held */
     memcpy(before, g_cfg.pguid, sizeof before); memcpy(bn, g_cfg.pnone, sizeof bn);
     cfg_load(0);
     say("nn::pad: %s changed, reloaded\n", g_cfg.path);
+#ifdef _WIN32
+    rh_set_enabled(g_cfg.hd);
+#endif
     if (memcmp(before, g_cfg.pguid, sizeof before) || memcmp(bn, g_cfg.pnone, sizeof bn)) reassign_all();
 }
 
@@ -772,6 +797,10 @@ int nnpad_init(void) {
     if (!SDL_Init(SDL_INIT_GAMEPAD | SDL_INIT_JOYSTICK | SDL_INIT_EVENTS)) { printf("nn::pad: SDL_Init failed: %s\n", SDL_GetError()); unlock(); return 0; }
     SDL_SetJoystickEventsEnabled(false); SDL_SetGamepadEventsEnabled(false);       /* state is read directly; events would only fill a queue */
     g_sdl_ok = 1;
+#ifdef _WIN32
+    rh_set_switch_gen(1);                         /* a Switch 1 game's amplitudes and frequencies */
+    rh_set_enabled(g_cfg.hd);
+#endif
     poll_devices(1);
     say("nn::pad: SDL %d.%d.%d ready (no video); %s\n", SDL_GetVersion() / 1000000, SDL_GetVersion() / 1000 % 1000, SDL_GetVersion() % 1000, g_cfg.path);
     unlock();
@@ -937,12 +966,37 @@ void nnpad_disconnect(int player) {
     if ((d = dev_of(player)) != NULL) { d->dropped = 1; if (d->gp) SDL_RumbleGamepad(d->gp, 0, 0, 0); d->rl = d->rh = 0; d->rpend = 0; }
     unlock();
 }
+#ifdef _WIN32
+/* what the bridge asks of its host */
+void hos_log(const char *fmt, ...) { va_list ap; va_start(ap, fmt); if (!g_quiet) { vprintf(fmt, ap); printf("\n"); } va_end(ap); }
+int64_t hos_now_ns(void) { LARGE_INTEGER t; QueryPerformanceCounter(&t); return (int64_t)(t.QuadPart / g_qpf.QuadPart * 1000000000LL + t.QuadPart % g_qpf.QuadPart * 1000000000LL / g_qpf.QuadPart); }
+int hos_sdl_init(uint32_t subsystems) { return SDL_InitSubSystem(subsystems) ? 1 : 0; }
+#endif
+/* [witchtime] #389: one handle's whole value {ampLow, freqLow, ampHigh, freqHigh} (NULL = rest) for RenHDrum. The bridge
+ * has one stream for all its pads, so player 1's is the one it gets. */
+void nnpad_hd_rumble(int player, int side, const float *v) {
+#ifdef _WIN32
+    Dev *d; int on;
+    if (!g_sdl_ok || player != 0) return;
+    lock();
+    on = (d = dev_of(player)) != NULL && eff_rumble(d) && g_cfg.input != 1;
+    unlock();
+    if (on && v) rh_vibration(side, v[0], v[1], v[2], v[3]); else rh_vibration(side, 0.0f, 160.0f, 0.0f, 320.0f);
+#else
+    (void)player; (void)side; (void)v;
+#endif
+}
+void nnpad_shutdown(void) {                       /* a normal quit: motors, speaker and triggers released */
+#ifdef _WIN32
+    rh_shutdown();
+#endif
+}
 void nnpad_rumble(int player, float low, float high) {
     Dev *d;
     if (!g_sdl_ok || player < 0 || player > 7) return;
     lock();
     if ((d = dev_of(player)) != NULL && (d->gp || d->js) && g_cfg.input != 1) {        /* [Recomps#1] input = keyboard: pads stay still */
-        float s = eff_rumble(d) ? EFF(d, rstr) : 0.0f;
+        float s = eff_rumble(d) && !HD_ACTIVE(d->gp) ? EFF(d, rstr) : 0.0f;       /* #389: RenHDrum plays this pad */
         float l = low * s, h = high * s;
         Uint16 rl = (Uint16)(l >= 1 ? 65535 : l <= 0 ? 0 : (int)(l * 65535.0f)), rh = (Uint16)(h >= 1 ? 65535 : h <= 0 ? 0 : (int)(h * 65535.0f));
         ULONGLONG now = GetTickCount64(), dt = now >= d->rsent ? now - d->rsent : 0;
