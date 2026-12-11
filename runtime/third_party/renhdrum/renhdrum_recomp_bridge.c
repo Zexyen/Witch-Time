@@ -292,7 +292,9 @@ static void init_sdl(void) {
         rh_load_proc(&sdl.hid_enumerate, m, "SDL_hid_enumerate");
         rh_load_proc(&sdl.hid_free_enumeration, m, "SDL_hid_free_enumeration");
 
+#ifdef _WIN32   /* [witchtime] elsewhere SDL_PumpEvents belongs to the window's thread, which pumps already */
         rh_load_proc(&sdl.pump_events, m, "SDL_PumpEvents");
+#endif
         rh_load_proc(&sdl.get_playback_devs, m, "SDL_GetAudioPlaybackDevices");
         rh_load_proc(&sdl.get_dev_name, m, "SDL_GetAudioDeviceName");
         rh_load_proc(&sdl.get_dev_format, m, "SDL_GetAudioDeviceFormat");
@@ -3938,7 +3940,8 @@ int rh_is_active(void *pad) {
         RhDsSlot *slot = &rh_ds_slots[i];
         AcquireSRWLockShared(&slot->lock);
         if (slot->active && slot->dsp && slot->pad == pad) {
-            int ok = slot->is_bt ? (InterlockedCompareExchange(&slot->bt_run, 1, 1) == 1) : 1;
+            int ok = slot->is_bt ? (InterlockedCompareExchange(&slot->bt_run, 1, 1) == 1)
+                                 : (slot->audio_stream != NULL || slot->dev2 != 0);   /* [witchtime] USB: only once its haptics stream is open (rh_vibration's test) */
             ReleaseSRWLockShared(&slot->lock);
             if (ok) return 1;
         } else {

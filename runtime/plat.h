@@ -57,6 +57,7 @@ typedef uint16_t USHORT;
 typedef uint8_t BYTE, BOOLEAN;
 typedef size_t SIZE_T;
 typedef void *HANDLE, *HMODULE, *HINSTANCE, *LPVOID, *PVOID;
+typedef void *FARPROC;
 typedef const void *LPCVOID;
 typedef char *LPSTR;
 typedef const char *LPCSTR;
@@ -129,6 +130,8 @@ HANDLE CreateSemaphoreA(SECURITY_ATTRIBUTES *sa, LONG initial, LONG max, LPCSTR 
 BOOL ReleaseSemaphore(HANDLE h, LONG n, LONG *prev);
 HANDLE CreateWaitableTimerExW(SECURITY_ATTRIBUTES *sa, LPCWSTR name, DWORD flags, DWORD access);
 BOOL SetWaitableTimer(HANDLE h, const LARGE_INTEGER *due, LONG period, void *fn, LPVOID arg, BOOL resume);
+#define CREATE_WAITABLE_TIMER_HIGH_RESOLUTION 0x2u   /* ignored: the timers here are precise already */
+#define SetWaitableTimerEx(h, due, period, fn, arg, wake, delay) SetWaitableTimer((h), (due), (period), (fn), (arg), FALSE)
 DWORD WaitForSingleObject(HANDLE h, DWORD ms);
 DWORD WaitForMultipleObjects(DWORD n, const HANDLE *h, BOOL all, DWORD ms);
 BOOL CloseHandle(HANDLE h);
@@ -186,6 +189,11 @@ HMODULE LoadLibraryA(LPCSTR name);
 void *GetProcAddress(HMODULE m, LPCSTR name);
 HMODULE GetModuleHandleA(LPCSTR name);
 DWORD GetModuleFileNameA(HMODULE m, LPSTR out, DWORD n);
+/* [witchtime] #389, for RenHDrum's bridge: a wide path here holds the path's bytes one per WCHAR (it only goes back to
+ * LoadLibraryExW and _wfopen), and x.dll is loaded as libx.so */
+DWORD GetModuleFileNameW(HMODULE m, WCHAR *out, DWORD n);
+HMODULE LoadLibraryExW(LPCWSTR path, HANDLE file, DWORD flags);
+BOOL FreeLibrary(HMODULE m);
 DWORD GetLastError(void);
 void RaiseException(DWORD code, DWORD flags, DWORD n, const ULONG_PTR *args);
 
@@ -350,6 +358,7 @@ HANDLE plat_fd_handle(int fd);   /* a file handle for a descriptor the caller ke
 const char *plat_path(const char *in, char *out, size_t n);
 FILE *plat_fopen(const char *path, const char *mode);
 #define fopen plat_fopen
+FILE *_wfopen(const WCHAR *path, const WCHAR *mode);   /* [witchtime] #389: see GetModuleFileNameW */
 
 /* C runtime names */
 #define _stricmp strcasecmp

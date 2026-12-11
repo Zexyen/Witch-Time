@@ -63,6 +63,9 @@ env:
   FREETYPE_TAG: VER-2-13-3
   APPIMAGETOOL_TAG: '1.9.1'
   APPIMAGE_RUNTIME_TAG: '20251108'
+  # RenHDrum (#389): HD Rumble, its prebuilt library beside the game (Windows, Linux); a new tag: try it on a pad first
+  RENHDRUM_TAG: v0.8.0
+  RENHDRUM_DLL_SHA256: cbacf4eae2527bda6835b155c5d03da519723dfef4aa0b61d61ac796645c7338
 
 jobs:
   linux:
@@ -72,8 +75,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { arch: x86_64, runner: ubuntu-22.04, llvm: X64 }
-          - { arch: aarch64, runner: ubuntu-22.04-arm, llvm: ARM64 }
+          - { arch: x86_64, runner: ubuntu-22.04, llvm: X64, renhdrum: x64, renhdrum_sha256: 2806b99e308a6124488f89142e9e865ccd864ebac07cbcf4ed354a3e61debc5a }
+          - { arch: aarch64, runner: ubuntu-22.04-arm, llvm: ARM64, renhdrum: arm64, renhdrum_sha256: 30d5ed08ca85c3c377eb02161a081ea009c443a73f0340e606bd61b467bfa5cb }
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
@@ -194,6 +197,10 @@ jobs:
             so=$(readelf -d "$RUNNER_TEMP/ffmpeg/lib/lib$l.so" | sed -n 's/.*SONAME.*\[\(.*\)\]/\1/p')
             cp -L "$RUNNER_TEMP/ffmpeg/lib/$so" prebuilt/
           done
+          # RenHDrum's library (#389), under the name the runtime loads: listed in the manifest, so the link step puts it
+          # beside the game (build/, build/program1/)
+          curl -sSfL -o prebuilt/librenhdrum.so "https://github.com/trzz1214/RenHDrum/releases/download/$RENHDRUM_TAG/librenhdrum-linux-${{ matrix.renhdrum }}.so"
+          echo "${{ matrix.renhdrum_sha256 }}  prebuilt/librenhdrum.so" | sha256sum -c
           export LLVM_ROOT="$PWD/deps/llvm"
           export CPATH="$RUNNER_TEMP/sdl3/include:$RUNNER_TEMP/ffmpeg/include:$RUNNER_TEMP/vulkan-headers/include:$RUNNER_TEMP/glslang/include"
           export LIBRARY_PATH="$RUNNER_TEMP/sdl3/lib:$RUNNER_TEMP/ffmpeg/lib"
@@ -224,6 +231,8 @@ jobs:
           cp "$RUNNER_TEMP/ffmpeg/COPYING.LGPLv2.1" "dist/$name/licenses/FFmpeg-LGPL-2.1.txt"
           cp "$RUNNER_TEMP/glslang/LICENSE.txt" "dist/$name/licenses/glslang.txt"
           cp deps/llvm/LICENSE.TXT "dist/$name/licenses/LLVM.txt"
+          for f in LICENSE-MIT LICENSE-APACHE NOTICE; do cp "runtime/third_party/renhdrum/$f" "dist/$name/licenses/RenHDrum-$f.txt"; done
+          cp runtime/third_party/renhdrum/COPYING-Opus "dist/$name/licenses/Opus.txt"     # built into librenhdrum.so
           ln -s build/witch-time "dist/$name/witch-time"
           # what makes the folder an AppDir too (the AppImage step), in the tarball as well, so both are the same folder
           cp launcher/linux/AppRun launcher/linux/witch-time.desktop "dist/$name/"
@@ -582,6 +591,9 @@ jobs:
           # the libraries it ships with, listed in its manifest
           mkdir -p prebuilt
           cp "$RUNNER_TEMP"/ffmpeg/bin/*.dll prebuilt/
+          # RenHDrum's DLL (#389): listed in the manifest, so the link step puts it beside witch-time-game.exe
+          curl -sSfL -o prebuilt/renhdrum.dll "https://github.com/trzz1214/RenHDrum/releases/download/$RENHDRUM_TAG/renhdrum.dll"
+          echo "$RENHDRUM_DLL_SHA256  prebuilt/renhdrum.dll" | sha256sum -c
           export LLVM_ROOT="$RUNNER_TEMP/llvm-mingw"
           export CPATH="$RUNNER_TEMP/sdl3/include:$RUNNER_TEMP/ffmpeg/include:$RUNNER_TEMP/vulkan-headers/include:$RUNNER_TEMP/glslang/include"
           export LIBRARY_PATH="$RUNNER_TEMP/sdl3/lib:$RUNNER_TEMP/ffmpeg/lib"
@@ -612,6 +624,8 @@ jobs:
           cp "$RUNNER_TEMP/freetype/FTL.TXT" "$p/licenses/FreeType-FTL.txt"
           cp build/launcher/_deps/rmlui-src/LICENSE.txt "$p/licenses/RmlUi.txt"
           cp "$RUNNER_TEMP/llvm-mingw/x86_64-w64-mingw32/share/mingw32/COPYING.MinGW-w64-runtime.txt" "$p/licenses/MinGW-w64-runtime.txt"
+          for f in LICENSE-MIT LICENSE-APACHE NOTICE; do cp "runtime/third_party/renhdrum/$f" "$p/licenses/RenHDrum-$f.txt"; done
+          cp runtime/third_party/renhdrum/COPYING-Opus "$p/licenses/Opus.txt"          # built into renhdrum.dll
           (cd dist && zip -q -r -9 "$name.zip" "$name" && sha256sum "$name.zip" > "$name.zip.sha256")
           ls -la dist
 
@@ -655,6 +669,7 @@ jobs:
           p="$PWD/dist/$name"
           mkdir -p "$p/tools/wtbuild" && cp -r tools/wtbuild/testdata "$p/tools/wtbuild/"  # the smoke test's stand-in modules, not shipped
           "$p/build/wtbuild.exe" smoke --repo "$p" --prebuilt "$p/prebuilt" --lib "$p/build/SDL3.dll"
+          grep -q '"renhdrum.dll"' "$p/prebuilt/manifest.json"   # #389: the link step copies it beside the game
 
       - name: Release
         if: github.ref_type == 'tag'
