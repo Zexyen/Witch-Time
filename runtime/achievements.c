@@ -26,6 +26,8 @@ static volatile int g_ach_pending_save;    /* save_loaded happened before rl_ach
 static volatile int g_ach_save_grace;      /* frames after a save read during which unlocks come from the save */
 static unsigned g_ach_frame;
 static int g_ach_rp_chapter = -2, g_ach_rp_area;
+static int g_ach_cheats_said;              /* the launcher was told this session has code mods on (Casual) */
+int mod_switch_any_on(void);               /* nnfs.c (#253): a code mod switch is on now */
 
 /* Strip a leading 'v' from release tags (e.g. "v0.15.0" -> "0.15.0") so RecompLauncher's semver check matches. */
 static const char *ach_version_string(const char *raw) {
@@ -102,6 +104,11 @@ void achievements_save_loaded(void) {
  * progress read from a save outside the grace window is announced with one more save_loaded. */
 static void ach_fire(uint32_t id, int from_save) {
     if (id < WT_ACH_BASE || id >= WT_ACH_BASE + WT_ACH_COUNT) return;
+    /* #253: none while a code mod (cheat) is on; switched off, they come again, as Casual (ACH_EV_FRAME below) */
+    if (mod_switch_any_on()) {
+        printf("achievements: %s not given: code mods are on (PC Settings, Mods)\n", wt_ach_defs[id - WT_ACH_BASE].event);
+        return;
+    }
     ach_ensure_init();
     if (from_save && __atomic_load_n(&g_ach_save_grace, __ATOMIC_ACQUIRE) <= 0) achievements_save_loaded();
     rl_ach_event(wt_ach_defs[id - WT_ACH_BASE].event);
@@ -120,6 +127,11 @@ void achievements_event(int kind, uint32_t id, const char *title, const char *de
             return;
         }
         rl_ach_frame();
+        if (!g_ach_cheats_said && rl_ach_connected() && mod_switch_any_on()) {   /* #253: from now on Casual, cheats or not */
+            g_ach_cheats_said = 1;
+            rl_ach_casual("cheats");
+            printf("achievements: code mods are on: none is given while they are, and this session counts as Casual\n");
+        }
         if (rl_ach_connected() && (g_ach_frame++ & 63) == 0) ach_update_presence();
         break;
     }

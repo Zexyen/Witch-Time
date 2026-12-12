@@ -69,3 +69,11 @@ const SdkFn sdk_fns[1] = { { 0, 0, 0 } };
 const int sdk_fn_count = 0;
 const char *const sdk_host_names[1] = { 0 };
 const int sdk_host_name_count = 0;
+
+/* #253: the switches of code mods (lifter/eh.rs mod_switches.c on a PC): none here, main runs in place */
+const int game_mod_count = 0;
+const char *const game_mod_keys[1] = {0};
+const unsigned char game_mod_default[1] = {0};
+volatile unsigned char game_mod_on[1];
+const int game_mod_patched = 0;
+const char *const game_mod_names[1] = {0};
