@@ -788,8 +788,17 @@ static volatile LONG g_in_fight;
  * "nvn_vk_feedback:" at exit; with WT_VK_HOLDLOG=1 one line "nvn_vk_first:" per creation at a draw in a fight frame. */
 typedef struct { uint32_t flags; uint64_t duration; } FbRec;
 typedef struct { VkStructureType sType; const void *pNext; FbRec *pPipelineCreationFeedback; uint32_t pipelineStageCreationFeedbackCount; FbRec *pPipelineStageCreationFeedbacks; } FbInfo;
-static volatile LONG64 g_pc_dirty, g_pc_dirty_saved;      /* session 14: creations the driver's cache did not answer (stage libraries by feedback; whole pipelines by their time, over 3 ms), and the count at the last read-out */
+static volatile LONG64 g_pc_dirty, g_pc_dirty_saved;      /* session 14: creations the driver's cache did not answer (stage libraries by feedback; the rest by pc_dirty_note), and the count at the last read-out */
 static void pc_dirty_time(LONG64 t0) { LARGE_INTEGER fq; QueryPerformanceFrequency(&fq); if ((tk() - t0) * 1000 > 3 * fq.QuadPart) InterlockedIncrement64(&g_pc_dirty); }
+/* [issue 368] after a creation that succeeded: was it compiled rather than found in the pipeline cache? The driver's feedback
+ * when it gives one (f), else over 3 ms since t0. Whole, compute and pair-library creations never counted, so on a driver
+ * without graphics pipeline libraries the cache file kept its first-run contents and every start compiled again what
+ * pipes.bin had gained since. A key made without the cache (cpf_make: listed in driver_faults) adds nothing to it. */
+static void pc_dirty_note(uint64_t key, const FbRec *f, LONG64 t0) {
+    if (cpf_count(key)) return;
+    if (f && (f->flags & 1)) { if (!(f->flags & 2)) InterlockedIncrement64(&g_pc_dirty); }
+    else pc_dirty_time(t0);
+}
 static LONG64 g_fb_hit[2], g_fb_miss[2], g_fb_none[2], g_fb_fhit[2], g_fb_fmiss[2], g_fb_fmiss_tk[2], g_fb_fhit_tk[2], g_fb_miss_ns[2];
 static DWORD g_render_tid;
 static void fb_note(int kind, const FbRec *f, LONG64 ticks) {
@@ -919,7 +928,13 @@ static PairLib *pairlib_ensure(VStage *vs, VStage *fs, int samples, int sshade, 
     gi.pDepthStencilState = &ds; gi.pDynamicState = &dy; gi.layout = l->layout;
     static volatile LONG nfail;
     uint64_t ck[3] = {vs->h, fs ? fs->h : 0, (uint64_t)(samples * 131 + sshade)};      /* [issue 368] its name in the driver_faults file */
-    VkResult r = fail_test("WT_VK_FAILLIB", &nfail) ? VK_ERROR_INITIALIZATION_FAILED : cpf_make(1, fnv(0xcbf29ce484222325ULL, ck, sizeof ck), &gi, &l->lib);
+    uint64_t lk = fnv(0xcbf29ce484222325ULL, ck, sizeof ck);
+    FbRec fb = {0, 0};
+    FbInfo fbi = {(VkStructureType)1000192000, NULL, &fb, 0, NULL};
+    ri.pNext = &fbi;
+    LONG64 t_mk = tk();
+    VkResult r = fail_test("WT_VK_FAILLIB", &nfail) ? VK_ERROR_INITIALIZATION_FAILED : cpf_make(1, lk, &gi, &l->lib);
+    if (r == VK_SUCCESS) pc_dirty_note(lk, &fb, t_mk);
     if (r != VK_SUCCESS) {                         /* finding 120: its pipelines are made whole */
         l->lib = VK_NULL_HANDLE;
         InterlockedIncrement64(&g_fail_lib);
@@ -1173,6 +1188,7 @@ static double pipe_build(Pipe *p) {
         if (r != VK_SUCCESS) { p->p = VK_NULL_HANDLE; fail_note("A LINK OF STAGE LIBRARIES", vs, fs, !fs, r, "this pipeline is made whole instead"); goto whole; }
         LONG64 dt = tk() - t1;
         fb_note(1, &fb_all, dt);
+        pc_dirty_note(pipe_cpf_key(p, 1), NULL, t1);      /* [issue 368] a link by its time: a fast link is never a cache hit on some drivers (RADV), so its feedback would rewrite the file every run */
         p->layout = g_ulayout; p->dl[0] = g_udl[0]; p->dl[1] = g_udl[1]; p->nb[0] = 66; p->nb[1] = 128; p->push0 = 0; p->libbed = 1; p->lib_how = (uint8_t)how;
         InterlockedIncrement64(&R.pipelines);
         if (GetCurrentThreadId() == g_render_tid) { g_gpl_dlink++; g_gpl_dlink_tk += dt; if (dt > g_gpl_dlink_max) g_gpl_dlink_max = dt; if (g_in_fight) g_gpl_dlink_fight++; }
@@ -1198,6 +1214,7 @@ static double pipe_build(Pipe *p) {
         VkResult r = cpf_make(1, pipe_cpf_key(p, 2), &gi, &p->p);
         if (r != VK_SUCCESS) { p->p = VK_NULL_HANDLE; fail_note("A LINK OF LIBRARIES", vs, fs, 0, r, "this pipeline is made whole instead"); goto whole; }
         LONG64 dt = tk() - t1;
+        pc_dirty_note(pipe_cpf_key(p, 2), NULL, t1);      /* [issue 368] a link by its time, as above */
         p->layout = l->layout; p->dl[0] = l->dl[0]; p->dl[1] = l->dl[1]; p->nb[0] = l->nb[0]; p->nb[1] = l->nb[1]; p->push0 = l->push0; p->libbed = 1; p->lib_how = (uint8_t)how;
         InterlockedIncrement64(&R.pipelines);
         if (GetCurrentThreadId() == g_render_tid) { g_gpl_dlink++; g_gpl_dlink_tk += dt; if (dt > g_gpl_dlink_max) g_gpl_dlink_max = dt; if (g_in_fight) g_gpl_dlink_fight++; }
@@ -1298,11 +1315,16 @@ whole:;
     gi.stageCount = nst; gi.pStages = st; gi.pTessellationState = p->tcs ? &ts : NULL; gi.pInputAssemblyState = &ia; gi.pViewportState = &vp; gi.pRasterizationState = &rs; gi.pMultisampleState = &ms;
     gi.pDepthStencilState = &ds; gi.pColorBlendState = &cb; gi.pDynamicState = &dy; gi.layout = p->layout;
     if (!D.has_vids) gi.pVertexInputState = &vi;
+    FbRec fb = {0, 0};
+    FbInfo fbi = {(VkStructureType)1000192000, gi.pNext, &fb, 0, NULL};
+    gi.pNext = &fbi;
     static volatile LONG nfail;
     uint64_t pk = pipe_cpf_key(p, 0), sk = fs ? fs->h : vs->h;      /* [issue 368] a fault here is put on the stage too: its other pipelines are not asked again in this run */
     int listed = cpf_count(pk) >= 2;
+    LONG64 t_mk = tk();
     VkResult r = fail_test("WT_VK_FAILPIPE", &nfail) ? VK_ERROR_INITIALIZATION_FAILED : cpf_count(sk) >= 2 ? VK_CPF_FAULT : cpf_make(1, pk, &gi, &p->p);
     if (r == VK_CPF_FAULT && !listed && cpf_count(sk) < 2) cpf_note(sk, 0);
+    if (r == VK_SUCCESS) pc_dirty_note(pk, &fb, t_mk);      /* warm pipelines too: they exist to fill the cache */
     if (p->warm) {                                 /* [witchtime] warm_main: made for the driver's cache of compiled stages only */
         if (r == VK_SUCCESS) vkDestroyPipeline(V.device, p->p, NULL); else g_warm_fail++;
         vkDestroyPipelineLayout(V.device, p->layout, NULL);
