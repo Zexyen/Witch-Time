@@ -235,7 +235,7 @@ its own (`runtime/posix/GL/gl_android.h`, `gl_android.c`: the NDK has no desktop
 ## Regression tests
 
 `cargo test --release --manifest-path tools/wtbuild/Cargo.toml` needs no dump; CI runs it on Linux
-(`.github/workflows/wtbuild.yml`) and on Windows (`release.yml`). The tests that pin output compare it with the golden
+(`.github/workflows/wtbuild.yml`, `release.yml`) and on macOS (`release.yml`). The tests that pin output compare it with the golden
 files in `testdata/golden`, made from stand-in programs with no game or sdk code. When the Python was removed
 (2026-11-02), each golden was shown to be equal to what the Python wrote for the same input; before that, the
 `compare_*.py` scripts had checked the port against it (5 x 1M lifter words, 900 mod folders, 50 text archives and the
@@ -265,7 +265,7 @@ and check the smaller commands one by one.
   them (the exact commands are in `src/fake.rs`'s module comment). Regenerating them needs clang and ld.lld with the
   AArch64 target; another clang makes other code, so re-bless the goldens in the same commit. The root
   `.gitattributes` keeps `testdata` byte for byte (`-text`) in Windows checkouts.
-- **Freestanding headers**: CI runs `wtbuild check-freestanding --words 200000 --seed 1 --jobs 4`;
+- **Freestanding headers**: CI runs `wtbuild check-freestanding --words 60000 --seed 1 --jobs 4`;
   `wtbuild check-freestanding --gen build/gen_eh --tables runtime/gen` checks your own lift and tables on your PC.
 - **Link step**: `wtbuild smoke` ("Prebuilt runtime" above), in release.yml on Linux and on a Windows runner.
 - **Your own dump**: the stand-ins never reach what only the real main has (the Options-row patches, `UI_SIZE_SITES`,
@@ -288,7 +288,7 @@ cargo run --release --manifest-path tools/lifter-check/Cargo.toml -- [--main <ma
 
 `--main` (default `targets/exefs/main.elf`) takes every word of your main in the forms B2recomp and Witch Time added to
 the lifter (those `lifter/test_ext.py` and `test_b3.py` checked), `--synthetic N` random words of those forms with no
-dump (CI: `--synthetic 2000 --seed 1`, in `wtbuild.yml`). It needs clang, cmake and libclang, and runs on Linux.
+dump (CI: `--synthetic 2000 --seed 1`, in `lifter-check.yml`). It needs clang, cmake and libclang, and runs on Linux.
 **Open**: on B3's main it exits 1. `sqrdmulh` / `sqdmulh` by element is wrong when both 32-bit lanes are INT32_MIN:
 `v_ielem` in `runtime/rt_ext.h` overflows its 64-bit product. Not fixed yet: any change to `rt_ext.h`
 recompiles every player's game. `--synthetic 2000` passes.

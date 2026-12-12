@@ -1,7 +1,7 @@
 /* runtime/achievements.c: presence formatting, version normalization, no-op without RL_SESSION,
  * a full channel round-trip against a local fake RecompLauncher Unix socket, and docs/achievements.json
  * (the list RecompLauncher hosts) against the table: run from the repository's top, "--write" rewrites the file.
- * See .github/workflows/wtbuild.yml for the compile command. */
+ * See tests/run.sh for the compile command. */
 #include <assert.h>
 #include <errno.h>
 #include <poll.h>

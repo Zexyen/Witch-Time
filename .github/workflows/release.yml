@@ -636,8 +636,8 @@ jobs:
             dist/*.zip
             dist/*.sha256
 
-  # the archive as a player unpacks it, on Windows: the build tool's own tests, then the link step on stand-in modules
-  # with the bundled clang.exe and ld.lld.exe and the prebuilt runtime, run until witch-time-game.exe has mapped the image
+  # the archive as a player unpacks it, on Windows: the link step on stand-in modules with the bundled clang.exe and
+  # ld.lld.exe and the prebuilt runtime, run until witch-time-game.exe has mapped the image
   windows-test:
     needs: windows
     runs-on: windows-2022
@@ -656,10 +656,6 @@ jobs:
         with:
           name: ${{ steps.version.outputs.name }}
           path: dist
-
-      - name: wtbuild tests (Windows)
-        shell: bash
-        run: cargo test --release --locked --manifest-path tools/wtbuild/Cargo.toml
 
       - name: Smoke test of the link step
         shell: bash

@@ -44,6 +44,10 @@ int nnpad_mouse_inv_set(const char *v) { (void)v; return 1; }
 int nnpad_kb_vk(int idx) { (void)idx; return 0; }
 int nnpad_kb_set(int idx, int vk) { (void)idx; (void)vk; return 1; }
 int nnpad_kb_reset(void) { return 1; }
+int mod_switch_mod_count(void) { return 0; }
+const char *mod_switch_mod_name(int i) { (void)i; return ""; }
+int mod_switch_mod_get(int i) { (void)i; return 0; }
+int mod_switch_mod_set(int i, int on) { (void)i; (void)on; return 0; }
 static void save(const char *path) {
     FILE *f = fopen(path, "wb");
     int w = g_pw, h = g_ph; unsigned off = 54, size = off + (unsigned)w * h * 4;

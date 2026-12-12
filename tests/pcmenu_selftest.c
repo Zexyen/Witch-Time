@@ -61,6 +61,10 @@ int options_control_type(int ch) { return g_type[ch]; }
 static uint32_t g_pad;
 uint32_t nnhid_menu_pad(void) { return g_pad; }
 int display_mouse_pixels(int *x, int *y) { *x = *y = -1; return 0; }
+int mod_switch_mod_count(void) { return 0; }
+const char *mod_switch_mod_name(int i) { (void)i; return ""; }
+int mod_switch_mod_get(int i) { (void)i; return 0; }
+int mod_switch_mod_set(int i, int on) { (void)i; (void)on; return 0; }
 SHORT GetAsyncKeyState(int vk) { (void)vk; return 0; }
 
 static char *slurp(const char *path) { FILE *f = fopen(path, "rb"); fseek(f, 0, SEEK_END); long z = ftell(f); fseek(f, 0, SEEK_SET); char *b = malloc((size_t)z + 1); size_t n = fread(b, 1, (size_t)z, f); fclose(f); b[n] = 0; return b; }      /* whole: graphics.ini is past 16 KB */
