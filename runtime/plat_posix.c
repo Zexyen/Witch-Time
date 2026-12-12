@@ -965,17 +965,18 @@ void GetSystemInfo(SYSTEM_INFO *si) {
 }
 
 /* ---------------------------------------------------------------- modules and process */
-HMODULE LoadLibraryA(LPCSTR name) {
-    static const char *const map[][2] = {      /* the Windows DLLs the runtime opens by name, and their Linux libraries */
+static const char *const dll_map[][2] = {      /* the Windows DLLs the runtime opens by name, and their Linux libraries */
 #ifdef __APPLE__
-        {"vulkan-1.dll", "libvulkan.1.dylib"}, {"wt_glslang.dll", "libwt_glslang.dylib"}, {"SDL3.dll", "libSDL3.0.dylib"}, {"libopus-0.dll", "libopus.0.dylib"},
+    {"vulkan-1.dll", "libvulkan.1.dylib"}, {"wt_glslang.dll", "libwt_glslang.dylib"}, {"SDL3.dll", "libSDL3.0.dylib"}, {"libopus-0.dll", "libopus.0.dylib"},
 #elif defined(__ANDROID__)
-        {"vulkan-1.dll", "libvulkan.so"}, {"wt_glslang.dll", "libwt_glslang.so"}, {"SDL3.dll", "libSDL3.so"}, {"libopus-0.dll", "libopus.so"},
+    {"vulkan-1.dll", "libvulkan.so"}, {"wt_glslang.dll", "libwt_glslang.so"}, {"SDL3.dll", "libSDL3.so"}, {"libopus-0.dll", "libopus.so"},
 #else
-        {"vulkan-1.dll", "libvulkan.so.1"}, {"wt_glslang.dll", "libwt_glslang.so"}, {"SDL3.dll", "libSDL3.so.0"}, {"libopus-0.dll", "libopus.so.0"},
+    {"vulkan-1.dll", "libvulkan.so.1"}, {"wt_glslang.dll", "libwt_glslang.so"}, {"SDL3.dll", "libSDL3.so.0"}, {"libopus-0.dll", "libopus.so.0"},
 #endif
-    };
-    for (size_t i = 0; i < sizeof map / sizeof map[0]; i++)
+};
+HMODULE LoadLibraryA(LPCSTR name) {
+    const char *const (*map)[2] = dll_map;
+    for (size_t i = 0; i < sizeof dll_map / sizeof dll_map[0]; i++)
         if (!strcasecmp(name, map[i][0])) {
             void *h = dlopen(map[i][1], RTLD_NOW);
 #ifdef __APPLE__
@@ -1002,7 +1003,38 @@ HMODULE LoadLibraryA(LPCSTR name) {
     return dlopen(name, RTLD_NOW);
 }
 void *GetProcAddress(HMODULE m, LPCSTR name) { return dlsym(!m || m == SELF_MODULE ? RTLD_DEFAULT : m, name); }
-HMODULE GetModuleHandleA(LPCSTR name) { return name ? NULL : SELF_MODULE; }
+HMODULE GetModuleHandleA(LPCSTR name) {
+    if (!name) return SELF_MODULE;
+    for (size_t i = 0; i < sizeof dll_map / sizeof dll_map[0]; i++)      /* [witchtime] #389: a library already loaded (SDL3.dll) */
+        if (!strcasecmp(name, dll_map[i][0])) { void *h = dlopen(dll_map[i][1], RTLD_NOW | RTLD_NOLOAD); if (h) dlclose(h); return h; }
+    return NULL;                                  /* kernel32, user32: not here */
+}
+DWORD GetModuleFileNameW(HMODULE m, WCHAR *out, DWORD n) {
+    char a[4096];
+    DWORD len = GetModuleFileNameA(m, a, sizeof a), i;
+    if (!n) return 0;
+    for (i = 0; i < len && i + 1 < n; i++) out[i] = (WCHAR)(unsigned char)a[i];
+    out[i] = 0;
+    return len < n ? len : n;                     /* n: cut short, as Windows says it */
+}
+static int narrow_path(LPCWSTR in, char *out, size_t n) {   /* GetModuleFileNameW's bytes back */
+    size_t i = 0;
+    for (; in[i]; i++) { if (i + 1 >= n || (unsigned)in[i] > 0xff) return 0; out[i] = (char)in[i]; }
+    out[i] = 0;
+    return 1;
+}
+HMODULE LoadLibraryExW(LPCWSTR path, HANDLE file, DWORD flags) {
+    char p[4096 + 8];
+    (void)file; (void)flags;
+    if (!narrow_path(path, p, 4096)) return NULL;
+    char *base = strrchr(p, '/'); base = base ? base + 1 : p;
+    size_t n = strlen(base);
+    if (n > 4 && !strcasecmp(base + n - 4, ".dll")) { memmove(base + 3, base, n - 4); memcpy(base, "lib", 3); strcpy(base + 3 + n - 4, ".so"); }
+    void *h = dlopen(p, RTLD_NOW | RTLD_LOCAL);
+    if (!h && access(p, F_OK) == 0) printf("LoadLibraryExW: %s\n", dlerror());   /* there but refused: an older glibc, another processor */
+    return h;
+}
+BOOL FreeLibrary(HMODULE m) { return m && m != SELF_MODULE && dlclose(m) == 0; }
 DWORD GetModuleFileNameA(HMODULE m, LPSTR out, DWORD n) {
     (void)m;   /* the runtime asks for its own program only */
 #ifdef __ANDROID__
@@ -1073,6 +1105,10 @@ const char *plat_path(const char *in, char *out, size_t n) {
 FILE *plat_fopen(const char *path, const char *mode) {
     char p[4096];
     return fopen(plat_path(path, p, sizeof p), mode);
+}
+FILE *_wfopen(const WCHAR *path, const WCHAR *mode) {
+    char p[4096], m[16];
+    return narrow_path(path, p, sizeof p) && narrow_path(mode, m, sizeof m) ? plat_fopen(p, m) : NULL;
 }
 #define PATH(var, in) char var##_buf[4096]; const char *var = plat_path((in), var##_buf, sizeof var##_buf)
 BOOL CreateDirectoryA(LPCSTR path, SECURITY_ATTRIBUTES *sa) { (void)sa; PATH(p, path); return mkdir(p, 0777) == 0; }

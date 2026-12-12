@@ -110,6 +110,9 @@ const RL_ACH_SOURCES: &[&str] = &[
     "third_party/rl_achievements/third_party/rcheevos/src/util/rc_version.c",
 ];
 const POSIX_SOURCES: &[&str] = &["plat_posix.c"];
+/// Windows and Linux: RenHDrum's bridge (issue 389), Win32 code (plat.h on Linux) that loads renhdrum.dll / librenhdrum.so
+/// beside the program; RenHDrum builds neither for Android nor for Intel Macs
+const RENHDRUM_SOURCES: &[&str] = &["third_party/renhdrum/renhdrum_recomp_bridge.c"];
 /// the player's tables, compiled on their PC into game.so: the dump's sdk data, the lifted sdk code, and the values
 /// the runtime reads (runtime/split)
 pub const TABLE_SOURCES: &[&str] = &["gen/sdkdata.c", "gen/sdklift_gen.c", "wt_tables.c"];
@@ -452,6 +455,7 @@ pub fn build_runtime(
         .iter()
         .chain(RL_ACH_SOURCES.iter())
         .chain(if t.windows() { &[][..] } else { POSIX_SOURCES })
+        .chain(if t.windows() || t == Target::Linux { RENHDRUM_SOURCES } else { &[][..] })
         .cloned()
         .collect();
     if t.android() {

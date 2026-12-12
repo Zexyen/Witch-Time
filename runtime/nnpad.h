@@ -26,6 +26,8 @@ void nnpad_poll(int force);                      /* hot-plug, config reload; che
 int  nnpad_present(int player);                  /* a device is assigned to this player slot */
 int  nnpad_get(int player, NnPadState *out);     /* 0 = none */
 void nnpad_rumble(int player, float low, float high);   /* amplitudes 0..1 of the low and high band */
+void nnpad_hd_rumble(int player, int side, const float *v);   /* [witchtime] #389: a handle's whole value for RenHDrum (Windows, renhdrum.dll present); NULL = rest */
+void nnpad_shutdown(void);                       /* [witchtime] #389: a normal quit releases what RenHDrum holds */
 void nnpad_disconnect(int player);               /* DisconnectNpad: hidden until one of its buttons is pressed */
 int  nnpad_mouse_cfg(float *sens, int *invert);  /* [Recomps#1] mouse_camera on? (+ sensitivity, invert-y) */
 int  nnpad_mouse_cam_set(const char *val);       /* [witchtime] [keyboard] mouse_camera: on / off */
