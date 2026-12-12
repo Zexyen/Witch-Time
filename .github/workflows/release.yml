@@ -651,7 +651,7 @@ jobs:
         shell: bash
         run: |
           name="${{ steps.version.outputs.name }}"
-          (cd dist && sha256sum -c "$name.zip.sha256" && unzip -q "$name.zip")
+          (cd dist && sha256sum -c "$name.zip.sha256" && "$SYSTEMROOT/System32/tar.exe" -xf "$name.zip")
           p="$PWD/dist/$name"
           mkdir -p "$p/tools/wtbuild" && cp -r tools/wtbuild/testdata "$p/tools/wtbuild/"  # the smoke test's stand-in modules, not shipped
           "$p/build/wtbuild.exe" smoke --repo "$p" --prebuilt "$p/prebuilt" --lib "$p/build/SDL3.dll"
