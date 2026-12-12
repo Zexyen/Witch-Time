@@ -2707,6 +2707,27 @@ static int pass_begin(void) {
         if (bc_iso_mode() >= 2 && R.slot[slot].pending) slot_wait(&R.slot[slot]);
     }
     cmd_begin();
+    if (RS_ON && g_rs_nkeep) {                     /* [witchtime] issue 402: a storage-image target kept at game size paired with a scaled attachment (e.g. 800x448 colour demoted by #3649/#3652/#3812/#3921, depth 0x35 still scaled): demote the pass's scaled peers so they match at every scale */
+        int kept = 0;
+        for (int i = 0; i < R.ncol; i++) if (R.col[i].tex && !R.col[i].tex->dead && rs_keep_has(R.col[i].tex)) kept = 1;
+        if (R.depth.tex && !R.depth.tex->dead && rs_keep_has(R.depth.tex)) kept = 1;
+        if (kept) {
+            Tex *ct[8], *dt = R.depth.tex;
+            for (int i = 0; i < R.ncol; i++) ct[i] = R.col[i].tex;
+            for (int i = 0; i < R.ncol; i++) if (ct[i] && !ct[i]->dead && !rs_keep_has(ct[i]) && g_rs_nkeep < 256 && vt_get(ct[i])->rs) {
+                rs_demote(ct[i]);
+                for (int j = 0; j < R.ncol; j++) if (ct[j] == ct[i]) R.col[j].tex = ct[i];
+                if (dt == ct[i]) R.depth.tex = dt;
+                R.dyn_dirty = 1;
+            }
+            if (dt && !dt->dead && !rs_keep_has(dt) && g_rs_nkeep < 256 && vt_get(dt)->rs) {
+                rs_demote(dt);
+                R.depth.tex = dt;
+                for (int j = 0; j < R.ncol; j++) if (ct[j] == dt) R.col[j].tex = dt;
+                R.dyn_dirty = 1;
+            }
+        }
+    }
     R.pass_rs = 0;
     memset(ca, 0, sizeof ca); memset(&da, 0, sizeof da);
     for (int i = 0; i < R.ncol; i++) {
@@ -2722,7 +2743,7 @@ static int pass_begin(void) {
         cfmt[i] = target_vkfmt(&R.col[i], vt); clayout[i] = vt->layout == VK_IMAGE_LAYOUT_GENERAL ? 1 : 0; samples = vt->samples;
         int lw = lvl_(vt->w, target_level(&R.col[i])), lh = lvl_(vt->h, target_level(&R.col[i]));
         if (!w) { w = lw; h = lh; if (vt->rs) { R.pass_rs = 1; R.pass_sx = vt->sx; R.pass_sy = vt->sy; } }
-        else if (D.use_rp) { if (lw < w) w = lw; if (lh < h) h = lh; }
+        else { if (lw < w) w = lw; if (lh < h) h = lh; }
     }
     if (R.depth.tex && !R.depth.tex->dead) {
         VTex *vt = vt_get(R.depth.tex);
@@ -2738,7 +2759,7 @@ static int pass_begin(void) {
             dfmt = vt->fmt; dlayout = vt->layout == VK_IMAGE_LAYOUT_GENERAL ? 1 : 0; samples = vt->samples; has_depth = 1;
             int lw = lvl_(vt->w, target_level(&R.depth)), lh = lvl_(vt->h, target_level(&R.depth));
             if (!w) { w = lw; h = lh; if (vt->rs) { R.pass_rs = 1; R.pass_sx = vt->sx; R.pass_sy = vt->sy; } }
-            else if (D.use_rp) { if (lw < w) w = lw; if (lh < h) h = lh; }
+            else { if (lw < w) w = lw; if (lh < h) h = lh; }
         }
     }
     if (w && rs_render_scale() != rs_scale()) {      /* [witchtime] issue 118: attachments of the two scales in one pass (none known): the area all of them hold, counted */
@@ -2964,7 +2985,7 @@ static void rs_promote(Tex *c) {
 static void rs_keep_level(Tex *c) {
     if (c->dead || !vt_get(c)->rs || g_rs_nkeep >= 256) return;
     rs_demote(c);
-    R.col[0].tex = c;
+    R.col[0].tex = c; R.dyn_dirty = 1;
 }
 /* The image view and sampler of one declared sampler of stage s. May end the pass (upload, layout change). */
 /* [witchtime] aspect ratios: the movies (1600x900 VP9) are drawn by one UI quad, 1280 x 720, into the window texture, which
