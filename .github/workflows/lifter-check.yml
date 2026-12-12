@@ -1,0 +1,47 @@
+# Checks the shipped lifter against Unicorn (tools/lifter-check): random words of the forms added to the lifter, run in
+# Unicorn and as their lifted C (no dump needed). Runs only when the lifter, its runtime headers, or lifter-check change.
+name: lifter-check
+
+on:
+  pull_request:
+    paths:
+      - 'tools/wtbuild/src/lifter/**'
+      - 'tools/wtbuild/src/main.rs'
+      - 'tools/wtbuild/Cargo.toml'
+      - 'tools/wtbuild/Cargo.lock'
+      - 'tools/lifter-check/**'
+      - 'runtime/runtime.h'
+      - 'runtime/rt_ext.h'
+      - 'runtime/neon.h'
+      - 'runtime/fpexact.h'
+      - '.github/workflows/lifter-check.yml'
+  workflow_dispatch:
+
+jobs:
+  lifter-check:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Tools
+        run: |
+          echo 'nameserver 1.1.1.1' | sudo tee /etc/resolv.conf      # 2026-11-11: the runners' own resolver timed out on the Ubuntu mirrors' names (20 s a try); take this line out when it answers again
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang libclang-dev cmake ninja-build
+
+      - name: Cargo cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            tools/lifter-check/target/release/deps
+            tools/lifter-check/target/release/build
+          key: lifter-check-ubuntu-24.04-${{ hashFiles('tools/lifter-check/Cargo.lock') }}
+          restore-keys: lifter-check-ubuntu-24.04-
+
+      - name: Lifter against Unicorn (tools/lifter-check)
+        run: |
+          cargo build --release --locked --manifest-path tools/wtbuild/Cargo.toml
+          cargo test --release --locked --manifest-path tools/lifter-check/Cargo.toml
+          cargo run --release --locked --manifest-path tools/lifter-check/Cargo.toml -- --synthetic 2000 --seed 1

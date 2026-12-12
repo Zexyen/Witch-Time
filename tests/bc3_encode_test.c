@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <math.h>
+#include <string.h>
 #include <time.h>
 #include "tex_decode.h"
 
@@ -12,7 +13,7 @@ static double psnr(const uint8_t *a, const uint8_t *b, size_t n) {
     for (size_t i = 0; i < n; i++) se += (double)(a[i] - b[i]) * (a[i] - b[i]);
     return se ? 10 * log10(255.0 * 255.0 * (double)n / se) : 99;
 }
-int main(void) {
+int main(int argc, char **argv) {
     static const int sz[][2] = {{64, 64}, {13, 7}, {1, 1}, {3, 5}};
     int bad = 0;
     srand(1);
@@ -33,13 +34,14 @@ int main(void) {
             bad += q < need;
             free(src); free(out); free(blk);
         }
-    {   /* speed: a 2048x2048 texture */
+    if (argc > 1 && !strcmp(argv[1], "--bench")) {   /* speed: a 2048x2048 texture */
         int w = 2048, h = 2048;
         uint8_t *src = malloc((size_t)w * h * 4), *blk = malloc((size_t)w * h);
         for (size_t i = 0; i < (size_t)w * h * 4; i++) src[i] = (uint8_t)(i * 7 + (i >> 12));
         clock_t t0 = clock();
         tex_encode_bc3(src, w, h, blk);
         printf("2048x2048: %.1f ms\n", (double)(clock() - t0) * 1000.0 / CLOCKS_PER_SEC);
+        free(src); free(blk);
     }
     printf("%s\n", bad ? "FAIL" : "ok");
     return bad != 0;

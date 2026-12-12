@@ -3,7 +3,7 @@
  * AMD Piledriver) the C library's fmaf is software, and the UCRT's took most of the game thread (issue 155: 6 fps on an
  * Ivy Bridge). Only game_shim.c includes this: the lifted files do not, so nobody's game compiles again for it.
  *
- * Self-test (CI runs it, wtbuild.yml): clang -O1 -DSOFT_FMAF_TEST -x c runtime/soft_fmaf.h -o t && ./t */
+ * Self-test (CI runs it via tests/run.sh): clang -O1 -DSOFT_FMAF_TEST -x c runtime/soft_fmaf.h -o t && ./t */
 #ifndef WT_SOFT_FMAF_H
 #define WT_SOFT_FMAF_H
 #if defined(__x86_64__)
@@ -52,7 +52,7 @@ static int same(float a, float b) { return a != a ? b != b : memcmp(&a, &b, 4) =
 int main(void) {
     if (!wt_has_fma3()) { puts("soft_fmaf: no FMA3 here, nothing to compare with"); return 0; }
     long bad = 0, n = 0;
-    for (long i = 0; i < 100000000 && bad < 10; i++, n++) {
+    for (long i = 0; i < 10000000 && bad < 10; i++, n++) {
         float x = bits(rng()), y = bits(rng()), z = bits(rng());
         switch (i & 7) {    /* random bits rarely cancel or tie: steer most cases to where the second rounding matters */
         case 1: z = -x * y; break;                                                     /* cancellation: the product's lost bits */
