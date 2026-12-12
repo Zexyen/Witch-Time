@@ -348,7 +348,7 @@ std::vector<ModEntry> list_mods(const Paths& paths, const std::string& mods_dir,
 				break;
 			i = t + 1;
 		}
-		// mod <key> <on> <label> <note> <romfs>
+		// mod <key> <on> <label> <note> <romfs> [switch]
 		if (f.size() >= 6 && f[0] == "mod")
 		{
 			ModEntry m;
@@ -358,6 +358,7 @@ std::vector<ModEntry> list_mods(const Paths& paths, const std::string& mods_dir,
 			m.note = f[4];
 			m.code = f[5] != "romfs-only";
 			m.data = !f[5].empty();
+			m.live = f.size() >= 7 && f[6] == "switch";
 			mods.push_back(m);
 		}
 		else if (f.size() >= 3 && f[0] == "state" && f[1] == "error")

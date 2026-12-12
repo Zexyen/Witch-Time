@@ -166,17 +166,29 @@ pub fn phone(dir: &Path, dump: Option<PathBuf>, log: &mut dyn FnMut(String)) -> 
 pub fn run(repo: &Path, out: Option<PathBuf>, push: bool, log: &mut dyn FnMut(String)) -> Result<(), String> {
     let (build, targets) = (layout::build(repo), repo.join("targets"));
     let elf = targets.join("exefs").join("main.elf");
-    let img = fs::read(&elf).map_err(|e| format!("{}: {} (set Witch Time up on this PC first: wtbuild setup --dump <dump>)", elf.display(), e))?;
+    let mut img = fs::read(&elf).map_err(|e| format!("{}: {} (set Witch Time up on this PC first: wtbuild setup --dump <dump>)", elf.display(), e))?;
+    // #253: the code mods compiled in as switches on a PC are patched in here as mods.ini has them now (main runs in place)
+    let sw = crate::pchtxt::Switches::read(&elf.with_extension("switches"))?;
+    let n = sw.apply_on(&mut img, &crate::pchtxt::read_settings(&crate::util::mods_ini(repo)));
+    if !sw.keys.is_empty() {
+        log(format!("code mod switches: {} of {} words patched in (those on in config/mods.ini)", n, sw.words.len()));
+    }
     let game = Target::Android.out_dir(repo).join("game.tbl");
     fs::create_dir_all(game.parent().unwrap()).map_err(|e| e.to_string())?;
-    fs::write(&game, game_tbl(&layout::gen(repo), img, log)?).map_err(|e| format!("{}: {}", game.display(), e))?;
+    fs::write(&game, game_tbl(&layout::gen(repo), img.clone(), log)?).map_err(|e| format!("{}: {}", game.display(), e))?;
     log(format!("game tables: {} ({} KB)", game.display(), fs::metadata(&game).map_or(0, |m| m.len() / 1024)));
 
     let out = out.unwrap_or_else(|| build.join("android-export"));
     let files = out.join("files");
     place(&game, &files.join("build").join("game.tbl"))?;
-    for f in ["main.elf", "sdk.elf"] {
-        place(&targets.join("exefs").join(f), &files.join("targets").join("exefs").join(f))?;
+    place(&targets.join("exefs").join("sdk.elf"), &files.join("targets").join("exefs").join("sdk.elf"))?;
+    // the main the table was made from (switches on patched in): the phone runs it in place
+    let main_dst = files.join("targets").join("exefs").join("main.elf");
+    if n == 0 {
+        place(&elf, &main_dst)?;
+    } else {
+        let _ = fs::remove_file(&main_dst); // a hard link to targets' main.elf from an earlier export: never write through it
+        fs::write(&main_dst, &img).map_err(|e| format!("{}: {}", main_dst.display(), e))?;
     }
     let n = place(&targets.join("romfs"), &files.join("targets").join("romfs"))?;
     // not config/: the PC's graphics.ini would replace the phone's defaults (fullscreen, a lower resolution scale)

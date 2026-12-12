@@ -107,8 +107,8 @@ IPSwitch text patches (`.pchtxt`) and IPS / IPS32 patches (`.ips`), the formats 
   mods folder, or a file lying directly in it), a file (its path below the mods folder, with `/`), or one block of a
   `.pchtxt` (`<file> :: <block title>`, or `<file> :: #<n>` for an untitled or repeated title; `on` also applies a
   block written under `@disabled`). Keys are compared without case. Anything not listed keeps its default: mods and
-  files on, blocks as their `@enabled` / `@disabled` line says. A mod or file switched off is not read at all, so one
-  for another version of the game does not stop the build. Renaming a file (e.g. to `.pchtxt.off`) also leaves it out.
+  files on, blocks as their `@enabled` / `@disabled` line says. A mod or file switched off that cannot be read, or is
+  for another version of the game, is left out and does not stop the build. Renaming a file (e.g. to `.pchtxt.off`) also leaves it out.
 - **Offsets**, as the emulators apply them: the patched buffer is the 0x100-byte NSO header followed by the program
   image (text, rodata, data at their memory offsets). So a `.pchtxt` offset X means image offset X + offset_shift -
   0x100 (mods written with `@flag offset_shift 0x100` give image offsets directly), and an `.ips` offset means offset -
@@ -116,6 +116,21 @@ IPSwitch text patches (`.pchtxt`) and IPS / IPS32 patches (`.ips`), the formats 
   image offset (found through the ELF's PT_LOAD headers).
 - **Build ID**: every file must name the build ID of your main (`@nsobid-<id>` / `<id>.ips`); a file for another build
   or module is refused.
+- **Switched without a rebuild** (#253): a block whose every byte is in main's code (no cave), whose file and title are
+  ASCII, with no `br` among its words or the words it replaces, and that shares no word with a block patched in (nor
+  writes other bytes of a word than another switch does), is compiled in on or off: the lift writes each word it
+  patches as `if (game_mod_on[k]) { the mod's } else { the game's }`, and the runtime sets `game_mod_on` from
+  `mods.ini` before the game's first instruction (`runtime/nnfs.c` `mod_switches_init`, `runtime/mods_ini.h` with the
+  same keys and rules; its log line is `code mod switches:`; `WT_MODS=none` turns them all off). The in-game PC
+  Settings panel (F1, or Start + Select) has a Mods page: one row a mod, switched at once while the game is held, and
+  written to `mods.ini`. While any switch is on, or any block is patched in, no achievement is given and the
+  session counts as Casual (`docs/ACHIEVEMENTS.md`). `main.switches` also counts the patched-in blocks (`p <n>`). The mods step lists
+  them in `targets/exefs/main.switches` (the lift reads it, the link step copies it to `build/main.switches`) and keeps
+  them out of `main.elf`; its fingerprint leaves out which are on, so switching one reruns nothing. A mod is built in
+  once, when it is added or changed. Other blocks (data, caves, `br`) are patched into `main.elf` when on, as before,
+  and switching them rebuilds. `mods-tree` ends a mod's line with `switch` when its code is all switches of the linked
+  game (`build/main.switches`) and the mod files still give those switches: the launcher's Mods window then asks for
+  no rebuild. The Android export (`wtbuild android`, main runs in place) patches in the switches on at export time.
 
 ### Data mods
 

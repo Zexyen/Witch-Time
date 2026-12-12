@@ -259,7 +259,8 @@ fn flow(
         for &j in &out[i] {
             put(&mut st, &mut work, j, refine(&after, true));
         }
-        if i + 1 < n && !ends(w, text) {
+        // a code mod switch (#253) may turn a stock b or ret into a word that goes on
+        if i + 1 < n && (!ends(w, text) || text.starts_with("{ extern volatile unsigned char game_mod_on")) {
             put(&mut st, &mut work, i + 1, refine(&after, false));
         }
     }
@@ -434,7 +435,7 @@ fn site(
         let (table, n) = (table as i64, 1i64 << size);
         let len = (bound as i64 + 1) * n;
         let Some(off) = im.read_only(table, len) else { continue };
-        if im.patches.keys().any(|&p| p + 4 > table && p < table + len) {
+        if im.patches.keys().chain(im.switches.words.keys().map(|o| im.base + o).collect::<Vec<_>>().iter()).any(|&p| p + 4 > table && p < table + len) {
             continue;
         }
         let mut out = Vec::new();
@@ -542,6 +543,7 @@ mod tests {
                 strtab: 0,
                 patches: words.iter().enumerate().map(|(i, &w)| (E + 4 * i as i64, w)).collect(),
                 fps_counters: Default::default(),
+                switches: Default::default(),
                 b3: false,
             };
             let lines: Vec<(i64, String)> = (0..words.len())

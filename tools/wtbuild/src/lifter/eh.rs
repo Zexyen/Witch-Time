@@ -7,7 +7,7 @@
 //!   - a function with a catch clause whose handler can return is entered through nro_catch_call(c, u_<entry>)
 //!   - the start of every FDE is a function entry; table.c also holds resume_table_main
 
-use super::{extent, fps, lift_lines, lift_pcs, CallEnv, Fn, Image, Plt};
+use super::{extent, fps, lift_lines, lift_pcs, CallEnv, Fn, Image, Plt, Unimpl};
 use crate::util::{hx, i32_at, sext, u32_at, u64_at};
 use rayon::prelude::*;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -691,6 +691,25 @@ fn port_edits(im: &Image, entry: i64, end: i64, lines: &mut Vec<(i64, String)>) 
 /// the guards' sites in B3: two attachment blends, the material loop (#322), the model manager (#343)
 const GUARDS: usize = 4;
 
+/// [witchtime] #253: the words code mods switch (Image::switches) as `if (game_mod_on[k]) { the mod's } else { the game's }`,
+/// the last switch of a word first (a later file wins, as when it is patched in). Not where the port patches the word
+/// itself (Image::patches), which wins as it does over a mod patched in. -> whether the function's last statement is one
+fn switch_lines(im: &Image, env: &mut dyn CallEnv, f: &mut Fn, lines: &mut [(i64, String)]) -> bool {
+    let mut last = false;
+    let n = lines.len();
+    for (i, (pc, stmt)) in lines.iter_mut().enumerate() {
+        let Some(ws) = im.switches.words.get(&(*pc - im.base)).filter(|_| !im.patches.contains_key(pc)) else { continue };
+        let mut s = String::from("{ extern volatile unsigned char game_mod_on[]; ");
+        for &(k, w) in ws.iter().rev() {
+            let alt = f.lift(env, w, *pc).unwrap_or_else(|Unimpl(e)| format!("guest_unimpl(0x{}ULL, 0x{:08x}U, \"{}\");", hx(*pc), w, e));
+            s += &format!("if (game_mod_on[{}]) {{ {} }} else ", k, alt);
+        }
+        *stmt = format!("{}{{ {} }} }}", s, stmt);
+        last |= i + 1 == n;
+    }
+    last
+}
+
 /// One function: (text, instruction count, words not translated, [(pad, entry)], (br sites, decoded sites, cases from the
 /// tables, guards applied))
 fn lift_function(cx: &Ctx, plt: &mut Plt, env: &mut FullEnv, entry: i64) -> (String, usize, usize, Vec<(i64, i64)>, (usize, usize, bool, usize)) {
@@ -706,7 +725,7 @@ fn lift_function(cx: &Ctx, plt: &mut Plt, env: &mut FullEnv, entry: i64) -> (Str
             return (format!("void f_{}(Ctx *c) {{ host_import(c, {}); }}", hx(entry), sym), 0, 0, vec![], (0, 0, false, 0));
         }
     }
-    let (end, f, lines, bad) = if is_cave {
+    let (end, mut f, lines, bad) = if is_cave {
         let pcs = cave_reachable(im, entry);
         let mut f = Fn::new(im.orig_text_end(), im.text_end());
         f.fl = super::local_flags();
@@ -761,6 +780,9 @@ fn lift_function(cx: &Ctx, plt: &mut Plt, env: &mut FullEnv, entry: i64) -> (Str
     let mut lines = lines;
     let lifted = if f.has_br { lines.clone() } else { Vec::new() };
     let guards = if is_cave { 0 } else { port_edits(im, entry, end, &mut lines) };
+    // a switched last word may fall through where the game's did not: the call to what follows, after it (dead otherwise)
+    let switched_last = !is_cave && !im.switches.words.is_empty() && switch_lines(im, env, &mut f, &mut lines);
+    let falls = falls || (switched_last && end < im.orig_text_end());
     let tables = if f.has_br && !is_cave {
         let edited: HashSet<i64> = lines.iter().zip(&lifted).filter(|(a, b)| a.1 != b.1).map(|(a, _)| a.0).collect();
         super::jumptable::decode(im, entry, &lines, &edited, pads)
@@ -1000,9 +1022,11 @@ pub fn lift_main(im: &Image, outdir: &Path, log: &mut dyn FnMut(String)) -> Resu
     t += &format!("  {{ 0, 0 }}\n}};\nconst int resume_count_main = {};\n", first.len());
     fs::write(outdir.join("table.c"), t).map_err(|e| e.to_string())?;
     fs::write(outdir.join("imports.c"), imports_c(im)).map_err(|e| e.to_string())?;
+    crate::util::write_if_changed(&outdir.join("mod_switches.c"), mod_switches_c(im).as_bytes()).map_err(|e| format!("mod_switches.c: {}", e))?;
     let mut keep: HashSet<String> = files.iter().cloned().collect();
     keep.insert("table.c".into());
     keep.insert("imports.c".into());
+    keep.insert("mod_switches.c".into());
     if let Ok(rd) = fs::read_dir(outdir) {
         for e in rd.flatten() {
             let n = e.file_name().to_string_lossy().to_string();
@@ -1040,6 +1064,13 @@ pub fn lift_main(im: &Image, outdir: &Path, log: &mut dyn FnMut(String)) -> Resu
             if super::local_flags() { "in locals (WTBUILD_NZCV_LOCAL=0: on Ctx)" } else { "on Ctx (WTBUILD_NZCV_LOCAL=0)" }
         ));
     }
+    if !im.switches.keys.is_empty() {
+        log(format!(
+            "code mod switches: {} ({} words), on or off at the game's start (main.switches, mod_switches.c)",
+            im.switches.keys.len(),
+            im.switches.words.len()
+        ));
+    }
     log(format!(
         "resume entries: {} landing pads ({} pads of the tables are in no lifted function), {} functions through nro_catch_call",
         first.len(),
@@ -1047,6 +1078,34 @@ pub fn lift_main(im: &Image, outdir: &Path, log: &mut dyn FnMut(String)) -> Resu
         catchers.len()
     ));
     Ok(())
+}
+
+/// [witchtime] #253: the switches' table: the runtime sets game_mod_on from config/mods.ini at the game's start
+/// (runtime/nnfs.c mod_switches_init). Always written (empty without mods): the runtime reads it from every game library.
+fn mod_switches_c(im: &Image) -> String {
+    let k = &im.switches.keys;
+    let esc = |s: &str| -> String {
+        s.bytes().map(|b| if (0x20..0x7f).contains(&b) && b != b'"' && b != b'\\' && b != b'?' { (b as char).to_string() } else { format!("\\{:03o}", b) }).collect()
+    };
+    let mut t = String::from("/* generated by wtbuild (lifter/eh.rs) -- do not edit */\n");
+    t += "/* #253: the code mods compiled in as switches: per switch its mod, file and block key (as pchtxt.rs norm_key makes\n";
+    t += " * them), each of which must be on in config/mods.ini; the block's default; and whether it is on, set at start */\n";
+    t += &format!("const int game_mod_count = {};\nconst char *const game_mod_keys[] = {{\n", k.len());
+    for (_, ks) in k {
+        t += &format!("  \"{}\", \"{}\", \"{}\",\n", esc(&ks[0]), esc(&ks[1]), esc(&ks[2]));
+    }
+    t += "  0\n};\nconst unsigned char game_mod_default[] = {";
+    for (d, _) in k {
+        t += if *d { "1, " } else { "0, " };
+    }
+    t += &format!("0}};\n/* volatile: the PC Settings panel switches them while the game runs (a loop must not keep an old one) */\nvolatile unsigned char game_mod_on[{}];\n", k.len() + 1);
+    t += &format!("/* blocks patched into main.elf, not switches: code mods on for the whole run (no achievements) */\nconst int game_mod_patched = {};\n", im.switches.patched);
+    t += "/* per switch: its mod's folder as the player wrote it (the PC Settings panel's Mods page, runtime/pcmenu.c) */\nconst char *const game_mod_names[] = {\n";
+    for (i, (_, ks)) in k.iter().enumerate() {
+        t += &format!("  \"{}\",\n", esc(im.switches.names.get(i).unwrap_or(&ks[0])));
+    }
+    t += "  0\n};\n";
+    t
 }
 
 /// [witchtime] main's own code run in place (runtime/native.c; Android, whose processor is the console's): nothing is
@@ -1294,6 +1353,7 @@ mod tests {
             strtab: 0,
             patches: words.iter().cloned().collect(),
             fps_counters: std::collections::HashSet::new(),
+            switches: Default::default(),
             b3,
         };
         let mut f = Fn::new(entry, end);
@@ -1364,6 +1424,44 @@ mod tests {
             assert!(!guard_model_manager_publish(&im, 0x7100bdb570, &mut other_call));
             assert_eq!(other_call, expected);
         }
+    }
+
+    /// #253: a switched word is lifted as if / else, the later switch first; a call a switch makes is lifted as a function;
+    /// the table names every switch; the rest of the lift is the same as without switches
+    #[test]
+    fn lift_switches() {
+        let nso = fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata/fake_main/main.nso")).unwrap();
+        let elf = crate::nso::nso2elf(&nso).unwrap().elf;
+        let plain = Image::main(elf.clone());
+        let starts = plain.compute_starts();
+        let f = *starts.iter().find(|&&a| extent(&starts, a, plain.orig_text_end()) - a >= 0x20).unwrap();
+        let callee = plain.orig_text_end() - 4; // the last word of the code: no function starts there
+        assert!(!starts.contains(&callee));
+        let bl = 0x94000000 | ((((callee - (f + 8)) >> 2) as u32) & 0x03ffffff);
+        let mut im = Image::main(elf);
+        im.switches = crate::pchtxt::Switches {
+            keys: vec![
+                (true, ["m".into(), "m/a.pchtxt".into(), "m/a.pchtxt :: ret".into()]),
+                (false, ["n".into(), "n/\"q\".pchtxt".into(), "n/\"q\".pchtxt :: #1".into()]),
+            ],
+            words: [(f + 4 - im.base, vec![(0, 0xd65f03c0), (1, 0xd503201f)]), (f + 8 - im.base, vec![(1, bl)])].into_iter().collect(),
+            names: vec!["M".into(), "N".into()],
+            patched: 0,
+        };
+        let dir = std::env::temp_dir().join(format!("wtbuild-switches-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        lift_main(&im, &dir, &mut |_| {}).unwrap();
+        let all: String = fs::read_dir(&dir).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().starts_with("c_")).map(|e| fs::read_to_string(e.path()).unwrap()).collect();
+        let (a, b) = (format!("L_{}: {{ extern volatile unsigned char game_mod_on[]; if (game_mod_on[1]) {{ ; }} else if (game_mod_on[0]) {{ ", hx(f + 4)), format!("L_{}: {{ extern volatile unsigned char game_mod_on[]; if (game_mod_on[1]) {{ ", hx(f + 8)));
+        assert!(all.contains(&a), "{}", a);
+        assert!(all.contains(&b) && all.contains(&format!("f_{}(c);", hx(callee))), "{}", b);
+        assert!(all.contains(&format!("void f_{}(Ctx *c)", hx(callee))), "the switch's call target is lifted");
+        let table = fs::read_to_string(dir.join("mod_switches.c")).unwrap();
+        assert!(table.contains("const int game_mod_count = 2;"));
+        assert!(table.contains("\"n/\\042q\\042.pchtxt :: #1\""), "{}", table);
+        assert!(table.contains("const unsigned char game_mod_default[] = {1, 0, 0};") && table.contains("volatile unsigned char game_mod_on[3];") && table.contains("const int game_mod_patched = 0;"));
+        assert!(table.contains("const char *const game_mod_names[] = {\n  \"M\",\n  \"N\",\n  0\n};"), "{}", table);
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

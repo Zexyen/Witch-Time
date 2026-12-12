@@ -13,6 +13,8 @@
 #include <unistd.h>
 
 volatile int game_presence[4] = {-1, 0, 0, 0};
+static int g_test_mods_on;                                 /* runtime/nnfs.c's in the game: a code mod is on (#253) */
+int mod_switch_any_on(void) { return g_test_mods_on; }
 #include "achievements.c"
 
 static void has(const char *s, const char *want, int yes) {
@@ -263,6 +265,21 @@ int main(int argc, char **argv) {
     assert(read_line(cli, line, sizeof line) > 0);
     has(line, "\"t\":\"presence\"", 1);
     has(line, "Chapter 3: A Sinking Feeling - Verse 1 (Expert - Tokyo: Shibuya)", 1);
+
+    /* #253: with a code mod on no unlock goes out (the next line is the frame's casual, not the event), Casual "cheats"
+     * once; off again, unlocks go out and no second casual */
+    g_test_mods_on = 1;
+    achievements_event(ACH_EV_UNLOCK, 3, NULL, NULL, 0);
+    achievements_event(ACH_EV_FRAME, 0, NULL, NULL, 0);
+    assert(read_line(cli, line, sizeof line) > 0);
+    has(line, "\"t\":\"casual\"", 1);
+    has(line, "\"reason\":\"cheats\"", 1);
+    achievements_event(ACH_EV_FRAME, 0, NULL, NULL, 0);
+    g_test_mods_on = 0;
+    achievements_event(ACH_EV_UNLOCK, 3, NULL, NULL, 0);
+    assert(read_line(cli, line, sizeof line) > 0);
+    has(line, "\"t\":\"event\"", 1);
+    has(line, wt_ach_defs[3 - WT_ACH_BASE].event, 1);
 
     /* Launcher -> game message: quiet mode */
     assert(!rl_ach_quiet_toasts());

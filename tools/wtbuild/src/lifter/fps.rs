@@ -408,6 +408,7 @@ mod tests {
             strtab: 0,
             patches: Default::default(),
             fps_counters: Default::default(),
+            switches: Default::default(),
             b3: false,
         };
         let got: Vec<(i64, i64, i64, u32, i64)> =
