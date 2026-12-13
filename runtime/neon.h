@@ -201,11 +201,19 @@ static inline void v_f3v(V128 *d, const V128 *pn, const V128 *pm, int op, int db
     if (op >= F_MAX && op <= F_MINNM) {
         int is_min = (op == F_MIN || op == F_MINNM), num = (op >= F_MAXNM);
         r.f[0] = fp_maxmin32(a.f[0], b.f[0], is_min, num);
-        r.f[1] = fp_maxmin32(a.f[1], b.f[1], is_min, num);
+        if (n >= 2) r.f[1] = fp_maxmin32(a.f[1], b.f[1], is_min, num);
         if (n == 4) {
             r.f[2] = fp_maxmin32(a.f[2], b.f[2], is_min, num);
             r.f[3] = fp_maxmin32(a.f[3], b.f[3], is_min, num);
         }
+        *d = r;
+        return;
+    }
+    if (n == 1) {
+        uint32_t m = 0; int is_mask = 0;
+        float acc0 = (op == F_MLA || op == F_MLS) ? d->f[0] : 0.0f;
+        float v = f3s(op, acc0, a.f[0], b.f[0], &m, &is_mask);
+        if (is_mask) r.w[0] = m; else r.f[0] = fnan32(v);
         *d = r;
         return;
     }
@@ -292,40 +300,47 @@ static inline void v_f1v(V128 *d, const V128 *pn, int op, int dbl, int n) {
     switch (op) {
     case F1_ABS: {
         v_u32x4 u; memcpy(&u, &a, 16); u &= (uint32_t)0x7fffffffu; memcpy(&r, &u, 16);
-        if (n == 2) r.d[1] = 0;
+        if (n == 1) { r.w[1] = 0; r.d[1] = 0; } else if (n == 2) r.d[1] = 0;
         *d = r; return;
     }
     case F1_NEG: {
         v_u32x4 u; memcpy(&u, &a, 16); u ^= (uint32_t)0x80000000u; memcpy(&r, &u, 16);
-        if (n == 2) r.d[1] = 0;
+        if (n == 1) { r.w[1] = 0; r.d[1] = 0; } else if (n == 2) r.d[1] = 0;
         *d = r; return;
     }
     case F1_SQRT:
-        r.f[0] = fnan32(sqrtf(a.f[0])); r.f[1] = fnan32(sqrtf(a.f[1]));
+        r.f[0] = fnan32(sqrtf(a.f[0]));
+        if (n >= 2) r.f[1] = fnan32(sqrtf(a.f[1]));
         if (n == 4) { r.f[2] = fnan32(sqrtf(a.f[2])); r.f[3] = fnan32(sqrtf(a.f[3])); }
         *d = r; return;
     case F1_RSQRTE:
-        r.f[0] = rsqrte_f(a.f[0]); r.f[1] = rsqrte_f(a.f[1]);
+        r.f[0] = rsqrte_f(a.f[0]);
+        if (n >= 2) r.f[1] = rsqrte_f(a.f[1]);
         if (n == 4) { r.f[2] = rsqrte_f(a.f[2]); r.f[3] = rsqrte_f(a.f[3]); }
         *d = r; return;
     case F1_RECPE:
-        r.f[0] = recpe_f(a.f[0]); r.f[1] = recpe_f(a.f[1]);
+        r.f[0] = recpe_f(a.f[0]);
+        if (n >= 2) r.f[1] = recpe_f(a.f[1]);
         if (n == 4) { r.f[2] = recpe_f(a.f[2]); r.f[3] = recpe_f(a.f[3]); }
         *d = r; return;
     case F1_SCVTF:
-        r.f[0] = (float)(int32_t)a.w[0]; r.f[1] = (float)(int32_t)a.w[1];
+        r.f[0] = (float)(int32_t)a.w[0];
+        if (n >= 2) r.f[1] = (float)(int32_t)a.w[1];
         if (n == 4) { r.f[2] = (float)(int32_t)a.w[2]; r.f[3] = (float)(int32_t)a.w[3]; }
         *d = r; return;
     case F1_UCVTF:
-        r.f[0] = (float)a.w[0]; r.f[1] = (float)a.w[1];
+        r.f[0] = (float)a.w[0];
+        if (n >= 2) r.f[1] = (float)a.w[1];
         if (n == 4) { r.f[2] = (float)a.w[2]; r.f[3] = (float)a.w[3]; }
         *d = r; return;
     case F1_CVTZS:
-        r.w[0] = f2s32(trunc((double)a.f[0])); r.w[1] = f2s32(trunc((double)a.f[1]));
+        r.w[0] = f2s32(trunc((double)a.f[0]));
+        if (n >= 2) r.w[1] = f2s32(trunc((double)a.f[1]));
         if (n == 4) { r.w[2] = f2s32(trunc((double)a.f[2])); r.w[3] = f2s32(trunc((double)a.f[3])); }
         *d = r; return;
     case F1_CVTZU:
-        r.w[0] = f2u32(trunc((double)a.f[0])); r.w[1] = f2u32(trunc((double)a.f[1]));
+        r.w[0] = f2u32(trunc((double)a.f[0]));
+        if (n >= 2) r.w[1] = f2u32(trunc((double)a.f[1]));
         if (n == 4) { r.w[2] = f2u32(trunc((double)a.f[2])); r.w[3] = f2u32(trunc((double)a.f[3])); }
         *d = r; return;
     default: {
@@ -337,7 +352,7 @@ static inline void v_f1v(V128 *d, const V128 *pn, int op, int dbl, int n) {
         else if (op == F1_CMLT0) m = (v_u32x4)(va < z);
         else if (op == F1_CMLE0) m = (v_u32x4)(va <= z);
         memcpy(&r, &m, 16);
-        if (n == 2) r.d[1] = 0;
+        if (n == 1) { r.w[1] = 0; r.d[1] = 0; } else if (n == 2) r.d[1] = 0;
         *d = r; return;
     }
     }
@@ -370,7 +385,11 @@ static inline void v_i3v(V128 *d, const V128 *pn, const V128 *pm, int op, int sz
     case 2: V_I3_BODY(v_u32x4, v_i32x4); break;
     default: V_I3_BODY(v_u64x2, v_i64x2); break;
     }
-    if ((n << sz) <= 8) r.d[1] = 0;
+    int bytes = n << sz;
+    if (bytes <= 8) {
+        if (bytes < 8) r.d[0] &= (1ull << (bytes * 8)) - 1;
+        r.d[1] = 0;
+    }
     *d = r;
 }
 #undef V_I3_BODY
@@ -433,7 +452,11 @@ static inline void v_i1v(V128 *d, const V128 *pn, int op, int sz, int n) {
     case 2: V_I1_BODY(v_u32x4, v_i32x4, 31); break;
     default: V_I1_BODY(v_u64x2, v_i64x2, 63); break;
     }
-    if (!full) r.d[1] = 0;
+    int bytes = n << sz;
+    if (bytes <= 8) {
+        if (bytes < 8) r.d[0] &= (1ull << (bytes * 8)) - 1;
+        r.d[1] = 0;
+    }
     *d = r;
 }
 #undef V_I1_BODY
@@ -466,6 +489,14 @@ static inline void v_bitsel(V128 *d, const V128 *pn, const V128 *pm, int kind, i
 }
 
 static inline void v_dup(V128 *d, uint64_t value, int sz, int n) {
+    if (n == 1) {
+        d->d[0] = sz == 0 ? (uint8_t)value
+                : sz == 1 ? (uint16_t)value
+                : sz == 2 ? (uint32_t)value
+                :           value;
+        d->d[1] = 0;
+        return;
+    }
     uint64_t v = sz == 0 ? 0x0101010101010101ull * (uint8_t)value
                : sz == 1 ? 0x0001000100010001ull * (uint16_t)value
                : sz == 2 ? ((uint64_t)(uint32_t)value << 32) | (uint32_t)value
