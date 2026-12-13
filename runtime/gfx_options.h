@@ -46,6 +46,7 @@ typedef struct {
     float volume;           /* issue 351: volume = 0 .. 200 in the file, 0 .. 2 here (1 = the game's own level; above it loud passages can clip); live (nnaudio.c convert) */
     char language[16];      /* [witchtime] language = auto ("") | en-US | fr | de | it | es | ja | ko | zh-Hans | zh-Hant | ru;
                              * env WT_LANGUAGE wins; read by nnmisc.c desired_language */
+    int hud_upscale;        /* [witchtime] hud_upscale = off (0, default) | 2x (2) | 4x (4); nvn_vk_hudup.c (env WT_HUD_UPSCALE wins) */
 } GfxOptions;
 const GfxOptions *gfx_options(void);      /* any thread; read once (the file is written with defaults when it does not exist) */
 int gfx_pace_rate(void);                  /* [Recomps#1] the rate display.c paces the game at: frame_rate (30 .. 960; WT_PACE_120=0 above 60: 60) */

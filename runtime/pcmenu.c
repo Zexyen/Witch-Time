@@ -163,6 +163,8 @@ static const Row k_rows[] = {
      {"16:9", "auto"}, {"Fixed", "Unlocked"}},
     {"hud_area", "HUD layout", "With an aspect ratio other than 16:9. Full Screen: health, gauges and score at the screen's edges. Centered: in a 16:9 area in the middle.", NULL, "screen", A_HUD, 0,
      {"screen", "16:9"}, {"Full Screen", "Centered"}},
+    {"hud_upscale", "HUD upscaling", "Sharpens HUD and UI textures on the GPU (edge-directed + neural filter). 2\xC3\x97 uses less VRAM; 4\xC3\x97 is sharpest for 4K. Applies live.", "WT_HUD_UPSCALE", "off", A_LIVE, 0,
+     {"off", "2x", "4x"}, {"Off", "2\xC3\x97", "4\xC3\x97"}},
     {"frame_time_overlay", "Performance overlay", "The frame rate and the frame time of the last second, at the top right of the picture.", NULL, "off", A_LIVE, 0,
      {"off", "on"}, {"Off", "On"}},
     {"audio_output", "Audio output", "Stereo: the game mixes down to two channels, as a console set to stereo. Surround: the game's own 5.1 mix goes to your sound device (fewer speakers get it mixed down). Applies at the next start.", "WT_AUDIO_CHANNELS", "stereo", A_RESTART, 0,
@@ -339,7 +341,7 @@ static void menu_init(void) {                              /* the first opening:
         g_shown[i] = (!r->optional || have) && !pcmenu_key_hidden(r->key);
         if ((g_cur[i] = find_val(i, v)) < 0) snprintf(g_raw[i], sizeof g_raw[i], "%s", v);
         g_start[i] = g_cur[i];
-        g_lock_why[i] = g_env_set[i] ? 1 : o->profile == 1 && (!strcmp(r->key, "vsync") || !strcmp(r->key, "resolution_scale") || !strcmp(r->key, "deband")) ? 2 : r->apply == A_SIZE && g_cur[i - 1] ? 3 : 0;   /* 3: not windowed (the window row is the one above) */
+        g_lock_why[i] = g_env_set[i] ? 1 : o->profile == 1 && (!strcmp(r->key, "vsync") || !strcmp(r->key, "resolution_scale") || !strcmp(r->key, "deband") || !strcmp(r->key, "hud_upscale")) ? 2 : r->apply == A_SIZE && g_cur[i - 1] ? 3 : 0;   /* 3: not windowed (the window row is the one above) */
     }
     if (!g_shown[g_sel]) g_sel = 0;
     g_inited = 1;

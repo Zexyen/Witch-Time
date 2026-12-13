@@ -168,6 +168,19 @@ int main(int argc, char **argv) {
         assert(gfx_ini_get("deband", buf, sizeof buf) && !strcmp(buf, "off"));
         change(db, -1, 0); assert(!gfx_options()->no_deband);
     }
+    {   /* hud_upscale (from Moon River #107): off / 2x / 4x, applies live */
+        int hur = row_of("hud_upscale");
+        assert(hur >= 0 && row_count(hur) == 3 && k_rows[hur].apply == A_LIVE);
+        for (const char *c = k_rows[hur].label; *c; ) { int cp = utf8(&c); assert(cp == ' ' || stbtt_FindGlyphIndex(&g_f_uib, cp)); }
+        for (int k = 0; k < row_count(hur); k++)
+            for (const char *c = k_rows[hur].name[k]; *c; ) { int cp = utf8(&c); assert(cp == ' ' || stbtt_FindGlyphIndex(&g_f_uib, cp)); }
+        for (const char *c = k_rows[hur].help; *c; ) { int cp = utf8(&c); assert(cp == ' ' || stbtt_FindGlyphIndex(&g_f_ui, cp)); }
+        assert(gfx_options()->hud_upscale == 0 && !strcmp(k_rows[hur].val[g_cur[hur]], "off") && !row_restart(hur));
+        change(hur, 1, 0); assert(gfx_options()->hud_upscale == 2 && !row_restart(hur) && gfx_ini_get("hud_upscale", buf, sizeof buf) && !strcmp(buf, "2x"));
+        change(hur, 1, 0); assert(gfx_options()->hud_upscale == 4 && !row_restart(hur) && gfx_ini_get("hud_upscale", buf, sizeof buf) && !strcmp(buf, "4x"));
+        assert(gfx_option_set("hud_upscale", "bogus") && gfx_options()->hud_upscale == 0);
+        set_value(hur, 0); assert(gfx_options()->hud_upscale == 0 && gfx_ini_get("hud_upscale", buf, sizeof buf) && !strcmp(buf, "off"));
+    }
     assert(!gfx_options()->upscaler && g_cur[7] == 0);      /* issue 118: not in the file: off */
     pcmenu_take_work(); change(7, 1, 0); assert(gfx_options()->upscaler == 1 && row_restart(7) && !(g_work & 4));      /* applies when the panel closes */
     assert(gfx_ini_get("upscaler", buf, sizeof buf) && !strcmp(buf, "fsr3"));
