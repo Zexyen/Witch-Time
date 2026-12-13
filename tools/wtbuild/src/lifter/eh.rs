@@ -553,6 +553,7 @@ struct FullEnv {
     wanted: Vec<i64>,
     wanted_set: HashSet<i64>,
     overrides: HashMap<i64, &'static str>,
+    overrides_used: BTreeSet<&'static str>,
 }
 
 impl FullEnv {
@@ -563,6 +564,7 @@ impl FullEnv {
             wanted: Vec::new(),
             wanted_set: HashSet::new(),
             overrides: if b3 { HOST_OVERRIDES.iter().cloned().collect() } else { HashMap::new() },
+            overrides_used: BTreeSet::new(),
         }
     }
     fn want(&mut self, a: i64) {
@@ -574,7 +576,8 @@ impl FullEnv {
 
 impl CallEnv for FullEnv {
     fn call(&mut self, target: i64) -> String {
-        if let Some(n) = self.overrides.get(&target) {
+        if let Some(&n) = self.overrides.get(&target) {
+            self.overrides_used.insert(n);
             return format!("h_{}(c);", n);
         }
         if target < self.base || target >= self.text_end || (target & 3) != 0 {
@@ -748,31 +751,6 @@ fn lift_function(cx: &Ctx, plt: &mut Plt, env: &mut FullEnv, entry: i64) -> (Str
     let catcher = !is_cave && cx.eh.catchers.contains(&entry);
     let two = !pads.is_empty() || catcher;
     let e = hx(entry);
-    let mut out = String::with_capacity(lines.len() * 64);
-    out += &format!(
-        "void {}_{}(Ctx *c{}) {{\n  c->fn = 0x{}ULL;",
-        if two { "u" } else { "f" },
-        e,
-        if two { ", uint64_t rp" } else { "" },
-        e
-    );
-    if f.fl {
-        out += "\n  RcFlags fl = {c->N, c->Z, c->C, c->V};";
-    }
-    let spill = if f.fl { "fl_out(c, &fl); " } else { "" };
-    if f.has_br {
-        out += "\n  uint64_t jt = 0;";
-    }
-    if !pads.is_empty() {
-        out += "\n  if (rp) switch (rp) {";
-        for lp in pads {
-            out += &format!("\n  case 0x{}ULL: goto L_{};", hx(*lp), hx(*lp));
-        }
-        out += "\n  default: guest_trap(\"resume at an address that is not a landing pad of this function\", rp); }";
-    }
-    if is_cave && lines.first().is_some_and(|(pc, _)| *pc != entry) {
-        out += &format!("\n  goto L_{};", e);
-    }
     let falls = !is_cave
         && end < im.orig_text_end()
         && lines.last().is_some_and(|(_, last)| !TAILS.iter().any(|t| last.starts_with(t)));
@@ -787,8 +765,45 @@ fn lift_function(cx: &Ctx, plt: &mut Plt, env: &mut FullEnv, entry: i64) -> (Str
         let edited: HashSet<i64> = lines.iter().zip(&lifted).filter(|(a, b)| a.1 != b.1).map(|(a, _)| a.0).collect();
         super::jumptable::decode(im, entry, &lines, &edited, pads)
     } else {
-        super::jumptable::Tables { sites: 0, decoded: 0, targets: None }
+        super::jumptable::Tables {
+            sites: 0,
+            decoded: 0,
+            targets: None,
+            tailcalls: HashSet::new(),
+        }
     };
+    let use_fl = super::strip_unused_fl(f.fl, &mut lines);
+    let spill = if use_fl { "fl_out(c, &fl); " } else { "" };
+    for &i in &tables.tailcalls {
+        if let Some(expr) = lines[i].1.strip_prefix("{ jt = ").and_then(|s| s.strip_suffix("; goto L_dispatch; }")) {
+            lines[i].1 = format!("{{ {}call_indirect(c, {}); return; }}", spill, expr);
+        }
+    }
+    let has_dispatch = f.has_br && lines.iter().any(|(_, s)| s.contains("goto L_dispatch;"));
+    let mut out = String::with_capacity(lines.len() * 64);
+    out += &format!(
+        "void {}_{}(Ctx *c{}) {{\n  c->fn = 0x{}ULL;",
+        if two { "u" } else { "f" },
+        e,
+        if two { ", uint64_t rp" } else { "" },
+        e
+    );
+    if use_fl {
+        out += "\n  RcFlags fl = {c->N, c->Z, c->C, c->V};";
+    }
+    if has_dispatch {
+        out += "\n  uint64_t jt = 0;";
+    }
+    if !pads.is_empty() {
+        out += "\n  if (rp) switch (rp) {";
+        for lp in pads {
+            out += &format!("\n  case 0x{}ULL: goto L_{};", hx(*lp), hx(*lp));
+        }
+        out += "\n  default: guest_trap(\"resume at an address that is not a landing pad of this function\", rp); }";
+    }
+    if is_cave && lines.first().is_some_and(|(pc, _)| *pc != entry) {
+        out += &format!("\n  goto L_{};", e);
+    }
     for (pc, stmt) in &lines {
         match census.iter().find(|s| s.store == *pc) {
             Some(s) => {
@@ -806,7 +821,7 @@ fn lift_function(cx: &Ctx, plt: &mut Plt, env: &mut FullEnv, entry: i64) -> (Str
     } else {
         out += &format!("\n  {}return;", spill);
     }
-    if f.has_br {
+    if has_dispatch {
         out += "\nL_dispatch: switch (jt) {";
         let cases: Vec<i64> = match &tables.targets {
             Some(t) => t.iter().cloned().collect(),
@@ -931,8 +946,29 @@ pub fn lift_main(im: &Image, outdir: &Path, log: &mut dyn FnMut(String)) -> Resu
                 resume.extend(r);
                 jt = [jt[0] + sites, jt[1] + decoded, jt[2] + (sites > 0) as usize, jt[3] + ok as usize, jt[4] + guards];
             }
+            let mut decls = String::new();
+            if entries.iter().any(|a| *a < im.orig_text_end() && cx.eh.catchers.contains(a)) {
+                decls += "void nro_catch_call(Ctx *c, void (*body)(Ctx *, uint64_t));\n";
+            }
+            let mut wanted = env.wanted;
+            wanted.sort_unstable();
+            for a in wanted {
+                decls += &format!("void f_{}(Ctx *c);\n", hx(a));
+            }
+            for n in env.overrides_used {
+                decls += &format!("void h_{}(Ctx *c);\n", n);
+            }
+            if !im.fps_counters.is_empty() {
+                decls += "uint32_t fps_ci(Ctx *c, uint64_t key, uint64_t field, uint32_t wb, int k, int sign);\n";
+                decls += "int fps_cf(Ctx *c, uint64_t key, uint64_t field, float w, int sign);\n";
+                decls += "float fps_fs(Ctx *c, uint64_t key, uint64_t field);\n";
+            }
+            if fps::census_on() {
+                decls += "void fps_census(Ctx *c, uint64_t site, uint64_t field, uint64_t v, int code);\n";
+            }
             let content = format!(
-                "/* generated by recomp_eh.py -- do not edit */\n#include \"runtime.h\"\n#include \"rt_ext.h\"\n#include \"funcs.h\"\n\n{}\n",
+                "/* generated by recomp_eh.py -- do not edit */\n#include \"runtime.h\"\n#include \"rt_ext.h\"\n{}\n{}\n",
+                decls,
                 texts.join("\n\n")
             );
             let changed = crate::util::write_if_changed(&outdir.join(name), content.as_bytes()).map_err(|e| format!("{}: {}", name, e))?;
@@ -1569,7 +1605,7 @@ mod tests {
         // Original .text functions stop at orig_text_end (never bleed into cave1)
         assert_eq!(all_c.matches(&format!("L_{}:", hx(cave1))).count(), 1);
         // Cave 2 emits `goto L_<cave2_entry>;` because cave2_pre < cave2_entry is reachable
-        let cave2_pos = all_c.find(&format!("void f_{}(Ctx *c)", hx(cave2_entry))).expect("cave2_entry lifted");
+        let cave2_pos = all_c.find(&format!("void f_{}(Ctx *c) {{", hx(cave2_entry))).expect("cave2_entry lifted");
         let cave2_body = &all_c[cave2_pos..all_c.len().min(cave2_pos + 600)];
         assert!(cave2_body.contains(&format!("goto L_{};", hx(cave2_entry))), "missing entry jump in {}", cave2_body);
         assert!(cave2_body.contains(&format!("L_{}:", hx(cave2_pre))));

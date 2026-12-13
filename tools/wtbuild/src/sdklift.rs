@@ -497,12 +497,20 @@ fn lift_function(env: &mut Env, starts: &[i64], entry: i64) -> (String, usize, V
         pc += 4;
     }
     let e = hx(entry);
+    let tables = jumptable::decode(im, entry, &lines, &HashSet::new(), &[]);
+    let use_fl = crate::lifter::strip_unused_fl(f.fl, &mut lines);
+    let spill = if use_fl { "fl_out(c, &fl); " } else { "" };
+    for &i in &tables.tailcalls {
+        if let Some(expr) = lines[i].1.strip_prefix("{ jt = ").and_then(|s| s.strip_suffix("; goto L_dispatch; }")) {
+            lines[i].1 = format!("{{ {}call_indirect(c, {}); return; }}", spill, expr);
+        }
+    }
+    let has_dispatch = f.has_br && lines.iter().any(|(_, s)| s.contains("goto L_dispatch;"));
     let mut out = format!("static void f_{}(Ctx *c) {{\n  c->fn = 0x{}ULL;", e, e);
-    if f.fl {
+    if use_fl {
         out += "\n  RcFlags fl = {c->N, c->Z, c->C, c->V};";
     }
-    let spill = if f.fl { "fl_out(c, &fl); " } else { "" };
-    if f.has_br {
+    if has_dispatch {
         out += "\n  uint64_t jt = 0;";
     }
     for (pc, s) in &lines {
@@ -520,8 +528,7 @@ fn lift_function(env: &mut Env, starts: &[i64], entry: i64) -> (String, usize, V
     } else {
         out += &format!("\n  {}return;", spill);
     }
-    let tables = jumptable::decode(im, entry, &lines, &HashSet::new(), &[]);
-    if f.has_br {
+    if has_dispatch {
         out += "\nL_dispatch: switch (jt) {";
         let cases: Vec<i64> = match &tables.targets {
             Some(t) => t.iter().cloned().collect(),

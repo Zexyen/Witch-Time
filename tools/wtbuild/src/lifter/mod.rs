@@ -471,6 +471,25 @@ pub fn local_flags() -> bool {
     *ON.get_or_init(|| std::env::var("WTBUILD_NZCV_LOCAL").map_or(true, |v| v != "0"))
 }
 
+/// If no statement in `lines` reads or writes `fl`, strip the no-op `fl_out`/`fl_in` spills and return `false`
+/// so the function keeps NZCV untouched on `Ctx` without declaring a local `RcFlags fl`.
+pub fn strip_unused_fl(fl: bool, lines: &mut [(i64, String)]) -> bool {
+    if !fl {
+        return false;
+    }
+    if lines.iter().any(|(_, s)| s.contains("_f(&fl") || s.contains("fl.C")) {
+        return true;
+    }
+    for (_, stmt) in lines.iter_mut() {
+        if stmt == "{ fl_out(c, &fl); return; }" {
+            *stmt = "return;".to_string();
+        } else if stmt.contains("fl_") {
+            *stmt = stmt.replace("fl_out(c, &fl); ", "").replace(" fl_in(c, &fl);", "");
+        }
+    }
+    false
+}
+
 impl Fn {
     pub fn new(entry: i64, end: i64) -> Fn {
         Fn { entry, end, has_br: false, fl: false }
