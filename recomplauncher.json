@@ -296,6 +296,16 @@
       "defaults": { "hud_area": "screen" }
     },
     {
+      "id": "hud_upscale", "label": "HUD upscaling", "group": "Graphics",
+      "help": "Sharpens HUD and UI textures on the GPU. 2x uses less VRAM; 4x is sharpest for 4K.",
+      "choices": [
+        { "label": "Off", "set": { "hud_upscale": "off" } },
+        { "label": "2x", "set": { "hud_upscale": "2x" } },
+        { "label": "4x", "set": { "hud_upscale": "4x" } }
+      ],
+      "defaults": { "hud_upscale": "off" }
+    },
+    {
       "id": "upscaler", "label": "Upscaling", "group": "Upscaling",
       "help": "FSR 3 works on any card. DLSS (NVIDIA RTX), FSR 4 (AMD, Windows) and XeSS (Windows) need their files: tick them when you prepare the game.",
       "choices": [
