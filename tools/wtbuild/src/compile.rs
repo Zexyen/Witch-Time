@@ -26,7 +26,7 @@ const FORCE_INLINE: &str = "-Dinline=inline __attribute__((always_inline))";
 pub const OPT: &str = "-O2";
 const OPTNONE: usize = 5000; // statements: a bigger function gets optnone (clang 23 is slow on the largest)
 const TIME_LIMIT: u64 = 900; // seconds for one file at -O2
-const RULES: i64 = 2; // in every stamp: raising it compiles every file again (2: a br dispatch's case lines no longer count)
+const RULES: i64 = 3; // in every stamp: raising it compiles every file again (3: data-only tables at -O0; -fno-slp-vectorize)
 
 /// clang: <repo>/deps/llvm/bin/clang (the bundled one in a release), else $LLVM_ROOT/bin/clang, else clang on PATH
 /// (clang.exe on Windows: the bundled one in a release, llvm-mingw's in a checkout)
@@ -335,38 +335,46 @@ fn save_stamps(c: &Cfg, stamps: &Map<String, Value>) {
     }
 }
 
+fn is_word_byte(b: u8) -> bool {
+    b == b'_' || b.is_ascii_alphanumeric()
+}
+
 /// functions over `limit` statements: (statements, name, parameters)
 fn big_functions(src: &Path, limit: usize) -> Vec<(usize, String, String)> {
-    let text = latin1(&fs::read(src).unwrap_or_default());
+    let bytes = fs::read(src).unwrap_or_default();
     let mut out = Vec::new();
-    let mut cur: Option<(String, String)> = None;
+    let mut cur: Option<(String, &'static str)> = None;
     let mut n = 0;
-    for line in text.split_inclusive('\n') {
-        let l = line.strip_suffix('\n').unwrap_or(line);
+    for l in bytes.split(|&b| b == b'\n') {
         match &cur {
             None => {
                 // ^(?:static )?void (\w+)\((Ctx \*c(?:, uint64_t rp)?)\) \{$
-                let r = l.strip_prefix("static ").unwrap_or(l);
-                let Some(r) = r.strip_prefix("void ") else { continue };
-                let name: String = r.chars().take_while(|&ch| is_word(ch)).collect();
-                if name.is_empty() {
+                let r = l.strip_prefix(b"static ").unwrap_or(l);
+                let Some(r) = r.strip_prefix(b"void ") else { continue };
+                let name_len = r.iter().take_while(|&&b| is_word_byte(b)).count();
+                if name_len == 0 {
                     continue;
                 }
-                let r = &r[name.len()..];
-                for params in ["Ctx *c", "Ctx *c, uint64_t rp"] {
-                    if r == format!("({}) {{", params) {
-                        cur = Some((name.clone(), params.to_string()));
-                        n = 0;
-                    }
+                let rest = &r[name_len..];
+                let params = if rest == b"(Ctx *c) {" {
+                    Some("Ctx *c")
+                } else if rest == b"(Ctx *c, uint64_t rp) {" {
+                    Some("Ctx *c, uint64_t rp")
+                } else {
+                    None
+                };
+                if let Some(params) = params {
+                    cur = Some((String::from_utf8_lossy(&r[..name_len]).into_owned(), params));
+                    n = 0;
                 }
             }
             Some((name, params)) => {
-                if l.starts_with('}') {
+                if l.starts_with(b"}") {
                     if n > limit {
-                        out.push((n, name.clone(), params.clone()));
+                        out.push((n, name.clone(), (*params).to_string()));
                     }
                     cur = None;
-                } else if !l.starts_with("  case 0x") {
+                } else if !l.starts_with(b"  case 0x") {
                     // a `br` dispatch switch has one case per instruction: counting them put 44 functions at optnone
                     n += 1;
                 }
@@ -376,8 +384,19 @@ fn big_functions(src: &Path, limit: usize) -> Vec<(usize, String, String)> {
     out
 }
 
+fn is_data_only(name: &str) -> bool {
+    matches!(name, "table.c" | "imports.c" | "mod_switches.c")
+}
+
 fn compile_one(c: &Cfg, name: &str, env: &dyn Fn(&mut Command)) -> (Option<i32>, String, f64, String) {
     let (src, obj) = (c.src(name), c.obj_of(name));
+    if is_data_only(name) {
+        let mut cmd = Command::new(&c.clang);
+        env(&mut cmd);
+        cmd.args(["-c", "-O0"]).args(&c.flags).arg(&src).arg("-o").arg(&obj);
+        let (code, out, secs) = run(&mut cmd, Some(TIME_LIMIT));
+        return (code, out, secs, String::new());
+    }
     let mut total = 0.0;
     for limit in [OPTNONE, OPTNONE / 4, OPTNONE / 16] {
         let big = big_functions(&src, limit);
@@ -415,9 +434,11 @@ fn compile_one(c: &Cfg, name: &str, env: &dyn Fn(&mut Command)) -> (Option<i32>,
 }
 
 /// the lifted code's flags after `-c OPT`, without the target's and the header folders (check-freestanding uses them
-/// too). They are hashed into every player's object stamps: a change compiles every build again
+/// too). They are hashed into every player's object stamps: a change compiles every build again.
+/// `-fno-slp-vectorize`: runtime/neon.h already emits explicit 128-bit vector IR, so SLP only spent ~12% of compile
+/// time packing scalar c->x[] / RcFlags stores.
 pub fn lifted_flags(t: Target) -> Vec<String> {
-    let mut flags: Vec<String> = ["-ffp-contract=off", "-w", "-fno-strict-aliasing"].map(String::from).into();
+    let mut flags: Vec<String> = ["-ffp-contract=off", "-w", "-fno-strict-aliasing", "-fno-slp-vectorize"].map(String::from).into();
     flags.extend(t.cpu());
     flags.extend(t.pic());
     flags.push(FORCE_INLINE.into());
@@ -496,8 +517,8 @@ pub fn run_step(repo: &str, clang: &str, t: Target, jobs: usize, env: &(dyn Fn(&
     for n in &stale {
         stamps.remove(n);
     }
-    // biggest first: better packing (stable, as Python's sort)
-    stale.sort_by_key(|n| std::cmp::Reverse(fs::metadata(c.src(n)).map(|m| m.len()).unwrap_or(0)));
+    // biggest code files first, data-only tables last: better packing across workers
+    stale.sort_by_key(|n| (is_data_only(n), std::cmp::Reverse(fs::metadata(c.src(n)).map(|m| m.len()).unwrap_or(0))));
     log(format!(
         "{} of {} C files to compile ({} up to date; headers: {}; {} prototype(s) removed or changed in funcs.h) after {:.1}s",
         stale.len(),
@@ -593,13 +614,21 @@ mod tests {
     #[test]
     fn lifted_flags_unchanged() {
         // these strings are in every player's _stamps.json hash
-        let linux = ["-ffp-contract=off", "-w", "-fno-strict-aliasing", "-mcx16", "-fPIC", "-Dinline=inline __attribute__((always_inline))"];
+        let linux = [
+            "-ffp-contract=off",
+            "-w",
+            "-fno-strict-aliasing",
+            "-fno-slp-vectorize",
+            "-mcx16",
+            "-fPIC",
+            "-Dinline=inline __attribute__((always_inline))",
+        ];
         // Linux is always this PC's own processor (Target::cpu)
         let mut here = linux;
-        here[3] = if cfg!(target_arch = "aarch64") { "-mno-outline-atomics" } else { "-mcx16" };
+        here[4] = if cfg!(target_arch = "aarch64") { "-mno-outline-atomics" } else { "-mcx16" };
         assert_eq!(lifted_flags(Target::Linux), here);
-        assert_eq!(lifted_flags(Target::Windows), [&linux[..4], &linux[5..]].concat());
-        assert_eq!(lifted_flags(Target::MacOS), [&linux[..3], &linux[4..]].concat());
+        assert_eq!(lifted_flags(Target::Windows), [&linux[..5], &linux[6..]].concat());
+        assert_eq!(lifted_flags(Target::MacOS), [&linux[..4], &linux[5..]].concat());
     }
 
     #[test]

@@ -143,7 +143,6 @@ L_7500005014: { fl_out(c, &fl); return; }
 
 static void f_7500005098(Ctx *c) {
   c->fn = (SDK_BASE + 0x00005098ULL);
-  RcFlags fl = {c->N, c->Z, c->C, c->V};
 L_7500005098: c->x[8] = (uint64_t)(0x6c73ULL);
 L_750000509c: { uint64_t s = c->x[1]; uint64_t bot = (0 & ~0xffffffffffffffffULL) | (ror64(s, 14) & 0xffffffffffffffffULL); uint64_t top = 0; c->x[9] = (uint64_t)((top & ~0x3ffffffffffffULL) | (bot & 0x3ffffffffffffULL)); }
 L_75000050a0: c->x[11] = (uint64_t)(f2s64(trunc((double)c->v[0].df[0])));
@@ -176,27 +175,26 @@ L_7500005108: c->x[9] = (uint64_t)(c->x[10] ^ (c->x[9] << 4));
 L_750000510c: c->x[8] = (uint64_t)(c->x[9] ^ c->x[8]);
 L_7500005110: c->x[9] = (uint64_t)(c->x[12] + c->x[11]);
 L_7500005114: c->x[0] = (uint64_t)(c->x[9] + c->x[8]);
-L_7500005118: { fl_out(c, &fl); return; }
-  fl_out(c, &fl); return;
+L_7500005118: return;
+  return;
 }
 
 static void f_750001102c(Ctx *c) {
   c->fn = (SDK_BASE + 0x0001102cULL);
-  RcFlags fl = {c->N, c->Z, c->C, c->V};
 L_750001102c: { c->x[31] += (uint64_t)-32LL; uint64_t a = c->x[31] + (uint64_t)0LL; wr64(a, c->x[29]); wr64(a + 8, c->x[30]);  }
 L_7500011030: {  uint64_t a = c->x[31] + 16ULL; wr64(a, c->x[19]);  }
 L_7500011034: c->x[29] = (uint64_t)(c->x[31] + 0ULL);
 L_7500011038: c->x[19] = (uint32_t)(0U | (uint32_t)c->x[0]);
 L_750001103c: c->x[0] = (uint32_t)((uint32_t)c->x[0] + 1ULL);
-L_7500011040: c->x[30] = (SDK_BASE + 0x00011044ULL); fl_out(c, &fl); sdk_host_call(c, 1); fl_in(c, &fl);
+L_7500011040: c->x[30] = (SDK_BASE + 0x00011044ULL); sdk_host_call(c, 1);
 L_7500011044: c->x[0] = (uint32_t)((uint32_t)c->x[19] - 1ULL);
-L_7500011048: c->x[30] = (SDK_BASE + 0x0001104cULL); fl_out(c, &fl); sdk_host_call(c, 1); fl_in(c, &fl);
+L_7500011048: c->x[30] = (SDK_BASE + 0x0001104cULL); sdk_host_call(c, 1);
 L_750001104c: c->x[8] = (uint32_t)((uint32_t)c->x[19] + ((uint32_t)c->x[19] << 1));
 L_7500011050: { uint32_t s = (uint32_t)c->x[8]; uint32_t bot = (0 & ~0xfffffffeULL) | (ror32(s, 31) & 0xfffffffeULL); uint32_t top = 0; c->x[0] = (uint32_t)((top & ~0xffffffffULL) | (bot & 0xffffffffULL)); }
 L_7500011054: {  uint64_t a = c->x[31] + 16ULL; c->x[19] = (uint64_t)(rd64(a));  }
 L_7500011058: {  uint64_t a = c->x[31] + (uint64_t)0LL; uint64_t t1 = rd64(a), t2 = rd64(a + 8); c->x[29] = (uint64_t)(t1); c->x[30] = (uint64_t)(t2); c->x[31] += (uint64_t)32LL; }
-L_750001105c: { fl_out(c, &fl); return; }
-  fl_out(c, &fl); return;
+L_750001105c: return;
+  return;
 }
 
 static void f_7500000028(Ctx *c) {
@@ -418,38 +416,34 @@ L_75000010a0: { fl_out(c, &fl); return; }
 
 static void f_7500011324(Ctx *c) {
   c->fn = (SDK_BASE + 0x00011324ULL);
-  RcFlags fl = {c->N, c->Z, c->C, c->V};
 L_7500011324: c->x[0] = (uint32_t)(0x7ULL);
-L_7500011328: { fl_out(c, &fl); return; }
-  fl_out(c, &fl); return;
+L_7500011328: return;
+  return;
 }
 
 static void f_750001134c(Ctx *c) {
   c->fn = (SDK_BASE + 0x0001134cULL);
-  RcFlags fl = {c->N, c->Z, c->C, c->V};
 L_750001134c: { c->x[31] += (uint64_t)-16LL; uint64_t a = c->x[31] + (uint64_t)0LL; wr64(a, c->x[29]); wr64(a + 8, c->x[30]);  }
 L_7500011350: c->x[29] = (uint64_t)(c->x[31] + 0ULL);
-L_7500011354: c->x[30] = (SDK_BASE + 0x00011358ULL); fl_out(c, &fl); f_7500011364(c); fl_in(c, &fl);
+L_7500011354: c->x[30] = (SDK_BASE + 0x00011358ULL); f_7500011364(c);
 L_7500011358: c->x[0] = (uint64_t)(c->x[0] + 256ULL);
 L_750001135c: {  uint64_t a = c->x[31] + (uint64_t)0LL; uint64_t t1 = rd64(a), t2 = rd64(a + 8); c->x[29] = (uint64_t)(t1); c->x[30] = (uint64_t)(t2); c->x[31] += (uint64_t)16LL; }
-L_7500011360: { fl_out(c, &fl); return; }
-  fl_out(c, &fl); return;
+L_7500011360: return;
+  return;
 }
 
 static void f_7500011384(Ctx *c) {
   c->fn = (SDK_BASE + 0x00011384ULL);
-  RcFlags fl = {c->N, c->Z, c->C, c->V};
 L_7500011384: {  uint64_t a = c->x[0] + 0ULL; c->x[0] = (uint64_t)(rd64(a));  }
-L_7500011388: { fl_out(c, &fl); return; }
-  fl_out(c, &fl); return;
+L_7500011388: return;
+  return;
 }
 
 static void f_750001136c(Ctx *c) {
   c->fn = (SDK_BASE + 0x0001136cULL);
-  RcFlags fl = {c->N, c->Z, c->C, c->V};
 L_750001136c: c->x[0] = (uint32_t)(0x12bULL);
-L_7500011370: { fl_out(c, &fl); return; }
-  fl_out(c, &fl); return;
+L_7500011370: return;
+  return;
 }
 
 static void f_750000f558(Ctx *c) {
@@ -543,32 +537,30 @@ L_750000f6a0: { fl_out(c, &fl); return; }
 
 static void f_7500000654(Ctx *c) {
   c->fn = (SDK_BASE + 0x00000654ULL);
-  RcFlags fl = {c->N, c->Z, c->C, c->V};
 L_7500000654: { c->x[31] += (uint64_t)-16LL; uint64_t a = c->x[31] + (uint64_t)0LL; wr64(a, c->x[29]); wr64(a + 8, c->x[30]);  }
 L_7500000658: c->x[29] = (uint64_t)(c->x[31] + 0ULL);
-L_750000065c: c->x[30] = (SDK_BASE + 0x00000660ULL); fl_out(c, &fl); sdk_host_call(c, 4); fl_in(c, &fl);
-L_7500000660: c->x[30] = (SDK_BASE + 0x00000664ULL); fl_out(c, &fl); sdk_host_call(c, 9); fl_in(c, &fl);
-  fl_out(c, &fl); f_7500000664(c); return;
+L_750000065c: c->x[30] = (SDK_BASE + 0x00000660ULL); sdk_host_call(c, 4);
+L_7500000660: c->x[30] = (SDK_BASE + 0x00000664ULL); sdk_host_call(c, 9);
+  f_7500000664(c); return;
 }
 
 static void f_750000056c(Ctx *c) {
   c->fn = (SDK_BASE + 0x0000056cULL);
-  RcFlags fl = {c->N, c->Z, c->C, c->V};
 L_750000056c: { c->x[31] += (uint64_t)-32LL; uint64_t a = c->x[31] + (uint64_t)0LL; wr64(a, c->x[29]); wr64(a + 8, c->x[30]);  }
 L_7500000570: {  uint64_t a = c->x[31] + (uint64_t)16LL; wr64(a, c->x[20]); wr64(a + 8, c->x[19]);  }
 L_7500000574: c->x[29] = (uint64_t)(c->x[31] + 0ULL);
 L_7500000578: c->x[19] = (uint32_t)(0U | (uint32_t)c->x[0]);
-L_750000057c: c->x[30] = (SDK_BASE + 0x00000580ULL); fl_out(c, &fl); sdk_host_call(c, 0); fl_in(c, &fl);
+L_750000057c: c->x[30] = (SDK_BASE + 0x00000580ULL); sdk_host_call(c, 0);
 L_7500000580: c->x[20] = (uint32_t)(0U | (uint32_t)c->x[0]);
 L_7500000584: c->x[0] = (uint32_t)(0U | (uint32_t)c->x[19]);
-L_7500000588: c->x[30] = (SDK_BASE + 0x0000058cULL); fl_out(c, &fl); sdk_host_call(c, 1); fl_in(c, &fl);
+L_7500000588: c->x[30] = (SDK_BASE + 0x0000058cULL); sdk_host_call(c, 1);
 L_750000058c: c->x[0] = (uint32_t)((uint32_t)c->x[20] + (uint32_t)c->x[19]);
 L_7500000590: {  uint64_t a = c->x[31] + (uint64_t)16LL; uint64_t t1 = rd64(a), t2 = rd64(a + 8); c->x[20] = (uint64_t)(t1); c->x[19] = (uint64_t)(t2);  }
 L_7500000594: {  uint64_t a = c->x[31] + (uint64_t)0LL; uint64_t t1 = rd64(a), t2 = rd64(a + 8); c->x[29] = (uint64_t)(t1); c->x[30] = (uint64_t)(t2); c->x[31] += (uint64_t)32LL; }
-L_7500000598: { fl_out(c, &fl); return; }
-L_750000059c: c->x[30] = (SDK_BASE + 0x000005a0ULL); fl_out(c, &fl); f_7500000654(c); fl_in(c, &fl);
-L_75000005a0: c->x[30] = (SDK_BASE + 0x000005a4ULL); fl_out(c, &fl); f_7500000654(c); fl_in(c, &fl);
-  fl_out(c, &fl); f_75000005a4(c); return;
+L_7500000598: return;
+L_750000059c: c->x[30] = (SDK_BASE + 0x000005a0ULL); f_7500000654(c);
+L_75000005a0: c->x[30] = (SDK_BASE + 0x000005a4ULL); f_7500000654(c);
+  f_75000005a4(c); return;
 }
 
 static void f_7500011060(Ctx *c) {
@@ -757,10 +749,9 @@ L_7500000ffc: c->x[11] = (uint64_t)(f2s64(trunc((double)c->v[10].df[0])));
 
 static void f_7500011364(Ctx *c) {
   c->fn = (SDK_BASE + 0x00011364ULL);
-  RcFlags fl = {c->N, c->Z, c->C, c->V};
 L_7500011364: { uint64_t s = c->x[0]; uint64_t bot = (0 & ~0xfffffffffffffffcULL) | (ror64(s, 62) & 0xfffffffffffffffcULL); uint64_t top = 0; c->x[0] = (uint64_t)((top & ~0xffffffffffffffffULL) | (bot & 0xffffffffffffffffULL)); }
-L_7500011368: { fl_out(c, &fl); return; }
-  fl_out(c, &fl); return;
+L_7500011368: return;
+  return;
 }
 
 static void f_7500000664(Ctx *c) {

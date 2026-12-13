@@ -8,13 +8,15 @@
 static inline float fnan32(float r) {
     uint32_t b;
     memcpy(&b, &r, 4);
-    if (b == 0xffc00000u) { b = 0x7fc00000u; memcpy(&r, &b, 4); }
+    b ^= (uint32_t)(b == 0xffc00000u) << 31;
+    memcpy(&r, &b, 4);
     return r;
 }
 static inline double fnan64(double r) {
     uint64_t b;
     memcpy(&b, &r, 8);
-    if (b == 0xfff8000000000000ull) { b = 0x7ff8000000000000ull; memcpy(&r, &b, 8); }
+    b ^= (uint64_t)(b == 0xfff8000000000000ull) << 63;
+    memcpy(&r, &b, 8);
     return r;
 }
 
