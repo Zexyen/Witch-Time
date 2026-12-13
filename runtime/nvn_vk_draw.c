@@ -5416,7 +5416,9 @@ static int draw_prepare(unsigned prim) {
     }
     MvPrep mvq;                                    /* [witchtime] motion vectors: the pre-pass's object constants kept; last frame's into the ring for the velocity pass */
     int mv = fsr_mv_prepare(vs, tess, &mvq);
-    if (need_war && cb_prebar_mode() > 0) {        /* [issue 398] WAR barrier before a storing draw overwrites a CB that earlier commands read */
+    static int war_draw = -1;                      /* it ends the pass: Shibuya's depth pre-pass, which stores to light lists the pass also reads, became ~17 passes a frame (+88 % GPU there, the v0.24 Steam Deck slowdown). v0.19 ran without it; old Intel Windows needs it (issue 398). WT_VK_DRAWWAR=1/0 forces */
+    if (war_draw < 0) { const char *e = getenv("WT_VK_DRAWWAR"); war_draw = e && e[0] ? atoi(e) != 0 : D.intel_old; if (e && e[0]) printf("nvn_vk: storing-draw WAR barrier: %s (WT_VK_DRAWWAR)\n", war_draw ? "on" : "off"); }
+    if (need_war && war_draw && cb_prebar_mode() > 0) {      /* [issue 398] WAR barrier before a storing draw overwrites a CB that earlier commands read */
         pass_end(); cmd_begin();
         VkMemoryBarrier mb = {VK_STRUCTURE_TYPE_MEMORY_BARRIER};
         mb.srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT; mb.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
