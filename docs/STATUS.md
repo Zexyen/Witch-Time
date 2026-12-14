@@ -1331,7 +1331,11 @@ not changed; it is to be retired).
   converted sites at every rate (no-op at steady 60; `fps_cf` and `fps_ci` clear carry on reaching 0). `frame_rate`
   accepts `30 .. 960` (`30` and `40` added to PC settings, Options, launcher and `recomplauncher.json`): at `30`,
   30 fps-mode scenes keep the console's native 2-pass mode; at `31 .. 59`, they run at `frame_rate` (`eva142` stays at
-  30 Hz). Measured in `p100_GomoraSlider1` (10 s ride displacement, Linux, RADV, vsync = clock): 1014 units at 60 fps
+  30 Hz). A machine that cannot hold 30 fps in such a scene takes the 2-pass mode by itself at any `frame_rate` (#421,
+  `scene_two_steps` in runtime/scene_step.h: 8 frames in a row of 31.7 ms and up switch it on, 2 faster ones off; the log says
+  `fixed-step clock: below 30 fps, two logic steps a frame`), so a logic step stays near the console's 16.7 ms instead of
+  one of 37-63 ms, which made loose objects shake and dialogue trail its sound. `WT_TEST_FRAME_MS=<ms>` (test only) holds
+  every frame that long to try it on a fast machine. Measured in `p100_GomoraSlider1` (10 s ride displacement, Linux, RADV, vsync = clock): 1014 units at 60 fps
   (`step = 1.00`), 986 at 30 cap (`step = 2.02`), 983 at 40 cap (`step = 1.50`), 994 at simulated ~19.5 fps
   (`step = 2.94`, previously clamped to 2.0), and 883 at simulated 15.0 fps (`step = 3.93`, frames over 66.7 ms hit the
   4.0 ceiling); zero errors.

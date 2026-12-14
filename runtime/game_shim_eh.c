@@ -885,12 +885,27 @@ void h_frame_clock(Ctx *c) {
     uint64_t obj = c->x[0];
     g_clock_ctx = c;
     keep_movie_flag(c);
+    {   /* [witchtime] TEST ONLY: WT_TEST_FRAME_MS=<ms> spins that long every frame: a slow machine's frame rate (#421) */
+        static int ms = -1;
+        if (ms < 0) { const char *e = getenv("WT_TEST_FRAME_MS"); ms = e ? atoi(e) : 0; }
+        if (ms > 0) {                              /* a spin: no sleep call is common to both platforms here */
+            struct timespec a, b; timespec_get(&a, TIME_UTC);
+            do timespec_get(&b, TIME_UTC); while ((b.tv_sec - a.tv_sec) * 1000.0 + (b.tv_nsec - a.tv_nsec) / 1e6 < ms);
+        }
+    }
     test_witch_time(c);
     int fixed = (uint32_t)c->x[1] == 0, ride = state_flags() & 0x10000;
     int rate = pace_rate(), below = rate > 0 && rate < 60;
     g_exact = fixed && ride && scene_playing(0xa142);
     /* s0 is 4.0 in the game's mode 2; at frame_rate <= 30 (or eva142 below 60) keep the console's 2-pass 30 Hz mode */
-    g_one_pass = fixed && c->v[0].f[0] == 1.0f && (rate > 0 && rate <= 30 ? 0 : g_exact ? !below : (!cutscene_30() || uncap_on() || below || ride));
+    static int two, slow_run, told;                /* the machine is below 30 fps: two logic steps a frame (#421, scene_step.h); never changed between the two kinds of a pair */
+    float last_ms; memcpy(&last_ms, (void *)(uintptr_t)(obj + 0xf0), 4);      /* the frame before the last one's length: the call below stores the last one's */
+    if (!(fixed && c->v[0].f[0] == 1.0f)) two = slow_run = 0;      /* only a scene's own frames count: a loading screen's are 66 ms on any machine */
+    else if (!g_half && last_ms > 0.0f) {
+        int was = two;
+        if (scene_two_steps(&two, &slow_run, last_ms / (1000.0f / 30.0f)) != was && told++ < 20) { printf("fixed-step clock: %s (frame %.1f ms)\n", two ? "below 30 fps, two logic steps a frame" : "one logic step a frame again", last_ms); fflush(stdout); }
+    }
+    g_one_pass = fixed && c->v[0].f[0] == 1.0f && (rate > 0 && rate <= 30 ? 0 : g_exact ? !below : two ? 0 : (!cutscene_30() || uncap_on() || below || ride));
     float old_carry = 0.0f;
     if (!fixed) memcpy(&old_carry, (void *)(uintptr_t)(obj + 0xe4), 4);
     f_7100c1f600(c);
