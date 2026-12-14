@@ -145,10 +145,12 @@ static void vkd_device_info(VkDeviceCreateInfo *di, const VkExtensionProperties 
     const char *eds3e = getenv("WT_VK_EDS3");
     int eds3_want = eds3e && eds3e[0] ? atoi(eds3e) != 0 : !intel_igpu;
     if (eds3_want) { EXT(has_eds3, "VK_EXT_extended_dynamic_state3", eds3, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_3_FEATURES_EXT) }
-    /* session 9: graphics pipeline libraries (nvn_vk_m4.c "graphics pipeline libraries"): the stage pair is compiled at loading
-     * without the pass formats, a draw only LINKS. WT_VK_GPL=1 turns it on (needs extended dynamic state 3 as well). */
+    /* session 9: graphics pipeline libraries (nvn_vk_m4.c "graphics pipeline libraries"): stages are compiled at loading
+     * without the pass formats, a draw only LINKS. Mode 2 (stage libraries) also works without extended dynamic state 3
+     * (blend / write-mask / multisample state moves into the fragment output library, depth clamp into the vertex library). */
     D.ext_gpl = has_name(dext, ndext, "VK_EXT_graphics_pipeline_library") && has_name(dext, ndext, "VK_KHR_pipeline_library"); D.ext_so = has_name(dext, ndext, "VK_EXT_shader_object");
-    if (D.ext_gpl && vk_gpl_mode() && !D.use_rp && eds3_want) { D.exts[D.next++] = "VK_KHR_pipeline_library"; EXT(has_gpl, "VK_EXT_graphics_pipeline_library", gpl, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_GRAPHICS_PIPELINE_LIBRARY_FEATURES_EXT) }
+    int gpl_m = vk_gpl_mode();
+    if (D.ext_gpl && !D.use_rp && (gpl_m >= 2 || (gpl_m == 1 && eds3_want))) { D.exts[D.next++] = "VK_KHR_pipeline_library"; EXT(has_gpl, "VK_EXT_graphics_pipeline_library", gpl, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_GRAPHICS_PIPELINE_LIBRARY_FEATURES_EXT) }
     EXT(has_fault, "VK_EXT_device_fault", fault, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FAULT_FEATURES_EXT)      /* [issue 140] a lost device says what faulted (fault_dump) */
 #undef EXT
     {   /* [issue 26] WT_VK_CHECKPOINTS=1: draw / dispatch records on any driver (ckpt, ckpt_stuck); NVIDIA's diagnostic checkpoints where the driver has them */
@@ -178,19 +180,19 @@ static void vkd_device_info(VkDeviceCreateInfo *di, const VkExtensionProperties 
     printf("nvn_vk: extended dynamic state 3 (blend enable / equation / write mask, polygon mode, alpha to coverage, sample mask, depth clamp dynamic = not in the pipeline key): %s%s\n",
            D.has_eds3 ? "yes" : "no",
            D.has_eds3 ? "" : eds3e && eds3e[0] && !atoi(eds3e) ? " (WT_VK_EDS3=0)" : !eds3_want && intel_igpu ? " (disabled by default on Intel integrated Windows drivers, issue 330; WT_VK_EDS3=1 enables it)" : "");
-    D.has_gpl = D.has_gpl && D.gpl.graphicsPipelineLibrary && D.has_eds3 && D.has_vids && !D.use_rp;
+    D.has_gpl = D.has_gpl && D.gpl.graphicsPipelineLibrary && D.has_vids && !D.use_rp && (D.has_eds3 || gpl_m >= 2);
     printf("nvn_vk: driver support for pipelines without a hold: VK_EXT_graphics_pipeline_library %s, VK_EXT_shader_object %s, extended dynamic state 3 (all seven states) %s, vertex input dynamic state %s | pipeline libraries in use: %s\n",
            D.ext_gpl ? "yes" : "NO", D.ext_so ? "yes" : "NO", D.has_eds3 ? "yes" : "NO", D.has_vids ? "yes" : "NO", D.has_gpl ? "YES" : "no");
     {   /* [issue 50] the driver and its branch. AMD's Windows driver for RDNA 2 and older (driverInfo "(AMD proprietary shader compiler)";
          * Polaris and Vega get no other) applies alpha to coverage while the dynamic state says off: an RX 580 drew a dithered,
          * washed-out world without Bayonetta's body, and RX 470 / 570 / 580 / 590 did the same in another recomp until it took alpha
-         * to coverage out of the dynamic state. Here it goes into the pipeline key on that branch's whole-pipeline path, as on a GPU
-         * without extended dynamic state 3. WT_VK_DYN_A2C=0 / 1 forces either way on whole pipelines. */
+         * to coverage out of the dynamic state. Here it goes into the pipeline key (and fragment output library) on that branch, as on a GPU
+         * without extended dynamic state 3. WT_VK_DYN_A2C=0 / 1 forces either way. */
         const char *e = getenv("WT_VK_DYN_A2C");
         int amd_sc = D.drv.driverID == VK_DRIVER_ID_AMD_PROPRIETARY && strstr(D.drv.driverInfo, "shader compiler") != NULL;
-        D.dyn_a2c = D.has_eds3 && (D.has_gpl || (e && e[0] ? atoi(e) != 0 : !(amd_sc || intel_old)));      /* the libraries hold no alpha to coverage: always dynamic with them */
+        D.dyn_a2c = D.has_eds3 && (e && e[0] ? atoi(e) != 0 : !(amd_sc || intel_old));
         printf("nvn_vk: driver: %s, %s (id %d); alpha to coverage: %s\n", D.drv.driverName, D.drv.driverInfo, (int)D.drv.driverID,
-               !D.has_eds3 ? "in the pipeline key" : D.dyn_a2c ? (e && e[0] && !atoi(e) && D.has_gpl ? "dynamic state (WT_VK_DYN_A2C=0 needs whole pipelines: WT_VK_GPL=0)" : "dynamic state") : e && e[0] ? "in the pipeline key (WT_VK_DYN_A2C=0)" : amd_sc ? "in the pipeline key: AMD's driver for RDNA 2 and older applies it while the dynamic state says off (issue 50)" : "in the pipeline key: Intel Windows driver below 101.5000 (issue 55)");
+               !D.has_eds3 ? "in the pipeline key" : D.dyn_a2c ? "dynamic state" : e && e[0] ? "in the pipeline key (WT_VK_DYN_A2C=0)" : amd_sc ? "in the pipeline key: AMD's driver for RDNA 2 and older applies it while the dynamic state says off (issue 50)" : "in the pipeline key: Intel Windows driver below 101.5000 (issue 55)");
     }
     printf("nvn_vk: render passes: %s%s\n", D.use_rp ? "VkRenderPass / VkFramebuffer" : "dynamic rendering (vkCmdBeginRendering)",
            rpe && rpe[0] ? (D.use_rp ? " (WT_VK_RENDERPASS=1)" : " (WT_VK_RENDERPASS=0)") : !D.f13.dynamicRendering ? " (device lacks dynamicRendering)" : intel_old ? " (Intel Windows driver below 101.5000: avoids igvk64.dll crash in vkCmdBeginRendering, issue 55; WT_VK_RENDERPASS=0 forces dynamic rendering)" : "");
@@ -198,9 +200,9 @@ static void vkd_device_info(VkDeviceCreateInfo *di, const VkExtensionProperties 
     {   const char *e = getenv("WT_VK_GPL");
         int m = vk_gpl_mode();
         printf("nvn_vk_path: %s: %s (WT_VK_GPL %s; default %d; WT_VK_GPL=0 is the switch back to whole pipelines)\n",
-               D.has_gpl && m >= 2 ? "STAGE LIBRARIES + preparation + loading barrier (a draw links, nothing is compiled in a fight)" : D.has_gpl ? "PAIR LIBRARIES (WT_VK_GPL=1, a measurement mode)" : "WHOLE PIPELINES (made by the workers from the list of earlier runs; a first use can hold a frame)",
-               D.use_rp ? "VkRenderPass fallback uses whole pipelines" : !m ? (e ? "turned off by WT_VK_GPL=0" : "off by default in this build") : D.has_gpl ? (e ? "asked for by WT_VK_GPL" : "the default: the driver has VK_EXT_graphics_pipeline_library, extended dynamic state 3 and dynamic vertex input") :
-               !eds3_want && intel_igpu ? "extended dynamic state 3 disabled on Intel integrated Windows drivers (issue 330): fallen back" : !D.ext_gpl ? "the driver has NO VK_EXT_graphics_pipeline_library: fallen back" : "the driver lacks extended dynamic state 3 or dynamic vertex input: fallen back", e ? e : "not set", VK_GPL_DEFAULT);
+               D.has_gpl && m >= 2 ? (D.has_eds3 ? "STAGE LIBRARIES + preparation + loading barrier (a draw links, nothing is compiled in a fight)" : "STAGE LIBRARIES (static blend/depth-clamp) + preparation + loading barrier (a draw links, nothing is compiled in a fight)") : D.has_gpl ? "PAIR LIBRARIES (WT_VK_GPL=1, a measurement mode)" : "WHOLE PIPELINES (made by the workers from the list of earlier runs; a first use can hold a frame)",
+               D.use_rp ? "VkRenderPass fallback uses whole pipelines" : !m ? (e ? "turned off by WT_VK_GPL=0" : "off by default in this build") : D.has_gpl ? (e ? "asked for by WT_VK_GPL" : D.has_eds3 ? "the default: the driver has VK_EXT_graphics_pipeline_library, extended dynamic state 3 and dynamic vertex input" : "the default: the driver has VK_EXT_graphics_pipeline_library and dynamic vertex input (without extended dynamic state 3)") :
+               !D.ext_gpl ? "the driver has NO VK_EXT_graphics_pipeline_library: fallen back" : !D.has_vids ? "the driver lacks dynamic vertex input: fallen back" : "WT_VK_GPL=1 requires extended dynamic state 3: fallen back", e ? e : "not set", VK_GPL_DEFAULT);
     }
     if (getenv("WT_VK_NOINT64")) D.f2.features.shaderInt64 = 0;      /* [witchtime] TEST ONLY: the translation for a GPU without it (Adreno), on any GPU */
     if (!D.f13.synchronization2) vkd_fail("the device lacks synchronization2");

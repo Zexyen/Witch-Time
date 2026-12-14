@@ -22,7 +22,7 @@ typedef struct VStage {
     uint32_t local[3];
     VSmp smp[64];
     VkShaderModule mod; struct VStage *next, *next_h;
-    VkPipeline lib, lib2; volatile LONG lib_state, lib2_state;      /* session 9 (WT_VK_GPL=2): the stage's pipeline library; lib2: a vertex stage with the empty fragment shader state */
+    VkPipeline lib[2], lib2[2]; volatile LONG lib_state[2], lib2_state[2];      /* session 9 (WT_VK_GPL=2): the stage's pipeline library (index = depthClampEnable when !has_eds3, 0 otherwise); lib2: vertex stage with empty fragment shader state */
     uint32_t vlay;                                 /* finding 116, a GPU without dynamic vertex input: the vertex layout this vertex stage was last drawn with (predictions take it) */
     uint16_t img_fmt[8]; uint8_t img_type[8];      /* [witchtime] storage image k: the shader's typed format (GL internal format, 0 = the texture's own) and its type (MxOut) */
     volatile LONG warm;                            /* [witchtime] a pipeline was made with this stage: the driver has compiled it (warm_main) */
@@ -814,7 +814,8 @@ static void fb_note(int kind, const FbRec *f, LONG64 ticks) {
                                                 !valid ? "no feedback from the driver" : hit ? "pipeline cache HIT" : "COMPILED NOW (not in the pipeline cache)", (double)ticks * 1000.0 / (double)fq.QuadPart, (double)f->duration / 1e6);
     }
 }
-static struct { PKey k; VkPipeline lib; } g_olib[128];
+typedef struct OLib { PKey k; VkPipeline lib; struct OLib *next; } OLib;
+static OLib *g_olib[256];
 static int g_nolib;
 static VkPipeline g_vilib[3];
 static LONG64 g_gpl_made, g_gpl_made_tk, g_gpl_draw, g_gpl_draw_tk, g_gpl_draw_max, g_gpl_wait, g_gpl_wait_tk, g_gpl_link, g_gpl_link_tk, g_gpl_link_max, g_gpl_dlink, g_gpl_dlink_tk, g_gpl_dlink_max, g_gpl_dlink_fight;
@@ -972,17 +973,51 @@ static VkPipeline gpl_vilib(int topo_class) {
 }
 static VkPipeline gpl_olib(const PKey *k0) {
     PKey k = *k0;
-    k.vs = k.fs = 0; k.topo_class = 0;
+    k.vs = k.fs = 0; k.topo_class = 0; k.poly = 0; k.dclamp = 0;
+    k.pad[0] = k.pad[1] = k.pad[2] = 0;
+    if (D.has_eds3) {
+        k.chanmask = 0; k.sample_mask = 0; k.blend_on = 0;
+        memset(k.blend, 0, sizeof k.blend);
+    } else if (k.ncolor == 0) {
+        k.chanmask = 0; k.blend_on = 0;
+        memset(k.blend, 0, sizeof k.blend);
+    } else {
+        if (k.ncolor < 8) k.chanmask &= (1u << (k.ncolor * 4)) - 1u;
+        k.blend_on &= (uint8_t)((1u << k.ncolor) - 1u);
+        for (int c = 0; c < 8; c++) {
+            if (c >= k.ncolor || !(k.blend_on >> c & 1)) memset(k.blend[c], 0, sizeof k.blend[c]);
+            else k.blend[c][6] = k.blend[c][7] = 0;
+        }
+    }
+    if (D.dyn_a2c) k.a2c = 0;
+    unsigned h = (unsigned)fnv(0xcbf29ce484222325ULL, &k, sizeof k) & 255u;
     EnterCriticalSection(&g_gpl_lock);
-    int i;
-    for (i = 0; i < g_nolib; i++) if (!memcmp(&g_olib[i].k, &k, sizeof k)) break;
-    if (i == g_nolib) {
-        if (g_nolib == 128) vkd_fail("more than 128 pass signatures (fragment output libraries)");
+    OLib *o;
+    for (o = g_olib[h]; o; o = o->next) if (!memcmp(&o->k, &k, sizeof k)) break;
+    if (!o) {
         VkPipelineMultisampleStateCreateInfo ms; VkSampleMask smask;
         gpl_ms(&ms, &smask, k.samples, k.sshade);
+        if (!D.has_eds3) smask = k.sample_mask;
+        if (!D.dyn_a2c) ms.alphaToCoverageEnable = k.a2c ? VK_TRUE : VK_FALSE;
         VkPipelineColorBlendAttachmentState ba[8];
         memset(ba, 0, sizeof ba);
-        for (int c = 0; c < k.ncolor; c++) { ba[c].colorWriteMask = 15; ba[c].srcColorBlendFactor = ba[c].srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE; ba[c].dstColorBlendFactor = ba[c].dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE; }      /* dynamic (extended dynamic state 3) */
+        for (int c = 0; c < k.ncolor; c++) {
+            if (D.has_eds3) {
+                ba[c].colorWriteMask = 15; ba[c].srcColorBlendFactor = ba[c].srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE; ba[c].dstColorBlendFactor = ba[c].dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE;      /* dynamic (extended dynamic state 3) */
+            } else {
+                const uint8_t *b = k.blend[c];
+                ba[c].blendEnable = (k.blend_on >> c) & 1; ba[c].colorWriteMask = (k.chanmask >> (c * 4)) & 15;
+                if (ba[c].blendEnable) {
+                    ba[c].srcColorBlendFactor = blend_factor(b[0]); ba[c].dstColorBlendFactor = blend_factor(b[1]);
+                    ba[c].srcAlphaBlendFactor = blend_factor(b[2]); ba[c].dstAlphaBlendFactor = blend_factor(b[3]);
+                    ba[c].colorBlendOp = blend_op(b[4]); ba[c].alphaBlendOp = blend_op(b[5]);
+                } else {
+                    ba[c].srcColorBlendFactor = ba[c].srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
+                    ba[c].dstColorBlendFactor = ba[c].dstAlphaBlendFactor = VK_BLEND_FACTOR_ZERO;
+                    ba[c].colorBlendOp = ba[c].alphaBlendOp = VK_BLEND_OP_ADD;
+                }
+            }
+        }
         VkPipelineColorBlendStateCreateInfo cb = {VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
         cb.attachmentCount = k.ncolor; cb.pAttachments = ba;
         if (k.logic != 3 && D.f2.features.logicOp) { cb.logicOpEnable = VK_TRUE; cb.logicOp = (VkLogicOp)(k.logic & 15); }
@@ -999,10 +1034,13 @@ static VkPipeline gpl_olib(const PKey *k0) {
         gl.pNext = &ri; gl.flags = VK_GRAPHICS_PIPELINE_LIBRARY_FRAGMENT_OUTPUT_INTERFACE_BIT_EXT;
         VkGraphicsPipelineCreateInfo gi = {VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
         gi.pNext = &gl; gi.flags = VK_PIPELINE_CREATE_LIBRARY_BIT_KHR | VK_PIPELINE_CREATE_RETAIN_LINK_TIME_OPTIMIZATION_INFO_BIT_EXT; gi.pMultisampleState = &ms; gi.pColorBlendState = &cb; gi.pDynamicState = &dy;
-        VKC(vkCreateGraphicsPipelines(V.device, NULL, 1, &gi, NULL, &g_olib[i].lib));
-        g_olib[i].k = k; g_nolib++;
+        VkPipeline lib = VK_NULL_HANDLE;
+        VKC(vkCreateGraphicsPipelines(V.device, NULL, 1, &gi, NULL, &lib));
+        o = malloc(sizeof *o);
+        o->k = k; o->lib = lib; o->next = g_olib[h]; g_olib[h] = o;
+        g_nolib++;
     }
-    VkPipeline p = g_olib[i].lib;
+    VkPipeline p = o->lib;
     LeaveCriticalSection(&g_gpl_lock);
     return p;
 }
@@ -1048,10 +1086,13 @@ static void gpl_universal(void) {
 }
 static int gpl_opt_on(void);
 static int stage_fits_universal(const VStage *v) { for (int i = 0; i < v->nsmp; i++) { unsigned b = v->smp[i].binding; if (b >= 240) b -= 240; if (b >= 80 || b % 40u >= 32) return 0; } return 1; }      /* texture units 0..31 only */
-/* Any thread, no lock held: the library of one stage (alone: a vertex stage that is drawn without a fragment stage). */
-static VkPipeline stagelib_ensure(VStage *v, int alone, int *how) {
-    VkPipeline *lib = alone ? &v->lib2 : &v->lib;
-    volatile LONG *state = alone ? &v->lib2_state : &v->lib_state;
+/* Any thread, no lock held: the library of one stage (alone: a vertex stage that is drawn without a fragment stage;
+ * dclamp: depthClampEnable for a vertex stage when extended dynamic state 3 is off). */
+static VkPipeline stagelib_ensure(VStage *v, int alone, int dclamp, int *how) {
+    int isfs = v->stage == 1;
+    int dc = (!D.has_eds3 && !isfs && dclamp && D.f2.features.depthClamp) ? 1 : 0;
+    VkPipeline *lib = alone ? &v->lib2[dc] : &v->lib[dc];
+    volatile LONG *state = alone ? &v->lib2_state[dc] : &v->lib_state[dc];
     int mine = 0;
     LONG64 t0 = tk();
     *how = 0;
@@ -1062,7 +1103,6 @@ static VkPipeline stagelib_ensure(VStage *v, int alone, int *how) {
     LeaveCriticalSection(&g_sh_lock);
     if (!mine) { if (*how == 2) { InterlockedIncrement64(&g_gpl_wait); InterlockedAdd64(&g_gpl_wait_tk, tk() - t0); } return *lib; }
     *how = 1;
-    int isfs = v->stage == 1;
     VkPipelineShaderStageCreateInfo st = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};
     st.stage = isfs ? VK_SHADER_STAGE_FRAGMENT_BIT : VK_SHADER_STAGE_VERTEX_BIT; st.module = v->mod; st.pName = "main";
     VkPipelineViewportStateCreateInfo vp = {VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO};
@@ -1070,7 +1110,7 @@ static VkPipeline stagelib_ensure(VStage *v, int alone, int *how) {
     VkPipelineRasterizationProvokingVertexStateCreateInfoEXT pv = {VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_PROVOKING_VERTEX_STATE_CREATE_INFO_EXT};
     pv.provokingVertexMode = VK_PROVOKING_VERTEX_MODE_LAST_VERTEX_EXT;
     VkPipelineRasterizationStateCreateInfo rs = {VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO};
-    rs.polygonMode = VK_POLYGON_MODE_FILL; rs.lineWidth = 1.0f;
+    rs.polygonMode = VK_POLYGON_MODE_FILL; rs.depthClampEnable = dc ? VK_TRUE : VK_FALSE; rs.lineWidth = 1.0f;
     if (D.has_pv) rs.pNext = &pv;
     VkPipelineDepthStencilStateCreateInfo ds = {VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
     ds.maxDepthBounds = 1.0f;
@@ -1114,10 +1154,10 @@ static VkPipeline stagelib_ensure(VStage *v, int alone, int *how) {
     return *lib;
 }
 static void gpl_destroy(void) {
-    for (int i = 0; i < 4096; i++) for (VStage *v = g_vstage[i]; v; v = v->next) { if (v->lib) { vkDestroyPipeline(V.device, v->lib, NULL); v->lib = NULL; } if (v->lib2) { vkDestroyPipeline(V.device, v->lib2, NULL); v->lib2 = NULL; } }
+    for (int i = 0; i < 4096; i++) for (VStage *v = g_vstage[i]; v; v = v->next) for (int c = 0; c < 2; c++) { if (v->lib[c]) { vkDestroyPipeline(V.device, v->lib[c], NULL); v->lib[c] = NULL; } if (v->lib2[c]) { vkDestroyPipeline(V.device, v->lib2[c], NULL); v->lib2[c] = NULL; } }
     if (g_ulayout) { vkDestroyPipelineLayout(V.device, g_ulayout, NULL); vkDestroyDescriptorSetLayout(V.device, g_udl[0], NULL); vkDestroyDescriptorSetLayout(V.device, g_udl[1], NULL); g_ulayout = NULL; }
     for (int i = 0; i < 1024; i++) for (PairLib *l = g_plib[i], *n; l; l = n) { n = l->next; if (l->lib) vkDestroyPipeline(V.device, l->lib, NULL); if (l->layout) vkDestroyPipelineLayout(V.device, l->layout, NULL); for (int k = 0; k < 2; k++) if (l->dl[k]) vkDestroyDescriptorSetLayout(V.device, l->dl[k], NULL); free(l); g_plib[i] = NULL; }
-    for (int i = 0; i < g_nolib; i++) vkDestroyPipeline(V.device, g_olib[i].lib, NULL);
+    for (int i = 0; i < 256; i++) for (OLib *o = g_olib[i], *n; o; o = n) { n = o->next; vkDestroyPipeline(V.device, o->lib, NULL); free(o); g_olib[i] = NULL; }
     g_nolib = 0;
     for (int i = 0; i < 3; i++) if (g_vilib[i]) { vkDestroyPipeline(V.device, g_vilib[i], NULL); g_vilib[i] = NULL; }
 }
@@ -1146,9 +1186,10 @@ static void gpl_optimise(Pipe *p) {                /* a worker */
     LONG64 t0 = tk();
     int n = 0;
     VkPipeline libs[4], opt = NULL;
+    int dc = !D.has_eds3 && k->dclamp && D.f2.features.depthClamp;
     libs[n++] = gpl_vilib(k->topo_class < 3 ? k->topo_class : 2);
-    libs[n++] = p->fs ? p->vs->lib : p->vs->lib2;
-    if (p->fs) libs[n++] = p->fs->lib;
+    libs[n++] = p->fs ? p->vs->lib[dc] : p->vs->lib2[dc];
+    if (p->fs) libs[n++] = p->fs->lib[0];
     libs[n++] = gpl_olib(k);
     for (int i = 0; i < n; i++) if (!libs[i]) return;
     VkPipelineLibraryCreateInfoKHR pli = {VK_STRUCTURE_TYPE_PIPELINE_LIBRARY_CREATE_INFO_KHR};
@@ -1167,12 +1208,12 @@ static double pipe_build(Pipe *p) {
     const PKey *k = &p->k;
     VStage *vs = p->vs, *fs = p->fs;
     LONG64 t0 = tk();
-    if (!p->tcs && D.has_gpl && gpl_sep() && !k->sshade && stage_fits_universal(vs) && (!fs || stage_fits_universal(fs))) {      /* session 9, WT_VK_GPL=2: linked from one library per stage */
+    if (!p->tcs && D.has_gpl && gpl_sep() && !k->sshade && (D.has_eds3 || k->poly == 2) && stage_fits_universal(vs) && (!fs || stage_fits_universal(fs))) {      /* session 9, WT_VK_GPL=2: linked from one library per stage */
         int how, how2 = 0, n = 0;
         VkPipeline libs[4];
         libs[n++] = gpl_vilib(k->topo_class < 3 ? k->topo_class : 2);
-        libs[n++] = stagelib_ensure(vs, !fs, &how);
-        if (fs) libs[n++] = stagelib_ensure(fs, 0, &how2);
+        libs[n++] = stagelib_ensure(vs, !fs, k->dclamp, &how);
+        if (fs) libs[n++] = stagelib_ensure(fs, 0, 0, &how2);
         libs[n++] = gpl_olib(k);
         if (!libs[1] || (fs && !libs[2])) goto whole;  /* finding 120: a stage library the driver refused */
         if (how2 == 1 || how == 1) how = 1; else if (how2 == 2 || how == 2) how = 2;
@@ -1200,7 +1241,7 @@ static double pipe_build(Pipe *p) {
         LeaveCriticalSection(&g_sh_lock);
         { LARGE_INTEGER fq; QueryPerformanceFrequency(&fq); return (double)(tk() - t0) * 1000.0 / (double)fq.QuadPart; }
     }
-    if (!p->tcs && D.has_gpl) {                    /* session 9: linked from libraries */
+    if (!p->tcs && D.has_gpl && D.has_eds3 && (D.dyn_a2c || !k->a2c)) {                    /* session 9: linked from libraries */
         int how;
         PairLib *l = pairlib_ensure(vs, fs, k->samples, k->sshade, &how);
         if (!l->lib) goto whole;                   /* finding 120: a pair library the driver refused */
@@ -1629,7 +1670,8 @@ static Pipe *pipe_get(const PKey *k, VStage *vs, VStage *fs) {
     Pipe *p = pipe_find(k, h);
     int was_queued = 0;
     if (skip_active() && !(p && p->state == 2)) {  /* shader_wait = skip: a pipeline that is not there is made by a worker; ready stage libraries are linked here (microseconds) */
-        int libs_ready = D.has_gpl && gpl_sep() && !k->sshade && (fs ? vs->lib_state == 2 && fs->lib_state == 2 : vs->lib2_state == 2);
+        int dc = !D.has_eds3 && k->dclamp && D.f2.features.depthClamp;
+        int libs_ready = D.has_gpl && gpl_sep() && !k->sshade && (D.has_eds3 || k->poly == 2) && (fs ? vs->lib_state[dc] == 2 && fs->lib_state[0] == 2 : vs->lib2_state[dc] == 2);
         if (!(libs_ready && (!p || p->state == 0))) {
             if (!p) { Job *j = calloc(1, sizeof *j); j->kind = 1; j->pipe = pipe_new(k, vs, fs, h, 0); job_push_front(j); }
             LeaveCriticalSection(&g_sh_lock);
@@ -1997,9 +2039,9 @@ static void job_prog(Job *j) {
         cont_learn(pc);
         LeaveCriticalSection(&g_sh_lock);
     }
-    if (D.has_gpl && !g_offline && gpl_sep() && !(fs && j->sshade) && stage_fits_universal(vs) && (!fs || stage_fits_universal(fs))) { int lh; stagelib_ensure(vs, 0, &lh); if (fs) stagelib_ensure(fs, 0, &lh); else stagelib_ensure(vs, 1, &lh); if (fne && stage_fits_universal(fne)) stagelib_ensure(fne, 0, &lh); }      /* WT_VK_GPL=2: a library per stage (a program without a fragment stage: both forms of its vertex stage) */
+    if (D.has_gpl && !g_offline && gpl_sep() && !(fs && j->sshade) && stage_fits_universal(vs) && (!fs || stage_fits_universal(fs))) { int lh; stagelib_ensure(vs, 0, 1, &lh); if (fs) stagelib_ensure(fs, 0, 0, &lh); else stagelib_ensure(vs, 1, 1, &lh); if (fne && stage_fits_universal(fne)) stagelib_ensure(fne, 0, 0, &lh); }      /* WT_VK_GPL=2: a library per stage (a program without a fragment stage: both forms of its vertex stage) */
     else
-    if (D.has_gpl && !g_offline && !j->prep) { int lh; pairlib_ensure(vs, fs, 1, fs ? j->sshade : 0, &lh); if (fne) pairlib_ensure(vs, fne, 1, j->sshade, &lh); }      /* session 9: the pair's shaders compiled now, without pass formats; a draw links */
+    if (D.has_gpl && D.has_eds3 && !g_offline && !j->prep) { int lh; pairlib_ensure(vs, fs, 1, fs ? j->sshade : 0, &lh); if (fne) pairlib_ensure(vs, fne, 1, j->sshade, &lh); }      /* session 9: the pair's shaders compiled now, without pass formats; a draw links */
     if (!g_predict || j->prep) return;
     EnterCriticalSection(&g_sh_lock);
     PairRec *pr = pair_get(vs, fs);
@@ -2148,12 +2190,14 @@ static PrepSt prep_stage(const SSrc *src, const uint32_t *vkey, uint32_t fo, int
     InterlockedAdd64(&g_prep_tr_tk, t1 - t0);
     if (t->ok && t->stage <= 1 && D.has_gpl && gpl_sep() && stage_fits_universal(t)) {      /* [witchtime] a library is a vertex or fragment stage's (dat_walk also queues tessellation stages: translated only) */
         int lh;
-        stagelib_ensure(t, 0, &lh); InterlockedIncrement64(&g_prep_libs);
-        if (alone) { stagelib_ensure(t, 1, &lh); InterlockedIncrement64(&g_prep_libs); }
+        stagelib_ensure(t, 0, 1, &lh); InterlockedIncrement64(&g_prep_libs);
+        if (alone) { stagelib_ensure(t, 1, 1, &lh); InterlockedIncrement64(&g_prep_libs); }
         InterlockedAdd64(&g_prep_lib_tk, tk() - t1);
     }
-    if (t->lib) vkDestroyPipeline(V.device, t->lib, NULL);
-    if (t->lib2) vkDestroyPipeline(V.device, t->lib2, NULL);
+    for (int c = 0; c < 2; c++) {
+        if (t->lib[c]) vkDestroyPipeline(V.device, t->lib[c], NULL);
+        if (t->lib2[c]) vkDestroyPipeline(V.device, t->lib2[c], NULL);
+    }
     if (t->mod) vkDestroyShaderModule(V.device, t->mod, NULL);
     r.key = key; r.ok = t->ok; r.in_attr = t->in_attr; r.out_attr = t->out_attr; r.dep = t->dep; r.early = t->early; r.done = 1;
     free(t);
@@ -2242,10 +2286,10 @@ static DWORD WINAPI pw_main(void *arg) {
         }
         if (j->kind == 0) { if (j->prep == 2) job_prep(j); else job_prog(j); }
         else if (j->kind == 2) job_draw(j);
-        else if (j->kind == 3) { int how; VStage *v = stage_ensure(&j->src[1], ssrc_hb(&j->src[1]), j->key1, 0, &how); if (how == 1) InterlockedIncrement64(&g_w_stages); if (v && v->ok) { if (D.has_gpl && gpl_sep() && !g_offline && stage_fits_universal(v)) { int lh; stagelib_ensure(v, 0, &lh); VStage *ne = noearly_sibling(&j->src[1], v, j->key1); if (ne && stage_fits_universal(ne)) stagelib_ensure(ne, 0, &lh); } else { if (j->cont == -7) gpl_fo_made(v); VStage *ne = noearly_sibling(&j->src[1], v, j->key1); if (j->cont == -7 && ne) gpl_fo_made(ne); } } }
+        else if (j->kind == 3) { int how; VStage *v = stage_ensure(&j->src[1], ssrc_hb(&j->src[1]), j->key1, 0, &how); if (how == 1) InterlockedIncrement64(&g_w_stages); if (v && v->ok) { if (D.has_gpl && gpl_sep() && !g_offline && stage_fits_universal(v)) { int lh; stagelib_ensure(v, 0, 0, &lh); VStage *ne = noearly_sibling(&j->src[1], v, j->key1); if (ne && stage_fits_universal(ne)) stagelib_ensure(ne, 0, 0, &lh); } else { if (j->cont == -7) gpl_fo_made(v); VStage *ne = noearly_sibling(&j->src[1], v, j->key1); if (j->cont == -7 && ne) gpl_fo_made(ne); } } }
         else if (j->kind == 5) { int lh; pairlib_ensure(j->lvs, j->lfs, 1, 0, &lh); }
         else if (j->kind == 6) gpl_optimise(j->pipe);
-        else if (j->kind == 7) { int how, lh; VStage *v = stage_ensure(&j->src[1], ssrc_hb(&j->src[1]), j->key1, (uint32_t)j->sshade, &how); if (how == 1) InterlockedIncrement64(&g_w_stages); if (v && v->ok && D.has_gpl && gpl_sep() && stage_fits_universal(v)) stagelib_ensure(v, 0, &lh); }      /* the stage a skipped draw waits for */
+        else if (j->kind == 7) { int how, lh; VStage *v = stage_ensure(&j->src[1], ssrc_hb(&j->src[1]), j->key1, (uint32_t)j->sshade, &how); if (how == 1) InterlockedIncrement64(&g_w_stages); if (v && v->ok && D.has_gpl && gpl_sep() && stage_fits_universal(v)) stagelib_ensure(v, 0, 0, &lh); }      /* the stage a skipped draw waits for */
         else if (j->kind == 4) job_scan(j);
         else if (j->kind == 8) pix_announce(j->cont, 0);
         else if (p) { pipe_build(p); InterlockedIncrement64(&g_w_pipes); }
@@ -2691,17 +2735,17 @@ static DWORD WINAPI pcprobe_main(void *arg) {
     VStage *src = NULL;
     (void)arg;
     EnterCriticalSection(&g_sh_lock);
-    for (int i = 0; i < 4096 && !src; i++) for (VStage *v = g_vstage[i]; v; v = v->next) if (v->ok && v->stage == 1 && v->lib_state == 2 && v->mod && !v->temp) { src = v; break; }
+    for (int i = 0; i < 4096 && !src; i++) for (VStage *v = g_vstage[i]; v; v = v->next) if (v->ok && v->stage == 1 && v->lib_state[0] == 2 && v->mod && !v->temp) { src = v; break; }
     LeaveCriticalSection(&g_sh_lock);
     if (!src) return 0;
     for (int round = 0; !g_pcprobe_stop || round < 20; round++) {
         static VStage t;
         int how;
-        t = *src; t.lib = NULL; t.lib2 = NULL; t.lib_state = 0; t.lib2_state = 0; t.temp = 1;
+        t = *src; memset(t.lib, 0, sizeof t.lib); memset(t.lib2, 0, sizeof t.lib2); memset((void *)t.lib_state, 0, sizeof t.lib_state); memset((void *)t.lib2_state, 0, sizeof t.lib2_state); t.temp = 1;
         LONG64 t0 = tk();
-        stagelib_ensure(&t, 0, &how);
+        stagelib_ensure(&t, 0, 0, &how);
         LONG64 dt = tk() - t0;
-        if (t.lib) vkDestroyPipeline(V.device, t.lib, NULL);
+        if (t.lib[0]) vkDestroyPipeline(V.device, t.lib[0], NULL);
         if (round < 20) { if (dt > g_pcprobe_before) g_pcprobe_before = dt; if (round == 19) SetEvent((HANDLE)arg); }      /* 20 calls before the read-out begins */
         else { g_pcprobe_n++; if (dt > g_pcprobe_max) g_pcprobe_max = dt; }
         Sleep(2);
@@ -3113,7 +3157,7 @@ static void prep_line(const char *what) {
     memset(&pm, 0, sizeof pm); pm.cb = sizeof pm;
     K32GetProcessMemoryInfo(GetCurrentProcess(), (PROCESS_MEMORY_COUNTERS *)&pm, sizeof pm);
     EnterCriticalSection(&g_sh_lock);
-    for (int i = 0; i < 4096; i++) for (VStage *v = g_vstage[i]; v; v = v->next) { if (v->ok) made++; if (v->lib) libs++; if (v->lib2) libs++; }
+    for (int i = 0; i < 4096; i++) for (VStage *v = g_vstage[i]; v; v = v->next) { if (v->ok) made++; for (int c = 0; c < 2; c++) { if (v->lib[c]) libs++; if (v->lib2[c]) libs++; } }
     long long q = (long long)g_pq_queued, d = (long long)g_pq_done;
     LeaveCriticalSection(&g_sh_lock);
     printf("nvn_vk_prep: %s: %d of %d containers read, %lld variations, %lld of %lld done by the workers, %.1f s after its start (frame %lld, %s); stage variants in memory %lld, stage libraries %lld; process memory: %llu MB private, %llu MB working set\n",
@@ -3477,7 +3521,7 @@ static void prep_start(void) {
     char kv[16] = "";
     if (VK_KEYS_VERSION > 1) snprintf(kv, sizeof kv, "_k%d", VK_KEYS_VERSION);
     if (D.seq_all && V.props.vendorID == 0x1002) snprintf(kv + strlen(kv), sizeof kv - strlen(kv), "_sa%d", D.seq_all);      /* Polaris / Vega on Windows: other fragment stages, prepared again */
-    snprintf(g_prep_marker, sizeof g_prep_marker, "%s/prepared_v%u_%s%s%s_s%d_%s_%04x_%04x_%08x.txt", vkc_dir(), MX_VK_VERSION, noearly_ahead() ? "int2ne" : "int2", prep_pairs_on() ? "p" : "" /* dat_pairs: a PC prepared without the pairs prepares once more (mostly record and cache hits) */, kv, RS_ON ? 4 : 0 /* s4: issue 126, "rs3" (the dither's fetch in mx_tf); s1: v0.5.1 and v0.5.2 prepared the unscaled fragment stages; s2: their scaled stages were "rs1", these are "rs2" (mx_fcs_y): those players prepare once more */, D.has_gpl && gpl_sep() ? "lib" : "nolib" /* a pass without libraries (WT_VK_PREP=1, run s10n0) must not make a later run with libraries skip theirs */, (unsigned)V.props.vendorID, (unsigned)V.props.deviceID, (unsigned)V.props.driverVersion);
+    snprintf(g_prep_marker, sizeof g_prep_marker, "%s/prepared_v%u_%s%s%s_s%d_%s_%04x_%04x_%08x.txt", vkc_dir(), MX_VK_VERSION, noearly_ahead() ? "int2ne" : "int2", prep_pairs_on() ? "p" : "" /* dat_pairs: a PC prepared without the pairs prepares once more (mostly record and cache hits) */, kv, RS_ON ? 4 : 0 /* s4: issue 126, "rs3" (the dither's fetch in mx_tf); s1: v0.5.1 and v0.5.2 prepared the unscaled fragment stages; s2: their scaled stages were "rs1", these are "rs2" (mx_fcs_y): those players prepare once more */, D.has_gpl && gpl_sep() ? (!D.has_eds3 ? "lib_noeds3" : !D.dyn_a2c ? "lib_sa2c" : "lib") : "nolib" /* a pass without libraries (WT_VK_PREP=1, run s10n0) or with another dynamic-state set must not make a later run skip its own */, (unsigned)V.props.vendorID, (unsigned)V.props.deviceID, (unsigned)V.props.driverVersion);
     if (on && GetFileAttributesA(g_prep_marker) != INVALID_FILE_ATTRIBUTES && !(e && atoi(e) == 2)) {
         printf("nvn_vk_prep: every container of the game's data was prepared for this GPU and driver by an earlier run (%s): only the %d container(s) kept in memory are made again, from their records (WT_VK_PREP=2 does everything again)\n", g_prep_marker, g_prep_keep > 0 ? g_prep_keep : 0);
         g_prep_marked = 1;
