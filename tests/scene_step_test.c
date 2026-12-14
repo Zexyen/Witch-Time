@@ -70,6 +70,18 @@ int main(void) {
     for (int i = 0; i < 100000; i++) k = scene_step(&owed, &avg, 100.0f, 1.0f);
     check("the debt is capped", owed <= 90.0f && k <= 2.0f);
 
+    int two = 0, run = 0;
+    for (int i = 0; i < 1000; i++) scene_two_steps(&two, &run, i % 8 == 7 ? 0.5f : i % 8 ? 3.0f : 9.0f);
+    check("hitches and loads of up to 7 slow frames on a fast machine: one logic step", !two);
+    for (int i = 0; i < 8; i++) scene_two_steps(&two, &run, 1.36f);
+    check("8 frames at 22 fps: two logic steps", two);
+    for (int i = 0; i < 1000; i++) scene_two_steps(&two, &run, i % 5 ? 1.36f : 0.5f);
+    check("a lone fast frame keeps two steps", two);
+    scene_two_steps(&two, &run, 0.9f); scene_two_steps(&two, &run, 0.9f);
+    check("two fast frames in a row: one step again", !two);
+    for (int i = 0; i < 1000; i++) scene_two_steps(&two, &run, i & 1 ? 0.9f : 1.05f);
+    check("a machine around 30 fps does not flap into two steps", !two);
+
     int one = 0, half = 0, kind = 2, steps = 0;
     owed = 0.0f; avg = 0.0f;
     check("ride, cutscene_fps 30: the step is the game's at any lateness", scene_even(&owed, 1.2f, 1.0f, &one, 0) == 1.0f && fabsf(owed - 0.2f) < 0.001f);

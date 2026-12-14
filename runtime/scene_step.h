@@ -25,6 +25,16 @@ static float scene_step(float *owed, float *avg, float due, float even) {
     scene_mean(avg, due);
     return k;
 }
+/* A machine below about 30 fps takes the console's two logic steps a frame instead of one of twice the size (#421): at 22 fps
+ * the single step was 45 ms against the 16.7 ms the game's physics were made for (hats, rocks and cars shook, dialogue
+ * trailed its sound), and two steps a frame are then at most 63 a second, about the console's 60. due is a frame's length
+ * in 30 Hz frames. Eight slow frames in a row (31.7 ms and up) switch it on, so a hitch or a load on a fast machine does
+ * not; two fast frames in a row switch it off, before two even steps a frame can run the scene more than a frame ahead. */
+static int scene_two_steps(int *two, int *run, float due) {
+    int slow = due >= 0.95f;
+    if (slow == *two) *run = 0; else if (++*run >= (*two ? 2 : 8)) { *two = slow; *run = 0; }
+    return *two;
+}
 /* The step of the spider ride's scene (eva142 with flag 16; the other rides' scenes take scene_step, #156): its prompt code
  * (0x7100867380) works only when each logic step advances exactly 1.0. Above that a window's end is jumped over and the ride hangs before the parking lot; below it a
  * model has the ride reach its death cut (one run at 0.9 passed). So the step never changes, and a whole even step owed runs both logic steps of a console frame (*one = 0, even doubled).
