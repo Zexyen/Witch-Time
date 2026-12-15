@@ -226,7 +226,7 @@ static VkResult cpf_make(int kind, uint64_t key, void *ci, void *out);
 static int cpf_count(uint64_t h);
 static void cpf_note(uint64_t h, int cached);
 static VkShaderModule module_from_spv(uint64_t h) {              /* any thread; NULL when the file is not there */
-    char path[128];
+    char path[300];
     VkShaderModule mod = NULL;
     snprintf(path, sizeof path, "%s/spv/%016llx.spv", vkc_dir(), (unsigned long long)h);
     FILE *fp = fopen(path, "rb");
@@ -243,7 +243,7 @@ static VkShaderModule module_from_spv(uint64_t h) {              /* any thread; 
     return mod;
 }
 static VkShaderModule module_from_glsl(int stage, const char *glsl, const char *what, uint64_t *spv_hash) {      /* any thread */
-    char path[128], log[2000];
+    char path[300], log[2000];
     uint32_t *words = NULL;
     size_t count = 0;
     VkShaderModule mod = NULL;
@@ -293,7 +293,7 @@ static VkShaderModule fs_stub(VkShaderModule m, int binding) {      /* =2: it al
     return r;
 }
 static int stage_rec_read(int s, uint64_t vh, StageRec *r) {
-    char path[128];
+    char path[300];
     snprintf(path, sizeof path, "%s/stage/%d_%016llx.st", vkc_dir(), s, (unsigned long long)vh);
     FILE *fp = fopen(path, "rb");
     if (!fp) return 0;
@@ -356,7 +356,7 @@ static LONG64 g_rs_pre_made, g_rs_pre_had, g_rs_pre_queued;
 static void vstage_build(VStage *v, const SSrc *src);
 static int rs_pre_on(void) { static int on = -1; if (on < 0) { const char *e = getenv("WT_VK_RS_PREP"); on = !(e && !atoi(e)) && !g_offline; } return on; }
 static int rs_pre_have(const SSrc *src, uint64_t hb, const uint32_t *key, uint32_t fo) {      /* a scaled variant serving key is on disk */
-    char path[128]; VarRec e; StageRec r; int have = 0;
+    char path[300]; VarRec e; StageRec r; int have = 0;
     snprintf(path, sizeof path, "%s/stage/%d_%016llx.var", vkc_dir(), src->stage, (unsigned long long)hb);
     FILE *fp = fopen(path, "rb");
     if (!fp) return 0;
@@ -468,7 +468,7 @@ static void hdr_stage_text(char **glsl, uint32_t var) {
 }
 static void vstage_build(VStage *v, const SSrc *src) {
     int s = v->stage, done = 0;
-    char path[128];
+    char path[300];
     StageRec r;
     snprintf(path, sizeof path, "%s/stage/%d_%016llx.var", vkc_dir(), s, (unsigned long long)v->hb);
     FILE *fp = fopen(path, "rb");
@@ -1444,6 +1444,7 @@ static LONG64 g_pk_queued, g_pk_done, g_bar_keep_n, g_bar_keep_tk;      /* the j
 static volatile LONG g_prep_urgent;                /* a loading screen waits for them: every worker, normal priority */
 static LONG64 g_prep_t0, g_prep_t1, g_prep_vars, g_prep_fight_frames, g_boosts;
 static int g_prep_nfiles, g_prep_read, g_prep_bad;
+static volatile int g_prep_marked;
 static void prep_start(void);
 static void prep_line(const char *what);
 static void job_push_prep(Job *j) {                /* g_sh_lock held; j->prep set by the caller: 1 into memory, 2 into the cache only */
@@ -1475,7 +1476,8 @@ static void skip_queue_stage(const SSrc *src, const uint32_t *key, uint32_t fo) 
     LeaveCriticalSection(&g_sh_lock);
 }
 static void gpl_opt_push(Pipe *p) { Job *j = calloc(1, sizeof *j); j->kind = 6; j->pipe = p; g_gpl_opt_q++; job_push_bg(j); }
-static int g_m4_on, g_m4_quit, g_scan_on;
+static int g_m4_on, g_m4_quit, g_scan_on, g_m4_force_gfx;
+static LONG64 g_m4_gfx_skipped;
 static LONG64 g_scan_jobs, g_scan_pipes, g_cs_pairs;
 static volatile LONG g_in_fight;
 static struct { int w, h, ncol, cf, df, lv; long long n, fight, first; } g_rtlog[256];      /* WT_VK_RTLOG=1: render-target sizes (nvn_vk_draw.c, where a pass begins) */
@@ -1849,17 +1851,61 @@ typedef struct { uint32_t magic, compute; uint64_t vs_h, fs_h; PKey k; } PipeRec
 static PipeRec *g_pw_rec;
 static volatile LONG g_pw_next, g_pw_left;
 static LONG64 g_pw_t0, g_pw_t1;
-static char g_pcache_path[160];
-static VStage *pw_stage(int s, uint64_t vh) {      /* g_sh_lock held: a variant named by pipes.bin, from its record */
+static char g_pcache_path[300];
+static void vh_unlink(VStage *v) {                 /* g_sh_lock held */
+    for (VStage **pp = &g_vh[v->h & 4095]; *pp; pp = &(*pp)->next_h)
+        if (*pp == v) { *pp = v->next_h; return; }
+}
+static VStage *pw_stage(int s, uint64_t vh) {      /* no lock held: a variant named by pipes.bin, from its record */
     StageRec r;
-    VkShaderModule mod;
-    for (VStage *v = g_vh[vh & 4095]; v; v = v->next_h) if (v->h == vh && v->stage == s) return v;
-    if (!stage_rec_read(s, vh, &r) || !(mod = module_from_spv(r.spv))) return NULL;
-    VStage *v = vstage_new(r.hb, s, r.code_len, r.key, r.fo);
-    vstage_from_rec(v, &r, vh, mod);
-    v->next_h = g_vh[vh & 4095]; g_vh[vh & 4095] = v; v->state = 2;
-    InterlockedIncrement64(&R.modules); InterlockedIncrement64(&g_pw_stages);
-    return v;
+    VkShaderModule mod = NULL;
+    VStage *v;
+    EnterCriticalSection(&g_sh_lock);
+    for (;;) {
+        for (v = g_vh[vh & 4095]; v; v = v->next_h) if (v->h == vh && v->stage == s) break;
+        if (v) {
+            if (v->state < 2) { WD_SLEEP(&g_sh_cv, &g_sh_lock, INFINITE); continue; }
+            VStage *ret = v->ok ? v : NULL;
+            LeaveCriticalSection(&g_sh_lock);
+            return ret;
+        }
+        v = calloc(1, sizeof *v);
+        v->h = vh; v->stage = s; v->state = 1;
+        v->next_h = g_vh[vh & 4095]; g_vh[vh & 4095] = v;
+        break;
+    }
+    LeaveCriticalSection(&g_sh_lock);
+    int ok = stage_rec_read(s, vh, &r) && (mod = module_from_spv(r.spv)) != NULL;
+    VStage *ret = NULL;
+    VkShaderModule drop = NULL;
+    EnterCriticalSection(&g_sh_lock);
+    if (ok) {
+        for (;;) {
+            VStage *busy = NULL, *ex = vstage_find(r.hb, s, r.code_len, r.key, r.fo, &busy);
+            if (!ex && busy) { while (busy->state < 2) WD_SLEEP(&g_sh_cv, &g_sh_lock, INFINITE); continue; }
+            if (ex) {
+                while (ex->state < 2) WD_SLEEP(&g_sh_cv, &g_sh_lock, INFINITE);
+                vh_unlink(v); free(v);
+                drop = mod;
+                ret = ex->ok ? ex : NULL;
+            } else {
+                v->id = ++g_vstage_ids;
+                vstage_from_rec(v, &r, vh, mod);
+                v->from_rec = 1;
+                v->next = g_vstage[r.hb & 4095]; g_vstage[r.hb & 4095] = v;
+                v->state = 2;
+                InterlockedIncrement64(&R.modules); InterlockedIncrement64(&g_pw_stages);
+                ret = v;
+            }
+            break;
+        }
+    } else {
+        vh_unlink(v); free(v);
+    }
+    WakeAllConditionVariable(&g_sh_cv);
+    LeaveCriticalSection(&g_sh_lock);
+    if (drop) vkDestroyShaderModule(V.device, drop, NULL);
+    return ret;
 }
 /* A worker that is about to make a vertex stage gives the fragment stage of the same program to another worker first
  * (kind 3), so that a program created in the middle of a fight costs the longer of the two stages, not their sum. */
@@ -2237,10 +2283,10 @@ static DWORD WINAPI pw_main(void *arg) {
         LONG i = InterlockedIncrement(&g_pw_next) - 1;
         if (i >= g_pw_n) break;
         PipeRec *r = &g_pw_rec[i];
-        EnterCriticalSection(&g_sh_lock);
         VStage *vs = pw_stage(r->compute ? 5 : 0, r->vs_h), *fs = r->fs_h ? pw_stage(1, r->fs_h) : NULL;
         Pipe *p = NULL;
         if (vs && !r->compute && (!r->fs_h || fs)) {
+            EnterCriticalSection(&g_sh_lock);
             r->k.vs = vs->id; r->k.fs = fs ? fs->id : 0;
             uint64_t h = fnv(0xcbf29ce484222325ULL, &r->k, sizeof r->k);
             if (!pipe_find(&r->k, h)) { p = pipe_new(&r->k, vs, fs, h, 1); p->recorded = 1; }
@@ -2249,8 +2295,8 @@ static DWORD WINAPI pw_main(void *arg) {
             PairRec *pr0 = pair_get(vs, fs);
             pr0->drawn = 1;                        /* a pair with recorded keys needs no prediction */
             if (idx >= 0) pr0->used |= 1ull << idx;
+            LeaveCriticalSection(&g_sh_lock);
         }
-        LeaveCriticalSection(&g_sh_lock);
         if (!vs || (r->fs_h && !fs)) { InterlockedIncrement64(&g_pw_failed); continue; }      /* a stage record or SPIR-V file is gone: made when the game hands the program over, as on a first run */
         if (r->compute) { vs->cp_recorded = 1; if (compute_pipe_ensure(vs) == 1 && vs->cp) InterlockedIncrement64(&g_pw_pipes); continue; }
         if (p) { pipe_build(p); InterlockedIncrement64(&g_pw_pipes); }
@@ -2342,6 +2388,13 @@ void nvn_vk_program_set(void *prog) {
         if (on) { EnterCriticalSection(&g_sh_lock); stage_copy(&p->st[0], 0); stage_copy(&p->st[1], 1); stage_copy(&p->st[5], 5); LeaveCriticalSection(&g_sh_lock); }
     }
     int has[3] = {ssrc_of(&s[0], p, 0), ssrc_of(&s[1], p, 1), ssrc_of(&s[2], p, 5)};
+    /* [issue 425] On a prepared install without pipeline libraries, eager handover of graphics programs compiles no
+     * pipelines and only loads ~10,000 stages (~1.1 GB across ~30,000 files) from disk, holding boot on a cold disk.
+     * Compute programs still hand over (their pipelines compile ahead); graphics stages load via pipes.bin / look-ahead / draws. */
+    if (!has[2] && g_prep_marked && !D.has_gpl && !g_predict && !g_m4_force_gfx) {
+        InterlockedIncrement64(&g_m4_gfx_skipped);
+        return;
+    }
     if (!has[0] && !has[2] && has[1]) {
         /* Session 7, WT_VK_FRAGONLY=1 (written at the end of the session, compiled, NOT RUN: off by default). A program
          * with a fragment stage and no vertex stage (the game binds stages of different programs) was never handed over:
@@ -2472,7 +2525,10 @@ static void prewarm_start(void) {
     g_pw_left = g_pw_nthread;
     g_pw_t0 = tk();
     for (int i = 0; i < g_pw_nthread; i++) g_pw_thread[i] = CreateThread(NULL, 8 << 20, pw_main, NULL, STACK_SIZE_PARAM_IS_A_RESERVATION, NULL);      /* [issue 368] 8 MB: Intel's driver compiles on the calling thread, and the 1 MB default closed other ports on Intel HD */
-    g_m4_on = !(getenv("WT_VK_HANDOVER") && !atoi(getenv("WT_VK_HANDOVER")));
+    {   const char *e = getenv("WT_VK_HANDOVER");
+        g_m4_on = !(e && !atoi(e));
+        g_m4_force_gfx = e && atoi(e) > 0;
+    }
     printf("nvn_vk: %d pipelines listed in ../cache/vk/pipes.bin; %d worker threads; programs are handed to them when the game sets their shaders: %s; key prediction: %s\n", g_pw_n, g_pw_nthread,
            g_m4_on ? "yes" : "no (WT_VK_HANDOVER=0)", g_predict ? "blind (WT_VK_PREDICT=1)" : g_scan_on ? "look-ahead of every batch" : D.has_eds3 ? "none (WT_VK_LOOKAHEAD=0)" : "none (blend state is part of the key on this GPU)");
     prep_start();
@@ -2655,6 +2711,7 @@ static void m4_report(void) {
     printf("nvn_vk_m4: fragment variants without early tests made ahead with their plain one (issues 257, 323; WT_VK_NOEARLY_AHEAD=0 off): %lld\n", (long long)g_ne_made);
     printf("nvn_vk_m4: workers: %lld programs handed over, %lld stages made by them, %lld pipelines made by them; look-ahead: %lld pipelines and %lld draws with stages still to make sent ahead, %.0f ms of reading in all; blind prediction: %lld keys, %lld used; pass signatures %d; nvnProgramSetShaders held its caller %lld times, %.0f ms in all\n",
            (long long)g_w_progs, (long long)g_w_stages, (long long)g_w_pipes, (long long)g_scan_pipes, (long long)g_scan_jobs, (double)g_tm[9] * k, (long long)g_pred_made, (long long)g_pred_used, g_nsig, (long long)g_set_held, (double)g_set_held_tk * k);
+    if (g_m4_gfx_skipped) printf("nvn_vk_m4: marked install without pipeline libraries: %lld graphics programs deferred to pipes.bin / look-ahead / draws (WT_VK_HANDOVER=1 = eager)\n", (long long)g_m4_gfx_skipped);
     if (g_warm_thread || g_warm_total) printf("nvn_vk_warm: compiles of stages by Metal ahead in this run: %lld of %lld (%.0f ms each), %lld left out (a pipeline of the game had them compiled), %lld refused or without their files\n", (long long)g_warm_n, (long long)g_warm_total, g_warm_n ? (double)g_warm_tk * k / (double)g_warm_n : 0.0, (long long)g_warm_skip, (long long)g_warm_fail);
     printf("nvn_vk_cscan: searches for a container header: %lld made (%lld given up at their time budget); answered by an interval a failed search had proved empty: %lld at once, %lld after looking at the steps above it\n", (long long)g_cs_search, (long long)g_cs_gaveup, (long long)g_cs_neg_hit, (long long)g_cs_neg_ext);
     printf("nvn_vk_cscan: container scan %s: %lld containers scanned (%d known), %lld variations, %lld handed to the workers (%lld KB of code copied), %lld pairs found, %.0f ms of the guest threads' time; pipelines made for a container's pass signatures: %lld (counted in the keys above), background jobs %lld queued / %lld done\n",
@@ -2697,7 +2754,7 @@ static void m4_stop(void) {
  * a run that dies before either leaves no marker and the next start prepares again (record reads and cache hits).
  * One call with a buffer sized from the file on disk instead of two (the size query serialises too); the two-call form is
  * the fallback. WT_VK_PCSAVE=prep = the old behaviour (the preparation thread saves at once): for the comparison only. */
-static char g_prep_marker[240];
+static char g_prep_marker[300];
 static volatile LONG g_pcsave_want;                /* the preparation finished: cache + marker to be written at the next safe point */
 static volatile LONG64 g_gap_prev, g_gap_max;      /* nvn_vk_draw.c vk_present2: the longest time between two frames that reached the window since g_gap_max was cleared */
 static int g_prep_limited;                         /* WT_VK_PREP_LIMIT (test): not the whole game: no marker */
@@ -3141,10 +3198,10 @@ void nvn_vk_container_seen(uint64_t control, uint64_t prog) {
  * WT_VK_PREP=0 off, =1 on also without libraries (stages only); WT_VK_PREP_FIGHT=<n> workers in a fight (0 = pause). */
 #include <psapi.h>
 static int g_prep_nfiles, g_prep_read, g_prep_bad;
+static volatile int g_prep_marked;
 static LONG64 g_prep_t0, g_prep_t1, g_prep_vars, g_prep_fight_frames;
 static HANDLE g_prep_thread;
-static char g_prep_marker[240];
-static int g_prep_marked;
+static char g_prep_marker[300];
 static void pcache_save(void);
 static volatile int g_store_pct;
 #include "nvn_vk_store.c"                          /* session 11: the container store made by the host from data.arc */
@@ -3525,6 +3582,8 @@ static void prep_start(void) {
     if (on && GetFileAttributesA(g_prep_marker) != INVALID_FILE_ATTRIBUTES && !(e && atoi(e) == 2)) {
         printf("nvn_vk_prep: every container of the game's data was prepared for this GPU and driver by an earlier run (%s): only the %d container(s) kept in memory are made again, from their records (WT_VK_PREP=2 does everything again)\n", g_prep_marker, g_prep_keep > 0 ? g_prep_keep : 0);
         g_prep_marked = 1;
+        if (!D.has_gpl && !g_predict && !g_m4_force_gfx)
+            printf("nvn_vk: marked install without pipeline libraries: graphics programs defer stage loading to pipes.bin / look-ahead / draws (WT_VK_HANDOVER=1 = eager)\n");
         /* session 11: the thread still runs: it makes the INDEX (hashing, under a second), so that a container is announced
          * whole at its loading screen on every start; it queues nothing (before: no thread, so no index, on a marked start) */
     }
