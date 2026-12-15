@@ -3031,7 +3031,10 @@ static int g_filter_draw;
  * less: a pattern) gets the image's own pixels instead (mx_fcs 1): the pattern is even, at the image's resolution.
  * [issue 259] A colour array the game draws into is a screen image too, scaled or not: the cloud pass of a stage whose size
  * is not in rs_extra_class (Chapter 6's boss: 800x420x3) is read at gl_FragCoord / the scene's size by the sky's draws, which
- * also sample a 32x32 cube: with the image's own pixels the clouds were cut off at 1 / scale of the picture, streaks beyond. */
+ * also sample a 32x32 cube: with the image's own pixels the clouds were cut off at 1 / scale of the picture, streaks beyond.
+ * [issue 423] Any colour target above 64x64 that the game draws into counts as a screen image (e.g. the 533x448 2D radial-blur
+ * target in ev6102), and only the 64x64 2D pattern at unit 14 triggers g_fs_small (not 4x4 dummy arrays, 32x32 cubes, or
+ * material masks on other units, which gave screen-space effect draws like fs #5577/#5624/#1694 mx_fcs 1 at scales above 1.0). */
 static int g_fs_screen, g_fs_small;
 /* #257: nvn_front_handle for the handle bound at a unit, with the pools set now. The answer is kept while the pools and
  * the handle stay as they were (nvn_front_pool_gen): a bind asks, and the draws that follow, most of which bind nothing
@@ -3096,7 +3099,7 @@ static void resolve_sampler(int s, VStage *v, int i) {
         !(s == 1 && hud_up_active() && R.ncol == 1 && R.col[0].tex && wintex_is(R.col[0].tex)) &&
         !drawlog_on() && !shlog_on()) {
         g_dtex[g_ndtex].view = m->res_view; g_dtex[g_ndtex].smp = m->vk_smp; g_dtex[g_ndtex].layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-        if (s == 1) { g_fs_screen |= m->res_fs_screen; g_fs_small |= m->res_fs_small; }
+        if (s == 1) { g_fs_screen |= m->res_fs_screen; if (u == 14) g_fs_small |= m->res_fs_small; }
         g_ndtex++; g_ptr_n++;
         return;
     }
@@ -3127,9 +3130,9 @@ static void resolve_sampler(int s, VStage *v, int i) {
         VkImageView hudup = dither ? NULL : hud_up_view(s, t, vt, &view, dim, is_movie);      /* [witchtime] GPU-upscaled HUD/UI texture (may end the pass) */
         if (hudup) rs_special = 1;
         if (g_ptm_on > 0) { LONG64 x = tk(); g_ptr[1] += x - rt0; rt0 = x; }
-        int fs_scr = (vt->rs || rs_keep_has(t) || (vt->drawn && t->b.target == 4)) ? 1 : 0;
-        int fs_sml = (!fs_scr && t->b.width <= 64 && t->b.height <= 64) ? 1 : 0;
-        if (s == 1) { g_fs_screen |= fs_scr; g_fs_small |= fs_sml; }      /* [witchtime] the dither */
+        int fs_scr = (vt->rs || rs_keep_has(t) || (vt->drawn && (t->b.width > 64 || t->b.height > 64))) ? 1 : 0;
+        int fs_sml = (!fs_scr && t->b.target == 1 && t->b.width == 64 && t->b.height == 64) ? 1 : 0;
+        if (s == 1) { g_fs_screen |= fs_scr; if (u == 14) g_fs_small |= fs_sml; }      /* [witchtime] the dither */
         EView e;
         int attached = R.depth.tex == t;
         for (int k = 0; k < R.ncol; k++) attached |= R.col[k].tex == t;

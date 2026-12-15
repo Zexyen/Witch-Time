@@ -765,6 +765,16 @@ halved in 2:1 steps first).
   pixels: the clouds were magnified by the scale and cut off at 1 / scale of the picture, streaks beyond. A colour array
   the game has drawn into (`VTex.drawn`) now counts as a screen image in that rule. Reproduced and checked on RADV at 1.2
   and 1.6; the 800x420 pass itself still draws at the game's size at any scale (the console's sharpness).
+- **Issue 423, final-battle cutscene (`ev6102`) radial blur and effects at a scale** (2026-12-15). In `ev6102` (Chapter 14,
+  after defeating the final boss), screen-space radial-blur and distortion draws (fs #5577, #5624) run in the 1280x717
+  scaled pass and compute UVs from `gl_FragCoord * mx_fcs`, sampling an unscaled 533x448 2D colour target (`target == 1`)
+  and a 4x4x4 dummy cloud array at unit 8. Because `fs_scr` only checked `VTex.drawn && target == 4` and `fs_sml` matched any
+  `<= 64x64` texture on any unit, those draws hit the dither own-pixels rule (`mx_fcs = 1`), shrinking the effect to
+  `1 / scale` of the frame: a smaller duplicate of the Umbran Watch burst and clamp-to-edge streaks across the right/bottom
+  37.5 % of the frame at scale 1.6 (QHD). Now any drawn colour target above 64x64 counts in `fs_scr`, and `g_fs_small` only
+  fires for the 64x64 2D dither pattern on unit 14 (matching `fsr_dither_view`). Reproduced and verified before/after on RADV
+  at scale 1.6 (`ev6102`, `WT_VK_TEXMEMO=2`, 0 mismatches, genuine unit-14 dither draws unchanged). Not run on NVIDIA or
+  Windows.
 - **Measurements later on 2026-10-25 were taken with other programs loading the machine** (a game in Java at about two
   cores and the GPU, two long-running emulator processes): 4K runs then gave 75-81 % of frames at 60 whatever the setting
   (the 96 % above was an idle machine). Only A/B runs interleaved under the same load are compared.
