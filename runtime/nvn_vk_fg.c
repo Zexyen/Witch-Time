@@ -428,7 +428,8 @@ static VTex *fg_make(Tex *t, VTex *vt, LONG64 now) {
      * and more: the game is released at half the refresh at most (display.c), two presents each. Never under 60: below a
      * 120 Hz display frame generation stands aside as before (eva142's 60 exact steps a second, the 2-pass cadence). */
     int half = (int)(hz / 2.0 + 0.5);
-    int cap = mode && fg_able(mode) && fifo && half >= 60 && (mode == FG_TEST || gfx_options()->upscaler) ? half : 0, paced = display_fg_cap(cap);      /* (upscaler = off: no generation below, no cap) */
+    int fg_up = gfx_options()->upscaler >= 1 && gfx_options()->upscaler <= 20;      /* temporal upscalers only (FSR 1 has no motion vectors) */
+    int cap = mode && fg_able(mode) && fifo && half >= 60 && (mode == FG_TEST || fg_up) ? half : 0, paced = display_fg_cap(cap);      /* (upscaler = off / fsr1: no generation below, no cap) */
     if (!mode) { if (G.out.vt) { fg_free(); G.w = 0; } return NULL; }
     if (G.w != vt->w || G.h != vt->h || G.fmt != vt->fmt || !G.out.vt) {
         if (G.out.vt) fg_free();
@@ -452,7 +453,7 @@ static VTex *fg_make(Tex *t, VTex *vt, LONG64 now) {
         G.w = vt->w; G.h = vt->h; G.fmt = vt->fmt; G.last = 0;
         printf("nvn_vk_fg: frame generation (%s): pictures of %dx%d, Vulkan format %d, present mode %s\n", mode == FG_FSR ? "fsr" : mode == FG_DLSS ? "dlss" : "test", vt->w, vt->h, (int)vt->fmt, V.mode >= 0 && V.mode < 4 ? k_mode[V.mode] : "?");
     }
-    if (mode != FG_TEST && !gfx_options()->upscaler) { fg_say(0, "it needs an upscaler mode (upscaler = fsr3 or any other but off): the motion vectors come from there"); return NULL; }
+    if (mode != FG_TEST && !fg_up) { fg_say(0, "it needs a temporal upscaler mode (FSR 3, DLSS, FSR 4 or XeSS — not off or FSR 1): the motion vectors come from there"); return NULL; }
     if (mode != FG_TEST && G.scene_frame != F.frame - 1) return NULL;      /* fsr_run did not run in this frame: a menu or a movie (F.frame was counted on by fsr_present) */
     {   /* two presents a game frame through a present mode that waits for the display: the display must show twice the game's
          * rate (under the cap above it does: the time between two frames is not checked then, its jitter would skip frames) */

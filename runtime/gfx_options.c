@@ -217,19 +217,25 @@ static const char *const k_default_ini =
 ";   the launcher downloads it from Intel's GitHub once you accept Intel's licence (Settings > Upscaling > Get XeSS;\r\n"
 ";   RecompLauncher: the Intel XeSS tick), or put your own copy there (the XeSS SDK's bin/libxess.dll, 2.0 or newer, or\r\n"
 ";   one from a game that has XeSS). Without it, or where XeSS cannot run, the FSR 3.1 mode of the same name runs instead.\r\n"
+"; upscaler = ... | fsr1 | fsr1_quality | fsr1_balanced | fsr1_performance | fsr1_ultra_performance      (Vulkan)\r\n"
+";   AMD FidelityFX FSR 1 (EASU + RCAS): lightweight single-frame spatial upscaling for integrated and older GPUs, with no\r\n"
+";   temporal history or motion vectors. Works at any resolution: fsr1 sharpens and upscales a lower internal resolution\r\n"
+";   (such as 450p, 540p, 720p or 900p) cleanly to the window size; fsr1_quality .. fsr1_ultra_performance also draw the\r\n"
+";   scene smaller above 900p and upscale it before the HUD. No extra files needed.\r\n"
 ";   Applies when the PC settings panel closes.\r\n"
 "upscaler = off\r\n"
 "\r\n"
 "; sharpness = 0 .. 100      (with an upscaler mode above)\r\n"
-";   0: the picture as the upscaler gives it. Above 0 it is sharpened after the upscaler, FSR 3.1, DLSS, FSR 4 or XeSS\r\n"
-";   alike (AMD's RCAS filter): 100 is the strongest. High values can show bright outlines and more noise. Applies while\r\n"
-";   the game runs.\r\n"
+";   0: the picture as the upscaler gives it. Above 0 it is sharpened after the upscaler, FSR 1, FSR 3.1, DLSS, FSR 4 or\r\n"
+";   XeSS alike (AMD's RCAS filter): 100 is the strongest. High values can show bright outlines and more noise. Applies\r\n"
+";   while the game runs.\r\n"
 "sharpness = 0\r\n"
 "\r\n"
 "; frame_generation = off | on      (Vulkan, Windows; experimental, untested)\r\n"
 ";   A generated picture is shown between every two frames of the game, so the screen gets twice the game's frame rate.\r\n"
-";   It needs an upscaler mode above (any but off: that is where the motion vectors come from), its files beside\r\n"
-";   witch-time.exe (below), and a display that shows twice the game's frame rate (120 Hz for 60 fps) or vsync = off.\r\n"
+";   It needs a temporal upscaler mode above (FSR 3, DLSS, FSR 4 or XeSS: that is where the motion vectors come from), its\r\n"
+";   files beside witch-time.exe (below), and a display that shows twice the game's frame rate (120 Hz for 60 fps) or\r\n"
+";   vsync = off.\r\n"
 ";   Menus, movies and anything without a 3D scene are shown as they are. It adds about half a frame of delay, and the\r\n"
 ";   HUD can smear on generated pictures. Where it cannot run the game is shown as before and the log says why.\r\n"
 ";   Applies while the game runs.\r\n"
@@ -335,12 +341,13 @@ static void opt_path(char *out) {
     snprintf(tmp, sizeof tmp, "%s\\..\\config\\graphics.ini", exe);
     if (!_fullpath(out, tmp, MAX_PATH)) snprintf(out, MAX_PATH, "%s", tmp);
 }
-static const char *const k_upscaler[21] = {"off", "fsr3", "fsr3_quality", "fsr3_balanced", "fsr3_performance", "fsr3_ultra_performance",
+static const char *const k_upscaler[26] = {"off", "fsr3", "fsr3_quality", "fsr3_balanced", "fsr3_performance", "fsr3_ultra_performance",
                                            "dlaa", "dlss_quality", "dlss_balanced", "dlss_performance", "dlss_ultra_performance",      /* [witchtime] issue 190: 6 .. 10 (nvn_vk_dlss.c) */
                                            "fsr4", "fsr4_quality", "fsr4_balanced", "fsr4_performance", "fsr4_ultra_performance",      /* [witchtime] 11 .. 15 (nvn_vk_fsr4.c) */
-                                           "xess", "xess_quality", "xess_balanced", "xess_performance", "xess_ultra_performance"};      /* [witchtime] 16 .. 20 (nvn_vk_xess.c) */
+                                           "xess", "xess_quality", "xess_balanced", "xess_performance", "xess_ultra_performance",      /* [witchtime] 16 .. 20 (nvn_vk_xess.c) */
+                                           "fsr1", "fsr1_quality", "fsr1_balanced", "fsr1_performance", "fsr1_ultra_performance"};     /* [witchtime] 21 .. 25 (nvn_vk_fsr.c FSR 1 EASU + RCAS) */
 static int upscaler_of(const char *v) {      /* [witchtime] issue 118: GfxOptions.upscaler; an unknown value is off */
-    for (int i = 1; i < 21; i++) if (!_stricmp(v, k_upscaler[i])) return i;
+    for (int i = 1; i < 26; i++) if (!_stricmp(v, k_upscaler[i])) return i;
     return 0;
 }
 static int framegen_of(const char *v) { return !_stricmp(v, "fsr") ? 1 : !_stricmp(v, "dlss") ? 2 : !_stricmp(v, "test") ? 3 : 0; }      /* (on: by frame_generator, below) */      /* [witchtime] GfxOptions.frame_gen (test: WT_FRAMEGEN only, the real frame twice) */
