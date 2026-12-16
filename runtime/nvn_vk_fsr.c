@@ -160,6 +160,100 @@ static const char k_fsr_sharp[] =
     "  c /= max(1.0 - max(c.r, max(c.g, c.b)), 1.0 / 65536.0);\n"
     "  imageStore(dst, p, vec4(c, texelFetch(src, p, 0).a));\n}\n";
 
+/* [witchtime] AMD FidelityFX FSR 1 EASU (12-tap directional edge-adaptive spatial upsampling) and RCAS sharpening.
+ * Runs in one lightweight compute pass (plus optional RCAS) with no camera jitter, no motion vectors, and no temporal
+ * history. Supports three color spaces (u.dim.z): 0 perceptual UNORM [0,1], 1 linear HDR (reversible Reinhard), 2 linear
+ * SDR (from sRGB views: sqrt / sq). Source coordinates are clamped to u.con1 = (x0, y0, x1, y1) for sub-rect crops. */
+static const char k_fsr1_easu[] =
+    "#version 450\n#extension GL_EXT_samplerless_texture_functions : require\nlayout(local_size_x = 8, local_size_y = 8) in;\n"
+    "layout(set = 0, binding = 0) uniform texture2D src;\nlayout(set = 0, binding = 1) writeonly uniform image2D dst;\n"
+    "layout(set = 0, binding = 2, std140) uniform U { vec4 con0; vec4 con1; uvec4 dim; } u;\n"
+    "vec3 ld(ivec2 p) {\n"
+    "  ivec2 q = clamp(p, ivec2(u.con1.xy), ivec2(u.con1.zw));\n"
+    "  vec3 c = texelFetch(src, q, 0).rgb;\n"
+    "  if (u.dim.z == 1u) { c = max(c, vec3(0.0)); return c / (1.0 + max(c.r, max(c.g, c.b))); }\n"
+    "  if (u.dim.z == 2u) return sqrt(max(c, vec3(0.0)));\n"
+    "  return clamp(c, vec3(0.0), vec3(1.0));\n}\n"
+    "float lum(vec3 c) { return 0.5 * c.b + 0.5 * c.r + c.g; }\n"
+    "void easu_set(inout vec2 dir, inout float len, float w, float lA, float lB, float lC, float lD, float lE) {\n"
+    "  float lenX = max(abs(lD - lC), abs(lC - lB)); float dirX = lD - lB; dir.x += dirX * w;\n"
+    "  lenX = clamp(abs(dirX) / max(lenX, 1e-6), 0.0, 1.0); len += lenX * lenX * w;\n"
+    "  float lenY = max(abs(lE - lC), abs(lC - lA)); float dirY = lE - lA; dir.y += dirY * w;\n"
+    "  lenY = clamp(abs(dirY) / max(lenY, 1e-6), 0.0, 1.0); len += lenY * lenY * w;\n}\n"
+    "void easu_tap(inout vec3 aC, inout float aW, vec2 off, vec2 dir, vec2 len2, float lob, float clp, vec3 c) {\n"
+    "  vec2 v = vec2(dot(off, dir), dot(off, vec2(-dir.y, dir.x))) * len2;\n"
+    "  float d2 = min(dot(v, v), clp), wB = 0.4 * d2 - 1.0, wA = lob * d2 - 1.0;\n"
+    "  wB *= wB; wA *= wA; wB = 1.5625 * wB - 0.5625; float w = wB * wA;\n"
+    "  aC += c * w; aW += w;\n}\n"
+    "void main() {\n"
+    "  ivec2 p = ivec2(gl_GlobalInvocationID.xy);\n"
+    "  if (p.x >= int(u.dim.x) || p.y >= int(u.dim.y)) return;\n"
+    "  vec2 pp = vec2(p) * u.con0.xy + u.con0.zw + u.con1.xy;\n"
+    "  vec2 fp = floor(pp), f = pp - fp;\n  ivec2 ip = ivec2(fp);\n"
+    "  vec3 b = ld(ip + ivec2( 0, -1)), c = ld(ip + ivec2( 1, -1));\n"
+    "  vec3 e = ld(ip + ivec2(-1,  0)), tf = ld(ip + ivec2( 0,  0)), g = ld(ip + ivec2( 1,  0)), h = ld(ip + ivec2( 2,  0));\n"
+    "  vec3 i = ld(ip + ivec2(-1,  1)), j = ld(ip + ivec2( 0,  1)), k = ld(ip + ivec2( 1,  1)), l = ld(ip + ivec2( 2,  1));\n"
+    "  vec3 n = ld(ip + ivec2( 0,  2)), o = ld(ip + ivec2( 1,  2));\n"
+    "  float lb = lum(b), lc = lum(c), le = lum(e), lf = lum(tf), lg = lum(g), lh = lum(h);\n"
+    "  float li = lum(i), lj = lum(j), lk = lum(k), ll = lum(l), ln = lum(n), lo = lum(o);\n"
+    "  vec2 dir = vec2(0.0); float len = 0.0;\n"
+    "  easu_set(dir, len, (1.0 - f.x) * (1.0 - f.y), lb, le, lf, lg, lj);\n"
+    "  easu_set(dir, len,        f.x  * (1.0 - f.y), lc, lf, lg, lh, lk);\n"
+    "  easu_set(dir, len, (1.0 - f.x) *        f.y , lf, li, lj, lk, ln);\n"
+    "  easu_set(dir, len,        f.x  *        f.y , lg, lj, lk, ll, lo);\n"
+    "  float dirR = dot(dir, dir);\n"
+    "  if (dirR < (1.0 / 32768.0)) dir = vec2(1.0, 0.0); else dir *= inversesqrt(dirR);\n"
+    "  len = clamp(len * 0.5, 0.0, 1.0); len *= len;\n"
+    "  float stretch = dot(dir, dir) / max(abs(dir.x), abs(dir.y));\n"
+    "  vec2 len2 = vec2(1.0 + (stretch - 1.0) * len, 1.0 - 0.5 * len);\n"
+    "  float lob = 0.5 + (0.21 - 0.5) * len, clp = 1.0 / lob;\n"
+    "  vec3 mn4 = min(min(tf, g), min(j, k)), mx4 = max(max(tf, g), max(j, k));\n"
+    "  vec3 aC = vec3(0.0); float aW = 0.0;\n"
+    "  easu_tap(aC, aW, vec2( 0.0, -1.0) - f, dir, len2, lob, clp, b);\n"
+    "  easu_tap(aC, aW, vec2( 1.0, -1.0) - f, dir, len2, lob, clp, c);\n"
+    "  easu_tap(aC, aW, vec2(-1.0,  0.0) - f, dir, len2, lob, clp, e);\n"
+    "  easu_tap(aC, aW, vec2( 0.0,  0.0) - f, dir, len2, lob, clp, tf);\n"
+    "  easu_tap(aC, aW, vec2( 1.0,  0.0) - f, dir, len2, lob, clp, g);\n"
+    "  easu_tap(aC, aW, vec2( 2.0,  0.0) - f, dir, len2, lob, clp, h);\n"
+    "  easu_tap(aC, aW, vec2(-1.0,  1.0) - f, dir, len2, lob, clp, i);\n"
+    "  easu_tap(aC, aW, vec2( 0.0,  1.0) - f, dir, len2, lob, clp, j);\n"
+    "  easu_tap(aC, aW, vec2( 1.0,  1.0) - f, dir, len2, lob, clp, k);\n"
+    "  easu_tap(aC, aW, vec2( 2.0,  1.0) - f, dir, len2, lob, clp, l);\n"
+    "  easu_tap(aC, aW, vec2( 0.0,  2.0) - f, dir, len2, lob, clp, n);\n"
+    "  easu_tap(aC, aW, vec2( 1.0,  2.0) - f, dir, len2, lob, clp, o);\n"
+    "  vec3 res = clamp(aC / max(aW, 1e-6), mn4, mx4);\n"
+    "  if (u.dim.z == 1u) { res = max(res, vec3(0.0)); res /= max(1.0 - max(res.r, max(res.g, res.b)), 1.0 / 65536.0); }\n"
+    "  else if (u.dim.z == 2u) { res = max(res, vec3(0.0)); res *= res; }\n"
+    "  float a = texelFetch(src, clamp(ip, ivec2(u.con1.xy), ivec2(u.con1.zw)), 0).a;\n"
+    "  imageStore(dst, p, vec4(res, a));\n}\n";
+
+static const char k_fsr1_rcas[] =
+    "#version 450\n#extension GL_EXT_samplerless_texture_functions : require\nlayout(local_size_x = 8, local_size_y = 8) in;\n"
+    "layout(set = 0, binding = 0) uniform texture2D src;\nlayout(set = 0, binding = 1) writeonly uniform image2D dst;\n"
+    "layout(set = 0, binding = 2, std140) uniform U { vec4 con0; vec4 con1; uvec4 dim; } u;\n"
+    "vec3 ld(ivec2 p) {\n"
+    "  ivec2 q = clamp(p, ivec2(u.con1.xy), ivec2(u.con1.zw));\n"
+    "  vec3 c = texelFetch(src, q, 0).rgb;\n"
+    "  if (u.dim.z == 1u) { c = max(c, vec3(0.0)); return c / (1.0 + max(c.r, max(c.g, c.b))); }\n"
+    "  if (u.dim.z == 2u) return sqrt(max(c, vec3(0.0)));\n"
+    "  return clamp(c, vec3(0.0), vec3(1.0));\n}\n"
+    "void main() {\n"
+    "  ivec2 p = ivec2(gl_GlobalInvocationID.xy);\n"
+    "  if (p.x >= int(u.dim.x) || p.y >= int(u.dim.y)) return;\n"
+    "  ivec2 sp = p + ivec2(u.con1.xy);\n"
+    "  vec3 b = ld(sp + ivec2(0, -1)), d = ld(sp + ivec2(-1, 0)), e = ld(sp), f = ld(sp + ivec2(1, 0)), h = ld(sp + ivec2(0, 1));\n"
+    "  vec3 mn = min(min(b, d), min(f, h)), mx = max(max(b, d), max(f, h));\n"
+    "  vec3 m = max(mx, e), pk = u.dim.z == 1u ? (2.0 * m / (1.0 + m)) : vec3(1.0);\n"
+    "  vec3 lo = min(mn, e) / max(4.0 * mx, vec3(1e-6)), hi = (pk - m) / min(4.0 * mn - 4.0 * pk, vec3(-1e-6));\n"
+    "  vec3 lv = max(-lo, hi);\n"
+    "  float lobe = max(-0.1875, min(max(lv.r, max(lv.g, lv.b)), 0.0)) * u.con0.x;\n"
+    "  vec3 c = max((lobe * (b + d + f + h) + e) / (4.0 * lobe + 1.0), vec3(0.0));\n"
+    "  if (u.dim.z == 1u) c /= max(1.0 - max(c.r, max(c.g, c.b)), 1.0 / 65536.0);\n"
+    "  else if (u.dim.z == 2u) { c = clamp(c, vec3(0.0), vec3(1.0)); c *= c; }\n"
+    "  else c = clamp(c, vec3(0.0), vec3(1.0));\n"
+    "  float a = texelFetch(src, clamp(sp, ivec2(u.con1.xy), ivec2(u.con1.zw)), 0).a;\n"
+    "  imageStore(dst, p, vec4(c, a));\n}\n";
+
 static const char *fsr_file(const char *name) {
     for (size_t i = 0; i < sizeof k_fsr_files / sizeof k_fsr_files[0]; i++) if (!strcmp(k_fsr_files[i].name, name)) return k_fsr_files[i].text;
     return NULL;
@@ -245,18 +339,30 @@ static struct {
     int ow, oh, luw, luh; float oscale;            /* [issue 245] ow, oh: the output's size held over the game's resolution levels, of the picture's scale oscale; luw, luh: the output's size of the level of the last run (what the output's was before: the tonemap target's) */
 } F;
 
-static int fsr_want(void) { rs_scale(); return g_rs_mode >= 1 && F.ok >= 0; }      /* the mode as latched with the scales (rs_scale) */
+static struct {
+    int ok;                                        /* 0 not tried, 1 ready, -1 not available here */
+    VkPipeline pipe_easu, pipe_rcas; VkPipelineLayout pl; VkDescriptorSetLayout dl;
+    VkBuffer ubo; VMem ubo_mem; uint32_t ubo_pos, ubo_al;
+    FImg s_out, s_sharp, p_out, p_sharp;           /* scene-pass (HDR) and present-pass (SDR/window) outputs */
+    FImg *scene_out; LONG64 scene_frame, scene_runs, pres_runs;
+} F1;
+
+static int fsr_is_fsr1(int mode) { return mode >= 21 && mode <= 25; }
+static int fsr_want(void) { rs_scale(); return g_rs_mode >= 1 && (fsr_is_fsr1(g_rs_mode) ? F1.ok >= 0 : F.ok >= 0); }      /* the mode as latched with the scales (rs_scale) */
+static int fsr_temporal(void) { rs_scale(); return g_rs_mode >= 1 && !fsr_is_fsr1(g_rs_mode) && F.ok >= 0; }      /* temporal upscalers only (jitter, dither, motion vectors) */
 /* the scene's scale is the picture's / this (AMD's ratios); 1 where FSR cannot run, so the scene is never left small without it */
 static const char *fsr_unable(void);
+static const char *fsr1_unable(void);
 static int dlss_run(VTex *vc, VTex *vd, int w, int h, int uw, int uh, int reset); static void dlss_present(void); static void dlss_shutdown(void);      /* nvn_vk_dlss.c (issue 190) */
 static int fsr4_run(VTex *vc, VTex *vd, int w, int h, int uw, int uh, int reset); static void fsr4_present(void); static void fsr4_shutdown(void);      /* nvn_vk_fsr4.c */
 static int xess_run(VTex *vc, VTex *vd, int w, int h, int uw, int uh, int reset); static void xess_present(void); static void xess_shutdown(void);      /* nvn_vk_xess.c */
 static void fg_scene(VTex *vd, int w, int h, int reset, const double mm[16], double jx, double jy); static void fg_shutdown(void);      /* nvn_vk_fg.c (issue 119) */
 static float fsr_ratio(int mode) {
     static const float k[6] = {1.0f, 1.0f, 1.5f, 1.7f, 2.0f, 3.0f};
-    if (mode > 5) mode = (mode - 1) % 5 + 1;        /* [witchtime] issue 190: dlaa .. dlss_ultra_performance (6 .. 10), fsr4 .. fsr4_ultra_performance (11 .. 15) and xess .. xess_ultra_performance (16 .. 20) draw at the scale of the FSR 3.1 mode of the same rank, which runs in their place where they cannot */
-    if (mode < 2 || mode > 5 || F.ok < 0) return 1.0f;      /* (FSR failing after this was latched: fsr_run applies the scales again) */
-    if (V.device && fsr_unable()) return 1.0f;      /* fsr_setup's checks, once the device is made */
+    int is1 = fsr_is_fsr1(mode);
+    if (mode > 5) mode = (mode - 1) % 5 + 1;        /* [witchtime] 6..10 DLSS, 11..15 FSR 4, 16..20 XeSS, 21..25 FSR 1 share the same 5 quality ranks */
+    if (mode < 2 || mode > 5 || (is1 ? F1.ok < 0 : F.ok < 0)) return 1.0f;
+    if (V.device && (is1 ? fsr1_unable() : fsr_unable())) return 1.0f;
     return k[mode];
 }
 static int fsr_hdr(const VTex *vt) { return vt->fmt == VK_FORMAT_B10G11R11_UFLOAT_PACK32 || vt->fmt == VK_FORMAT_R16G16B16A16_SFLOAT; }
@@ -314,6 +420,77 @@ static void fsr_img(FImg *im, VkFormat f, int w, int h, int levels, int storage)
     vt->layout = VK_IMAGE_LAYOUT_GENERAL;
     im->vt = vt; im->all = fsr_view(vt, 0, levels);
     for (int l = 0; l < 6; l++) im->lvl[l] = l < levels ? fsr_view(vt, l, 1) : im->all;
+}
+
+static const char *fsr1_unable(void) {
+    if (!D.has_push) return "the device has no VK_KHR_push_descriptor";
+    if (!D.f2.features.shaderStorageImageWriteWithoutFormat) return "the device has no shaderStorageImageWriteWithoutFormat";
+    if (!fmt_supported(VK_FORMAT_R16G16B16A16_SFLOAT, VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT | VK_FORMAT_FEATURE_BLIT_SRC_BIT))
+        return "no RGBA16F storage/blit support";
+    return NULL;
+}
+static int fsr1_setup(void) {
+    if (F1.ok) return F1.ok > 0;
+    const char *why = fsr1_unable();
+    if (why) { printf("nvn_vk_fsr1: FSR 1 is off: %s\n", why); F1.ok = -1; return 0; }
+    LONG64 t0 = tk();
+    F1.ubo_al = (uint32_t)V.props.limits.minUniformBufferOffsetAlignment; if (F1.ubo_al < 256) F1.ubo_al = 256;
+    F1.ubo = vbuf_new(16u << 10, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, &F1.ubo_mem);
+    VkDescriptorSetLayoutBinding lb[3] = {
+        {0, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL},
+        {1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL},
+        {2, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL},
+    };
+    VkDescriptorSetLayoutCreateInfo li = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+    li.flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR; li.bindingCount = 3; li.pBindings = lb;
+    VKC(vkCreateDescriptorSetLayout(V.device, &li, NULL, &F1.dl));
+    VkPipelineLayoutCreateInfo pli = {VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+    pli.setLayoutCount = 1; pli.pSetLayouts = &F1.dl;
+    VKC(vkCreatePipelineLayout(V.device, &pli, NULL, &F1.pl));
+    const char *srcs[2] = {k_fsr1_easu, k_fsr1_rcas};
+    const char *names[2] = {"FSR 1 EASU", "FSR 1 RCAS"};
+    VkPipeline *pipes[2] = {&F1.pipe_easu, &F1.pipe_rcas};
+    for (int i = 0; i < 2; i++) {
+        uint64_t h;
+        VkShaderModule mod = module_from_glsl(5, srcs[i], names[i], &h);
+        if (!mod) { printf("nvn_vk_fsr1: FSR 1 is off: %s did not compile\n", names[i]); F1.ok = -1; return 0; }
+        VkComputePipelineCreateInfo ci = {VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
+        ci.stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO; ci.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT; ci.stage.module = mod; ci.stage.pName = "main"; ci.layout = F1.pl;
+        VkResult r = vkCreateComputePipelines(V.device, g_pcache, 1, &ci, NULL, pipes[i]);
+        vkDestroyShaderModule(V.device, mod, NULL);
+        if (r != VK_SUCCESS) { printf("nvn_vk_fsr1: FSR 1 is off: vkCreateComputePipelines failed (%d)\n", (int)r); F1.ok = -1; return 0; }
+    }
+    LARGE_INTEGER fq; QueryPerformanceFrequency(&fq);
+    printf("nvn_vk_fsr1: FSR 1 (EASU + RCAS) ready (2 compute pipelines, %.0f ms)\n", (double)(tk() - t0) * 1000.0 / (double)fq.QuadPart);
+    F1.ok = 1;
+    return 1;
+}
+static void fsr1_img_ensure(FImg *im, VkFormat f, int w, int h) {
+    if (im->vt && im->vt->w == w && im->vt->h == h && im->vt->fmt == f) return;
+    if (im->vt) vt_garbage(im->vt);
+    memset(im, 0, sizeof *im);
+    fsr_img(im, f, w, h, 1, 1);
+}
+static void fsr1_dispatch(VkPipeline pipe, VkImageView src_view, VkImageLayout src_layout, VkImageView dst_view, const void *ubo, uint32_t ubo_sz, int dw, int dh) {
+    uint32_t a = F1.ubo_al, size = 16u << 10;
+    if (F1.ubo_pos + ubo_sz > size) F1.ubo_pos = 0;
+    uint32_t off = F1.ubo_pos;
+    memcpy((uint8_t *)F1.ubo_mem.map + off, ubo, ubo_sz);
+    F1.ubo_pos = (off + ubo_sz + a - 1) / a * a;
+    VkDescriptorImageInfo ii[2] = {
+        {VK_NULL_HANDLE, src_view, src_layout},
+        {VK_NULL_HANDLE, dst_view, VK_IMAGE_LAYOUT_GENERAL},
+    };
+    VkDescriptorBufferInfo bi = {F1.ubo, off, 64};
+    VkWriteDescriptorSet w[3];
+    memset(w, 0, sizeof w);
+    for (int i = 0; i < 3; i++) { w[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET; w[i].dstBinding = (uint32_t)i; w[i].descriptorCount = 1; }
+    w[0].descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE; w[0].pImageInfo = &ii[0];
+    w[1].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE; w[1].pImageInfo = &ii[1];
+    w[2].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER; w[2].pBufferInfo = &bi;
+    vkCmdBindPipeline(R.cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipe);
+    vkCmdPushDescriptorSetKHR(R.cmd, VK_PIPELINE_BIND_POINT_COMPUTE, F1.pl, 0, 3, w);
+    vkCmdDispatch(R.cmd, (uint32_t)(dw + 7) / 8, (uint32_t)(dh + 7) / 8, 1);
 }
 
 static const char *fsr_unable(void) {               /* what the device lacks for FSR, NULL when nothing (physical-device queries only: any thread) */
@@ -491,8 +668,109 @@ static void fsr_inv4(const double *m, double *o) {      /* 4x4 inverse, row majo
     for (int i = 0; i < 16; i++) o[i] = det != 0.0 ? t[i] / det : (i % 5 == 0);
 }
 
+static void fsr1_scene_run(Tex *col, int fx) {
+    VTex *vc = vt_get(col);
+    int w = vc->w, h = vc->h, uw = w, uh = h;
+    if (vc->rs) rs_size(col->b.width, col->b.height, 1, &uw, &uh);
+    if (uw <= w && uh <= h) return;                /* 1:1 scene: skip scene pass; present pass handles window upscaling / RCAS */
+    if (!fsr1_setup()) { if (rs_render_scale() != rs_scale()) rs_apply(); return; }
+    pass_end();
+    cmd_begin();
+    pt_mark(w, h, 0, 0x118, 0, 0, 1);
+    VkFormat of = fmt_supported(vc->fmt, VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT | VK_FORMAT_FEATURE_BLIT_SRC_BIT) ? vc->fmt : VK_FORMAT_R16G16B16A16_SFLOAT;
+    fsr1_img_ensure(&F1.s_out, of, uw, uh);
+    int do_sharp = gfx_options()->sharpness > 0.0f;
+    if (do_sharp) fsr1_img_ensure(&F1.s_sharp, of, uw, uh);
+    EView e;
+    eview_of(col, vc, NULL, &e); e.lvl0 = 0; e.nlvl = 1; e.dsmode = 0; e.swz[0] = 2; e.swz[1] = 3; e.swz[2] = 4; e.swz[3] = 5;
+    VkImageView col_view = vt_view(vc, &e, DIM_2D, 0);
+    vt_layout(vc, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    fsr_barrier(VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_TRANSFER_READ_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT);
+    struct { float con0[4], con1[4]; uint32_t dim[4]; } u;
+    u.con0[0] = (float)w / (float)uw; u.con0[1] = (float)h / (float)uh;
+    u.con0[2] = 0.5f * u.con0[0] - 0.5f; u.con0[3] = 0.5f * u.con0[1] - 0.5f;
+    u.con1[0] = 0.0f; u.con1[1] = 0.0f; u.con1[2] = (float)(w - 1); u.con1[3] = (float)(h - 1);
+    u.dim[0] = (uint32_t)uw; u.dim[1] = (uint32_t)uh; u.dim[2] = 1u; u.dim[3] = 0u;      /* space 1: linear HDR */
+    fsr1_dispatch(F1.pipe_easu, col_view, vc->layout, F1.s_out.lvl[0], &u, sizeof u, uw, uh);
+    FImg *out = &F1.s_out;
+    if (do_sharp) {
+        fsr_barrier(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
+        u.con0[0] = exp2f(2.0f * gfx_options()->sharpness - 2.0f); u.con0[1] = u.con0[2] = u.con0[3] = 0.0f;
+        u.con1[0] = 0.0f; u.con1[1] = 0.0f; u.con1[2] = (float)(uw - 1); u.con1[3] = (float)(uh - 1);
+        fsr1_dispatch(F1.pipe_rcas, F1.s_out.all, VK_IMAGE_LAYOUT_GENERAL, F1.s_sharp.lvl[0], &u, sizeof u, uw, uh);
+        out = &F1.s_sharp;
+    }
+    fsr_barrier(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_SHADER_READ_BIT);
+    /* linear reduction back into the scene colour for the bloom downsample, matching fsr_run */
+    if (fmt_supported(vc->fmt, VK_FORMAT_FEATURE_BLIT_DST_BIT) && rs_filter(out->vt) == VK_FILTER_LINEAR) {
+        vt_layout(vc, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+        VkImageBlit b; memset(&b, 0, sizeof b);
+        b.srcSubresource.aspectMask = b.dstSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT; b.srcSubresource.layerCount = b.dstSubresource.layerCount = 1;
+        b.srcOffsets[1].x = uw; b.srcOffsets[1].y = uh; b.dstOffsets[1].x = w; b.dstOffsets[1].y = h; b.srcOffsets[1].z = b.dstOffsets[1].z = 1;
+        vkCmdBlitImage(R.cmd, out->vt->img, VK_IMAGE_LAYOUT_GENERAL, vc->img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &b, VK_FILTER_LINEAR);
+    }
+    F.col = col; F.w = w; F.h = h; F.uw = F.luw = uw; F.uh = F.luh = uh; F.ran = F.frame;
+    F1.scene_out = out; F1.scene_frame = F.frame;
+    if (F1.scene_runs++ == 0) printf("nvn_vk_fsr1: first scene pass at %dx%d to %dx%d before a %s draw (sharpness %.0f%%)\n", w, h, uw, uh, fx == FX_DOWN ? "bloom downsample" : "tonemap", gfx_options()->sharpness * 100.0f);
+}
+
+/* vk_present2: spatial FSR 1 EASU (+ optional RCAS) from the window texture crop into tgt when upscaling to the display
+ * (or sharpening at 1:1 when the scene pass did not already run RCAS). Returns 1 if written to tgt, 0 to fall back to blit. */
+static int fsr1_present(VTex *src, const int s4[4], VkImage tgt, const VkImageBlit *dst_blit, int restore_transfer_src) {
+    if (!fsr_is_fsr1(g_rs_mode) || F1.ok < 0 || !restore_transfer_src) return 0;      /* rs_reduce intermediates lack SAMPLED_BIT and only run on >2x downscale */
+    int sw = s4[2], sh = s4[3];
+    int dw = dst_blit->dstOffsets[1].x - dst_blit->dstOffsets[0].x;
+    int dh = dst_blit->dstOffsets[1].y - dst_blit->dstOffsets[0].y;
+    int upscale = dw >= sw && dh >= sh && (dw > sw || dh > sh);
+    int sharp = gfx_options()->sharpness > 0.0f && F1.scene_frame != F.frame;
+    if ((!upscale && !sharp) || sw <= 0 || sh <= 0 || dw <= 0 || dh <= 0) return 0;
+    if (!fsr1_setup()) return 0;
+    uint32_t space = fsr_unorm_of(src->fmt) ? 2u : 0u;      /* 2: sRGB sampled as linear -> sqrt/sq perceptual; 0: UNORM perceptual directly */
+    EView e;
+    memset(&e, 0, sizeof e);
+    if (src->t) e.format = src->t->b.format;
+    e.nlvl = 1; e.nlay = 1; e.swz[0] = 2; e.swz[1] = 3; e.swz[2] = 4; e.swz[3] = 5;
+    VkImageView src_view = vt_view(src, &e, DIM_2D, 0);
+    vt_layout(src, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    int ow = upscale ? dw : sw, oh = upscale ? dh : sh;
+    fsr1_img_ensure(&F1.p_out, VK_FORMAT_R16G16B16A16_SFLOAT, ow, oh);
+    if (upscale && sharp) fsr1_img_ensure(&F1.p_sharp, VK_FORMAT_R16G16B16A16_SFLOAT, ow, oh);
+    fsr_barrier(VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_SHADER_READ_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT);
+    struct { float con0[4], con1[4]; uint32_t dim[4]; } u;
+    FImg *out = &F1.p_out;
+    if (upscale) {
+        u.con0[0] = (float)sw / (float)dw; u.con0[1] = (float)sh / (float)dh;
+        u.con0[2] = 0.5f * u.con0[0] - 0.5f; u.con0[3] = 0.5f * u.con0[1] - 0.5f;
+        u.con1[0] = (float)s4[0]; u.con1[1] = (float)s4[1]; u.con1[2] = (float)(s4[0] + sw - 1); u.con1[3] = (float)(s4[1] + sh - 1);
+        u.dim[0] = (uint32_t)dw; u.dim[1] = (uint32_t)dh; u.dim[2] = space; u.dim[3] = 0u;
+        fsr1_dispatch(F1.pipe_easu, src_view, src->layout, F1.p_out.lvl[0], &u, sizeof u, dw, dh);
+        if (sharp) {
+            fsr_barrier(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
+            u.con0[0] = exp2f(2.0f * gfx_options()->sharpness - 2.0f); u.con0[1] = u.con0[2] = u.con0[3] = 0.0f;
+            u.con1[0] = 0.0f; u.con1[1] = 0.0f; u.con1[2] = (float)(dw - 1); u.con1[3] = (float)(dh - 1);
+            fsr1_dispatch(F1.pipe_rcas, F1.p_out.all, VK_IMAGE_LAYOUT_GENERAL, F1.p_sharp.lvl[0], &u, sizeof u, dw, dh);
+            out = &F1.p_sharp;
+        }
+    } else {
+        u.con0[0] = exp2f(2.0f * gfx_options()->sharpness - 2.0f); u.con0[1] = u.con0[2] = u.con0[3] = 0.0f;
+        u.con1[0] = (float)s4[0]; u.con1[1] = (float)s4[1]; u.con1[2] = (float)(s4[0] + sw - 1); u.con1[3] = (float)(s4[1] + sh - 1);
+        u.dim[0] = (uint32_t)ow; u.dim[1] = (uint32_t)oh; u.dim[2] = space; u.dim[3] = 0u;
+        fsr1_dispatch(F1.pipe_rcas, src_view, src->layout, F1.p_out.lvl[0], &u, sizeof u, ow, oh);
+    }
+    fsr_barrier(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT);
+    VkImageBlit b = *dst_blit;
+    b.srcOffsets[0].x = 0; b.srcOffsets[0].y = 0; b.srcOffsets[0].z = 0;
+    b.srcOffsets[1].x = ow; b.srcOffsets[1].y = oh; b.srcOffsets[1].z = 1;
+    VkFilter flt = (ow == dw && oh == dh) ? VK_FILTER_NEAREST : VK_FILTER_LINEAR;
+    vkCmdBlitImage(R.cmd, out->vt->img, VK_IMAGE_LAYOUT_GENERAL, tgt, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &b, flt);
+    vt_layout(src, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);      /* fl_capture expects vt in TRANSFER_SRC */
+    if (F1.pres_runs++ == 0) printf("nvn_vk_fsr1: first present pass %dx%d to %dx%d (%s%s, space %u)\n", sw, sh, dw, dh, upscale ? "EASU" : "", upscale && sharp ? "+RCAS" : sharp ? "RCAS" : "", space);
+    return 1;
+}
+
 /* render thread, at a draw whose fragment stage reads `col` (the scene's colour) with `depth` the scene's depth */
 static void fsr_run(Tex *col, Tex *depth, int fx) {
+    if (fsr_is_fsr1(g_rs_mode)) { fsr1_scene_run(col, fx); return; }
     VTex *vc = vt_get(col), *vd = vt_get(depth);
     int w = vc->w, h = vc->h, uw = w, uh = h;
     if (vd->w != w || vd->h != h) return;
@@ -701,7 +979,7 @@ static VkImageView fsr_dither_view(int s, unsigned u, Tex *t, VTex *vt, const Vi
     {   /* TEST ONLY: WT_FSR_DITHER=0 keeps the game's fixed pattern; =alt: fixed in every other 30 frames (an A/B in one run) */
         static int mode = -1;
         if (mode < 0) { const char *e = getenv("WT_FSR_DITHER"); mode = !e ? 1 : !strcmp(e, "alt") ? 2 : atoi(e) != 0; }
-        if (game_fsr_w <= 0 || !fsr_want() || !mode || (mode == 2 && (F.frame / 30) % 2)) return NULL;
+        if (game_fsr_w <= 0 || !fsr_temporal() || !mode || (mode == 2 && (F.frame / 30) % 2)) return NULL;
     }
     EView e;
     eview_of(t, vt, view, &e);
@@ -752,7 +1030,17 @@ static VkImageView fsr_dither_view(int s, unsigned u, Tex *t, VTex *vt, const Vi
  * of the scene colour (the 2:1 bloom reads the scene colour at its own size, see fsr_run). In a frame FSR did not run, a linear
  * enlargement of the scene colour (counted: the 1800-run line). NULL: the game's image. */
 static VkImageView fsr_up_view(int s, Tex *t, VTex *vt, const View *view) {
-    if (s != 1 || t != F.col || !F.img[FI_OUT].vt || (F.luw == F.w && F.luh == F.h) || !R.prog[1] || stage_fx(&R.prog[1]->st[1]) != FX_GRAIN || !R.ncol || !R.col[0].tex || !fsr_want()) return NULL;
+    if (s != 1 || t != F.col || (F.luw == F.w && F.luh == F.h) || !R.prog[1] || stage_fx(&R.prog[1]->st[1]) != FX_GRAIN || !R.ncol || !R.col[0].tex || !fsr_want()) return NULL;
+    if (fsr_is_fsr1(g_rs_mode)) {
+        if (!F1.scene_out || !F1.scene_out->vt) return NULL;
+        Tex *c = R.col[0].tex;
+        if (!rs_post_has(c) && !(c->vk && ((VTex *)c->vk)->post)) return NULL;
+        EView e;
+        eview_of(t, vt, view, &e);
+        if (e.format != t->b.format || e.lvl0 != 0 || e.swz[0] != 2 || e.swz[1] != 3 || e.swz[2] != 4 || e.swz[3] != 5) return NULL;
+        return F1.scene_frame == F.frame ? F1.scene_out->all : NULL;
+    }
+    if (!F.img[FI_OUT].vt) return NULL;
     Tex *c = R.col[0].tex;
     if (!rs_post_has(c) && !(c->vk && ((VTex *)c->vk)->post)) return NULL;      /* (a promoted target has no image until its pass) */
     EView e;
@@ -800,7 +1088,7 @@ static void fsr_draw(VStage *fs) {
         }
     }
     int fx = fs && R.prog[1] ? stage_fx(&R.prog[1]->st[1]) : 0;
-    if ((fx == FX_GRAIN || fx == FX_DOWN) && F.ran != F.frame && F.depth && F.depth_frame == F.frame && F.cam_frame == F.frame && !F.depth->dead)
+    if ((fx == FX_GRAIN || fx == FX_DOWN) && F.ran != F.frame && F.depth && F.depth_frame == F.frame && (fsr_is_fsr1(g_rs_mode) || F.cam_frame == F.frame) && !F.depth->dead)
         for (int i = 0; i < fs->nsmp; i++) {
             unsigned un = fs->smp[i].unit;
             Tex *t = NULL; View view; SamplerParams sp;
@@ -977,7 +1265,7 @@ static MvPipe *fsr_mv_pipe(VStage *vs, VkFormat dfmt) {
 static int fsr_mv_prepare(VStage *vs, int tess, MvPrep *o) {
     const Range *u = &R.ubo[0][11], *u3 = &R.ubo[0][0];
     g_mvd.open = 0;
-    if (R.ncol || !(vs->cbufs >> 14 & 1) || !u->addr || u->size > MV_MAX_BLOCK || !fsr_want() || !fsr_scene_depth()) return 0;
+    if (R.ncol || !(vs->cbufs >> 14 & 1) || !u->addr || u->size > MV_MAX_BLOCK || !fsr_temporal() || !fsr_scene_depth()) return 0;
     int fresh = mv_note(&g_mv, u->addr, (uint32_t)u->size, P(u->addr)), why;
     const uint8_t *last = fsr_mv_last(u->addr, (uint32_t)u->size, &why);
     if (g_mvlog.on < 0) g_mvlog.on = getenv("WT_FSR_MVLOG") != NULL;
@@ -1146,14 +1434,29 @@ static void fsr_shutdown(void) {
     }
     for (int i = 0; i < 2; i++) if (F.smp[i]) vkDestroySampler(V.device, F.smp[i], NULL);
     if (F.ubo) { vkDestroyBuffer(V.device, F.ubo, NULL); vmem_free(F.ubo_mem); }
+    if (F1.pipe_easu) vkDestroyPipeline(V.device, F1.pipe_easu, NULL);
+    if (F1.pipe_rcas) vkDestroyPipeline(V.device, F1.pipe_rcas, NULL);
+    if (F1.pl) vkDestroyPipelineLayout(V.device, F1.pl, NULL);
+    if (F1.dl) vkDestroyDescriptorSetLayout(V.device, F1.dl, NULL);
+    if (F1.ubo) { vkDestroyBuffer(V.device, F1.ubo, NULL); vmem_free(F1.ubo_mem); }
+    memset(&F1, 0, sizeof F1);
     memset(&F, 0, sizeof F);
 }
 /* nvn_vk_draw.c vk_present2: a frame ends */
 static void fsr_present(void) {
-    if (F.ran != F.frame) game_fsr_w = game_fsr_h = 0;      /* a frame without FSR: the game stops jittering (a later run starts it again, with a reset) */
-    if (!fsr_want() && F.img[FI_OUT].vt) {                  /* turned off: its images go (the frames in flight keep them alive, vt_garbage) */
+    if (F.ran != F.frame || fsr_is_fsr1(g_rs_mode)) game_fsr_w = game_fsr_h = 0;      /* a frame without temporal FSR: the game stops jittering */
+    if (!fsr_temporal() && F.img[FI_OUT].vt) {                  /* turned off or switched to FSR 1: temporal images go */
         for (int i = 0; i < FI_N; i++) if (F.img[i].vt) vt_garbage(F.img[i].vt);
         memset(F.img, 0, sizeof F.img); F.w = F.h = 0;
+    }
+    if (!fsr_is_fsr1(g_rs_mode) && (F1.s_out.vt || F1.p_out.vt)) {
+        if (F1.s_out.vt) vt_garbage(F1.s_out.vt);
+        if (F1.s_sharp.vt) vt_garbage(F1.s_sharp.vt);
+        if (F1.p_out.vt) vt_garbage(F1.p_out.vt);
+        if (F1.p_sharp.vt) vt_garbage(F1.p_sharp.vt);
+        memset(&F1.s_out, 0, sizeof F1.s_out); memset(&F1.s_sharp, 0, sizeof F1.s_sharp);
+        memset(&F1.p_out, 0, sizeof F1.p_out); memset(&F1.p_sharp, 0, sizeof F1.p_sharp);
+        F1.scene_out = NULL;
     }
     if (g_mvlog.on > 0) {
         if (F.frame % 300 == 0) printf("nvn_vk_fsr: motion blocks, frame %lld: %d pre-pass draws, %d blocks: %d with last frame's bytes (%d of them changed), %d the game named no slot for, %d whose slot was not drawn last frame; %d draws with a vertex stream from a compute buffer, %d whose vertex stage reads a storage buffer; velocity pass: %d draws, %d pipelines so far (%.1f ms in all, %d stages without)\n",

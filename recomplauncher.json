@@ -307,7 +307,7 @@
     },
     {
       "id": "upscaler", "label": "Upscaling", "group": "Upscaling",
-      "help": "FSR 3 works on any card. DLSS (NVIDIA RTX), FSR 4 (AMD, Windows) and XeSS (Windows) need their files: tick them when you prepare the game.",
+      "help": "FSR 1 (fast spatial, great for iGPUs) and FSR 3 work on any card. DLSS (NVIDIA RTX), FSR 4 (AMD, Windows) and XeSS (Windows) need their files: tick them when you prepare the game.",
       "choices": [
         { "label": "Off", "set": { "upscaler": "off" } },
         { "label": "FSR 3 Native AA", "set": { "upscaler": "fsr3" } },
@@ -329,7 +329,12 @@
         { "label": "XeSS Quality", "set": { "upscaler": "xess_quality" } },
         { "label": "XeSS Balanced", "set": { "upscaler": "xess_balanced" } },
         { "label": "XeSS Performance", "set": { "upscaler": "xess_performance" } },
-        { "label": "XeSS Ultra Performance", "set": { "upscaler": "xess_ultra_performance" } }
+        { "label": "XeSS Ultra Performance", "set": { "upscaler": "xess_ultra_performance" } },
+        { "label": "FSR 1", "set": { "upscaler": "fsr1" } },
+        { "label": "FSR 1 Quality", "set": { "upscaler": "fsr1_quality" } },
+        { "label": "FSR 1 Balanced", "set": { "upscaler": "fsr1_balanced" } },
+        { "label": "FSR 1 Performance", "set": { "upscaler": "fsr1_performance" } },
+        { "label": "FSR 1 Ultra Performance", "set": { "upscaler": "fsr1_ultra_performance" } }
       ],
       "defaults": { "upscaler": "off" }
     },
