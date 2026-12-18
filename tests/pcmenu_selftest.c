@@ -151,17 +151,17 @@ int main(int argc, char **argv) {
     /* the menu's rows from that file; changes through the menu */
     g_type[1] = 2;                                         /* Viola on the game's Type C */
     menu_open("test", 0, 0);                              /* (its thread runs on with the stubs' idle input) */
-    assert(g_cur[4] == 7 && !strcmp(val_name(4), "1440p"));
-    { GfxOptions *go = (GfxOptions *)gfx_options(); go->handheld = 1; assert(!strcmp(val_name(4), "794p")); go->handheld = 0; }      /* 1.6 of handheld's 496 */
+    assert(g_cur[5] == 7 && !strcmp(val_name(5), "1440p"));
+    { GfxOptions *go = (GfxOptions *)gfx_options(); go->handheld = 1; assert(!strcmp(val_name(5), "794p")); go->handheld = 0; }      /* 1.6 of handheld's 496 */
     assert(gfx_options()->aniso == 16 && gfx_options()->texture_lod_bias == -1.0f);      /* fixed: the file's anisotropic_filtering = 8 is not used */
-    assert(!gfx_options()->model_lod_high && g_cur[5] == 0);
-    change(5, 1, 0); assert(gfx_options()->model_lod_high && game_model_lod == 2 && !row_restart(5));
+    assert(!gfx_options()->model_lod_high && g_cur[6] == 0);
+    change(6, 1, 0); assert(gfx_options()->model_lod_high && game_model_lod == 2 && !row_restart(6));
     assert(gfx_ini_get("model_lod", buf, sizeof buf) && !strcmp(buf, "highest"));
-    change(5, -1, 0); assert(!gfx_options()->model_lod_high && game_model_lod == 1);
-    assert(!gfx_options()->no_film_grain && g_cur[6] == 0);      /* not in the file: the game's own */
-    change(6, 1, 0); assert(gfx_options()->no_film_grain && !row_restart(6));
+    change(6, -1, 0); assert(!gfx_options()->model_lod_high && game_model_lod == 1);
+    assert(!gfx_options()->no_film_grain && g_cur[7] == 0);      /* not in the file: the game's own */
+    change(7, 1, 0); assert(gfx_options()->no_film_grain && !row_restart(7));
     assert(gfx_ini_get("film_grain", buf, sizeof buf) && !strcmp(buf, "off"));
-    change(6, -1, 0); assert(!gfx_options()->no_film_grain);
+    change(7, -1, 0); assert(!gfx_options()->no_film_grain);
     {   int db = row_of("deband");      /* from Moon River #75: not in the file: on (off on Android) */
         assert(db >= 0 && !gfx_options()->no_deband && g_cur[db] == 0);
         change(db, 1, 0); assert(gfx_options()->no_deband && !row_restart(db));
@@ -181,36 +181,59 @@ int main(int argc, char **argv) {
         assert(gfx_option_set("hud_upscale", "bogus") && gfx_options()->hud_upscale == 0);
         set_value(hur, 0); assert(gfx_options()->hud_upscale == 0 && gfx_ini_get("hud_upscale", buf, sizeof buf) && !strcmp(buf, "off"));
     }
-    assert(!gfx_options()->upscaler && g_cur[7] == 0);      /* issue 118: not in the file: off */
-    pcmenu_take_work(); change(7, 1, 0); assert(gfx_options()->upscaler == 1 && row_restart(7) && !(g_work & 4));      /* applies when the panel closes */
+    {   /* graphics_preset (from Moon River #133): four rows set together through their own rows, Custom when they match no preset, nothing locked */
+        int gp = row_of("graphics_preset"), rsr = row_of("resolution_scale"), db = row_of("deband");
+        assert(gp == 4 && row_count(gp) == GFX_PRESET_COUNT && k_rows[gp].apply == A_GFX_PRESET && row_on(gp) && !g_lock_why[gp]);
+        for (const char *c = k_rows[gp].help; *c; ) { int cp = utf8(&c); assert(cp == ' ' || stbtt_FindGlyphIndex(&g_f_ui, cp)); }
+        assert(g_cur[gp] == -1 && !strcmp(val_name(gp), "Custom") && !row_restart(gp));      /* the file's 1.6 with the HUD off */
+        pcmenu_take_work();
+        set_value(gp, 0);                                  /* Low */
+        assert(g_cur[gp] == 0 && !strcmp(val_name(gp), "Low") && gfx_options()->scale == 0.5f && !gfx_options()->hud_upscale && gfx_options()->no_deband && !gfx_options()->model_lod_high && game_model_lod == 1);
+        assert(gfx_options()->aniso == 16 && gfx_options()->texture_lod_bias == -1.0f && !strcmp(val_name(rsr), "450p"));
+        assert(row_restart(gp) && row_restart(rsr) && !(g_work & 4) && gfx_ini_get("deband", buf, sizeof buf) && !strcmp(buf, "off"));
+        change(db, -1, 0); assert(g_cur[gp] == -1 && !strcmp(val_name(gp), "Custom") && !gfx_options()->no_deband && !g_lock_why[db]);
+        change(db, 1, 0); assert(g_cur[gp] == 0);          /* back to Low's values: Low again */
+        set_value(gp, 2);                                  /* High */
+        assert(g_cur[gp] == 2 && gfx_options()->scale == 1.2f && gfx_options()->hud_upscale == 2 && !gfx_options()->no_deband && gfx_options()->model_lod_high && game_model_lod == 2);
+        set_value(gp, 3);                                  /* Ultra: 1.6, the running scale, so nothing waits */
+        assert(g_cur[gp] == 3 && gfx_options()->scale == 1.6f && gfx_options()->hud_upscale == 4 && gfx_options()->model_lod_high && !row_restart(gp));
+        assert(gfx_ini_get("hud_upscale", buf, sizeof buf) && !strcmp(buf, "4x") && gfx_ini_get("model_lod", buf, sizeof buf) && !strcmp(buf, "highest"));
+        pcmenu_key_set("graphics_preset", "medium");       /* the game's Options path: the same */
+        assert(!strcmp(pcmenu_key_get("graphics_preset", NULL), "medium") && gfx_options()->scale == 1.0f && !gfx_options()->hud_upscale && !gfx_options()->no_deband && !gfx_options()->model_lod_high && game_model_lod == 1);
+        set_value(rsr, find_val(rsr, "1.6")); assert(g_cur[gp] == -1 && !strcmp(pcmenu_key_get("graphics_preset", NULL), "Custom"));
+        /* an older file's profile = low forces nothing now */
+        assert(gfx_option_set("profile", "low") && gfx_options()->scale == 1.6f && gfx_options()->aniso == 16 && gfx_options()->texture_lod_bias == -1.0f && !gfx_options()->no_deband);
+    }
+    assert(!gfx_options()->upscaler && g_cur[8] == 0);      /* issue 118: not in the file: off */
+    pcmenu_take_work(); change(8, 1, 0); assert(gfx_options()->upscaler == 1 && row_restart(8) && !(g_work & 4));      /* applies when the panel closes */
     assert(gfx_ini_get("upscaler", buf, sizeof buf) && !strcmp(buf, "fsr3"));
-    change(7, 1, 0); change(7, 1, 0); change(7, 1, 0); change(7, 1, 0); assert(gfx_options()->upscaler == 5 && !strcmp(val_name(7), "FSR 3 Ultra Performance"));
+    change(8, 1, 0); change(8, 1, 0); change(8, 1, 0); change(8, 1, 0); assert(gfx_options()->upscaler == 5 && !strcmp(val_name(8), "FSR 3 Ultra Performance"));
     assert(gfx_ini_get("upscaler", buf, sizeof buf) && !strcmp(buf, "fsr3_ultra_performance"));
-    for (int i = 0; i < 10; i++) change(7, 1, 0);      /* DLSS (6 .. 10), then FSR 4 (11 .. 15) */
-    assert(gfx_options()->upscaler == 15 && !strcmp(val_name(7), "FSR 4 Ultra Performance"));
+    for (int i = 0; i < 10; i++) change(8, 1, 0);      /* DLSS (6 .. 10), then FSR 4 (11 .. 15) */
+    assert(gfx_options()->upscaler == 15 && !strcmp(val_name(8), "FSR 4 Ultra Performance"));
     assert(gfx_ini_get("upscaler", buf, sizeof buf) && !strcmp(buf, "fsr4_ultra_performance"));
-    for (int i = 0; i < 5; i++) change(7, 1, 0);       /* XeSS (16 .. 20) */
-    assert(gfx_options()->upscaler == 20 && !strcmp(val_name(7), "XeSS Ultra Performance"));
+    for (int i = 0; i < 5; i++) change(8, 1, 0);       /* XeSS (16 .. 20) */
+    assert(gfx_options()->upscaler == 20 && !strcmp(val_name(8), "XeSS Ultra Performance"));
     assert(gfx_ini_get("upscaler", buf, sizeof buf) && !strcmp(buf, "xess_ultra_performance"));
-    change(7, 1, 0);                                   /* FSR 1 (21 .. 25): the last of the 26 values */
-    assert(gfx_options()->upscaler == 21 && !strcmp(val_name(7), "FSR 1"));
+    change(8, 1, 0);                                   /* FSR 1 (21 .. 25): the last of the 26 values */
+    assert(gfx_options()->upscaler == 21 && !strcmp(val_name(8), "FSR 1"));
     assert(gfx_ini_get("upscaler", buf, sizeof buf) && !strcmp(buf, "fsr1"));
-    for (int i = 0; i < 4; i++) change(7, 1, 0);
-    assert(gfx_options()->upscaler == 25 && !strcmp(val_name(7), "FSR 1 Ultra Performance"));
+    for (int i = 0; i < 4; i++) change(8, 1, 0);
+    assert(gfx_options()->upscaler == 25 && !strcmp(val_name(8), "FSR 1 Ultra Performance"));
     assert(gfx_ini_get("upscaler", buf, sizeof buf) && !strcmp(buf, "fsr1_ultra_performance"));
-    for (int k = 0; k < 25; k++) change(7, -1, 0);
+    for (int k = 0; k < 25; k++) change(8, -1, 0);
     assert(!gfx_options()->upscaler);
-    assert(gfx_options()->sharpness == 0.0f && g_cur[8] == 0);      /* issue 119: not in the file: off */
-    change(8, 1, 0); change(8, 1, 0); assert(fabsf(gfx_options()->sharpness - 0.4f) < 1e-6f && !row_restart(8) && !strcmp(val_name(8), "40 %"));      /* applies while the game runs */
+    assert(gfx_options()->sharpness == 0.0f && g_cur[9] == 0);      /* issue 119: not in the file: off */
+    change(9, 1, 0); change(9, 1, 0); assert(fabsf(gfx_options()->sharpness - 0.4f) < 1e-6f && !row_restart(9) && !strcmp(val_name(9), "40 %"));      /* applies while the game runs */
     assert(gfx_ini_get("sharpness", buf, sizeof buf) && !strcmp(buf, "40"));
-    change(8, -1, 0); change(8, -1, 0); assert(gfx_options()->sharpness == 0.0f);
-    assert(!gfx_options()->frame_gen && g_cur[9] == 0);      /* issue 119: not in the file: off */
-    change(9, 1, 0); assert(gfx_options()->frame_gen == 1 && !row_restart(9) && !strcmp(val_name(9), "On"));      /* on: the generator's row decides which (fsr when not in the file); applies while the game runs */
+    change(9, -1, 0); change(9, -1, 0); assert(gfx_options()->sharpness == 0.0f);
+    assert(!gfx_options()->frame_gen && g_cur[10] == 0);      /* issue 119: not in the file: off */
+    change(10, 1, 0); assert(gfx_options()->frame_gen == 1 && !row_restart(10) && !strcmp(val_name(10), "On"));      /* on: the generator's row decides which (fsr when not in the file); applies while the game runs */
     assert(gfx_ini_get("frame_generation", buf, sizeof buf) && !strcmp(buf, "on"));
-    change(10, 1, 0); assert(gfx_options()->frame_gen == 2 && !strcmp(val_name(10), "DLSS"));
-    change(9, -1, 0); assert(!gfx_options()->frame_gen && gfx_options()->frame_gen_kind == 2);      /* off keeps the choice */
-    change(9, 1, 0); assert(gfx_options()->frame_gen == 2);
-    change(9, -1, 0); change(10, -1, 0); assert(!gfx_options()->frame_gen);
+    change(11, 1, 0); assert(gfx_options()->frame_gen == 2 && !strcmp(val_name(11), "DLSS"));
+    change(10, -1, 0); assert(!gfx_options()->frame_gen && gfx_options()->frame_gen_kind == 2);      /* off keeps the choice */
+    change(10, 1, 0); assert(gfx_options()->frame_gen == 2);
+    change(10, -1, 0); change(11, -1, 0); assert(!gfx_options()->frame_gen);
     change(2, 1, 0); assert(gfx_options()->present == 4 && g_vsync_applied == 1 && (g_work & 2));      /* auto -> display */
     assert(!strcmp(val_name(3), "60 fps") && !row_restart(3));
     change(3, -1, 0); assert(!strcmp(val_name(3), "40 fps") && row_restart(3));
@@ -224,10 +247,10 @@ int main(int argc, char **argv) {
     change(3, 1, 0); assert(!strcmp(val_name(3), "240 fps"));
     for (int k = 0; k < 5; k++) change(3, -1, 0);
     assert(!strcmp(val_name(3), "60 fps") && !row_restart(3));
-    pcmenu_take_work(); change(4, 1, 0); assert(row_restart(4) && !(g_work & 4));      /* 1.6 -> 2.0: applies when the panel closes */
-    change(4, 1, 0); change(4, 1, 0); change(4, 1, 0); assert(g_cur[4] == 10);      /* 3.0, the last: right stops there */
-    change(4, 1, 1); assert(g_cur[4] == 0); change(4, 1, 0); change(4, 1, 0); change(4, 1, 0); change(4, 1, 0); change(4, 1, 0);      /* A goes round */
-    g_sel = 4; g_ver++;
+    pcmenu_take_work(); change(5, 1, 0); assert(row_restart(5) && !(g_work & 4));      /* 1.6 -> 2.0: applies when the panel closes */
+    change(5, 1, 0); change(5, 1, 0); change(5, 1, 0); assert(g_cur[5] == 10);      /* 3.0, the last: right stops there */
+    change(5, 1, 1); assert(g_cur[5] == 0); change(5, 1, 0); change(5, 1, 0); change(5, 1, 0); change(5, 1, 0); change(5, 1, 0);      /* A goes round */
+    g_sel = 5; g_ver++;
     panel(dir, "pcmenu_1280x720", 1280, 720);
     panel(dir, "pcmenu_3840x2160", 3840, 2160);
     g_sel = 2; g_ver++;
@@ -336,7 +359,7 @@ int main(int argc, char **argv) {
     AcquireSRWLockExclusive(&g_lock); page_go(0); g_ver++; ReleaseSRWLockExclusive(&g_lock);
     /* closing: every player reads an idle pad until that player has let go (player 2 = a keyboard holding Esc = Plus) */
     InterlockedExchange(&g_open, 0); Sleep(200);           /* the menu's thread ends: what it does at a close */
-    assert(g_release == 0xff && !g_guest_frozen && (g_work & 4) && !row_restart(4));
+    assert(g_release == 0xff && !g_guest_frozen && (g_work & 4) && !row_restart(5));
     pcmenu_take_work();
     assert(pcmenu_gate(1, 1u << 10) == 1);                 /* player 2 still holds Plus: not given */
     assert(pcmenu_gate(0, 0) == 0);                        /* player 1 let go: its input is back at once */
@@ -418,6 +441,16 @@ int main(int argc, char **argv) {
     assert(!strstr(s, "\r\n"));
     spit(old, s);
     assert(gfx_ini_refresh(old) == 0);
+    {   /* Moon River #133: an older file's profile line goes, and profile = low comes forward as the Low preset's values */
+        spit(old, "profile = low\nresolution_scale = 1.6\nhud_upscale = 4x\nvsync = off\nmystery = 7\n");
+        assert(gfx_ini_refresh(old) == 1);
+        char *m = slurp(old);
+        assert(!strstr(m, "profile") && strstr(m, "\nresolution_scale = 0.5\n") && strstr(m, "\nhud_upscale = off\n") && strstr(m, "\ndeband = off\n") && strstr(m, "\nmodel_lod = game\n"));
+        assert(strstr(m, "\nvsync = off\n") && strstr(m, "\nmystery = 7\n") && gfx_ini_refresh(old) == 0);      /* other keys kept; once */
+        free(m);
+        spit(old, "profile = custom\nresolution_scale = 1.6\n");
+        assert(gfx_ini_refresh(old) == 1 && !strstr(m = slurp(old), "profile") && strstr(m, "\nresolution_scale = 1.6\n")); free(m);
+    }
     { char *d = strstr(s, "\nvsync = auto\n") + 1; memmove(d, d + 13, strlen(d + 13) + 1); }      /* a key gone: LF stays */
     spit(old, s);
     assert(gfx_ini_refresh(old) == 1 && !strstr(slurp(old), "\r\n") && strstr(slurp(old), "\nvsync = auto\n"));

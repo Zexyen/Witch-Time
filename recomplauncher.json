@@ -190,6 +190,17 @@
       "defaults": { "volume": "100" }
     },
     {
+      "id": "graphics_preset", "label": "Graphics preset", "group": "Graphics",
+      "help": "Sets internal resolution, HUD upscaling, debanding and model detail together. Each can still be changed on its own afterwards.",
+      "choices": [
+        { "label": "Low", "set": { "resolution_scale": "0.5", "hud_upscale": "off", "deband": "off", "model_lod": "game" } },
+        { "label": "Medium", "set": { "resolution_scale": "1.0", "hud_upscale": "off", "deband": "on", "model_lod": "game" } },
+        { "label": "High", "set": { "resolution_scale": "1.2", "hud_upscale": "2x", "deband": "on", "model_lod": "highest" } },
+        { "label": "Ultra", "set": { "resolution_scale": "1.6", "hud_upscale": "4x", "deband": "on", "model_lod": "highest" } }
+      ],
+      "defaults": { "resolution_scale": "1.0", "hud_upscale": "off", "deband": "on", "model_lod": "game" }
+    },
+    {
       "id": "resolution_scale", "label": "Internal resolution", "group": "Graphics",
       "help": "What the game renders at. 900p is the console's own; the first start at another size stops a while for its shaders.",
       "choices": [

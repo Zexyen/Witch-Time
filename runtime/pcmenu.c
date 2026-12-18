@@ -107,7 +107,7 @@ int mod_switch_mod_set(int i, int on);                     /* writes mods.ini an
 int mod_switch_any_on(void);                               /* 1 while any is on: no achievements */
 
 /* A_QUIT: ends the game. From A_PROMPTS on the Controls page's rows: A_PROMPTS, A_MENU_SWAP, A_LAYOUT, A_DEADZONE keys of controllers.ini (A_MOUSE_CAM .. A_MOUSE_SPIN too, on the keys' page), A_PAGE opens a page of its own (slot: 2 the pad's buttons, rows from A_CHAR on; 3 the keyboard and mouse, issue 338, rows from A_KB_RESET on). A_MOD: the Mods page's rows (issue 253), slot = the mod */
-enum { A_LIVE, A_MODEL, A_VSYNC, A_WINDOW, A_SIZE, A_SCALE, A_RESTART, A_HUD, A_QUIT, A_PROMPTS, A_MENU_SWAP, A_LAYOUT, A_DEADZONE, A_PAGE, A_CHAR, A_PRESET, A_BIND, A_KB_RESET, A_MOUSE_CAM, A_MOUSE_SENS, A_MOUSE_INV, A_MOUSE_SPIN, A_KB, A_MOD };
+enum { A_LIVE, A_MODEL, A_VSYNC, A_WINDOW, A_SIZE, A_SCALE, A_RESTART, A_HUD, A_GFX_PRESET, A_QUIT, A_PROMPTS, A_MENU_SWAP, A_LAYOUT, A_DEADZONE, A_PAGE, A_CHAR, A_PRESET, A_BIND, A_KB_RESET, A_MOUSE_CAM, A_MOUSE_SENS, A_MOUSE_INV, A_MOUSE_SPIN, A_KB, A_MOD };
 #define ROW_VALUES 26
 typedef struct {
     const char *key, *label, *help, *env, *dflt;           /* dflt: the reader's value when the key is not in the file */
@@ -129,6 +129,8 @@ static const Row k_rows[] = {
      {"auto", "display", "clock", "off", "on", "mailbox"}, {"Auto", "Display", "Clock", "Off", "On", "Mailbox"}},
     {"frame_rate", "Frame rate (experimental)", "Target frame rate (30 to 960 in graphics.ini), keeping real time down to 15 fps. Below 60 caps cleanly for weaker hardware; above 60 some effects, input windows and countdowns may still differ from 60. Applies at the next start.", NULL, "60", A_RESTART, 0,
      {"30", "40", "60", "90", "120", "144", "165", "240"}, {"30 fps", "40 fps", "60 fps", "90 fps", "120 fps", "144 fps", "165 fps", "240 fps"}},
+    {"graphics_preset", "Graphics preset", "Sets internal resolution, HUD upscaling, debanding and model detail together. Each can still be changed on its own afterwards.", NULL, "medium", A_GFX_PRESET, 0,
+     {"low", "medium", "high", "ultra"}, {"Low", "Medium", "High", "Ultra"}},      /* [witchtime] from Moon River #133 (gfx_options.c gfx_presets); Custom when the rows match none */
     {"resolution_scale", "Internal resolution", "The size the game renders at (900p is its own; 496p with console_mode = handheld). Applies when this panel closes. The first time away from 900p the game may stop for a while as its shaders are prepared.", "WT_VK_SCALE", "1.0", A_SCALE, 0,
      {"0.4", "0.5", "0.6", "0.75", "0.8", "1.0", "1.2", "1.6", "2.0", "2.4", "3.0"},
      {"360p", "450p", "540p", "675p", "720p", "900p", "1080p", "1440p", "1800p", "2160p", "2700p"}},
@@ -324,6 +326,14 @@ static void page_go(int page) {
     g_sel = 0;
     while (g_sel < NROW - 1 && !row_on(g_sel)) g_sel++;
 }
+static void preset_show(int first) {                       /* the preset row from what runs: a preset, or Custom */
+    int p = gfx_preset_match(gfx_options());
+    for (int i = 0; i < NROW; i++) {
+        if (k_rows[i].apply != A_GFX_PRESET) continue;
+        if ((g_cur[i] = p) < 0) snprintf(g_raw[i], sizeof g_raw[i], "Custom");
+        if (first) g_start[i] = p;
+    }
+}
 static void menu_init(void) {                              /* the first opening: the file's values = what runs */
     const GfxOptions *o = gfx_options();
     char v[64];
@@ -343,8 +353,9 @@ static void menu_init(void) {                              /* the first opening:
         g_shown[i] = (!r->optional || have) && !pcmenu_key_hidden(r->key);
         if ((g_cur[i] = find_val(i, v)) < 0) snprintf(g_raw[i], sizeof g_raw[i], "%s", v);
         g_start[i] = g_cur[i];
-        g_lock_why[i] = g_env_set[i] ? 1 : o->profile == 1 && (!strcmp(r->key, "vsync") || !strcmp(r->key, "resolution_scale") || !strcmp(r->key, "deband") || !strcmp(r->key, "hud_upscale")) ? 2 : r->apply == A_SIZE && g_cur[i - 1] ? 3 : 0;   /* 3: not windowed (the window row is the one above) */
+        g_lock_why[i] = g_env_set[i] ? 1 : r->apply == A_SIZE && g_cur[i - 1] ? 3 : 0;   /* 3: not windowed (the window row is the one above) */
     }
+    preset_show(1);
     if (!g_shown[g_sel]) g_sel = 0;
     g_inited = 1;
 }
@@ -811,7 +822,9 @@ static const char *val_name(int i) {
     }
     return g_cur[i] >= 0 ? k_rows[i].name[g_cur[i]] : g_raw[i];
 }
+static int row_of(const char *key);
 static int row_restart(int i) {                            /* a value that is not the running one yet */
+    if (k_rows[i].apply == A_GFX_PRESET) return row_restart(row_of("resolution_scale"));      /* (its only key that waits) */
     if (g_cur[i] == g_start[i]) return 0;
     return k_rows[i].apply == A_RESTART || (k_rows[i].apply == A_SCALE && g_open) || ((k_rows[i].apply == A_WINDOW || k_rows[i].apply == A_SIZE) && g_nowin);
 }
@@ -1026,9 +1039,8 @@ static void draw_panel_words(int W, int H, float s) {
     Rgb sc = C_INK; int dot = 0;
     if (g_lock_why[g_sel] == 1) { snprintf(st_txt, sizeof st_txt, "Set by the environment variable %s", k_rows[g_sel].env); sc = C_MUTE; }
     else if (g_lock_why[g_sel] == 3) { snprintf(st_txt, sizeof st_txt, "Borderless and fullscreen use the monitor's size"); sc = C_MUTE; }
-    else if (g_lock_why[g_sel] == 2) { snprintf(st_txt, sizeof st_txt, "Set by profile = low in graphics.ini"); sc = C_MUTE; }
     else if (g_sel == g_mod_fail) { snprintf(st_txt, sizeof st_txt, g_mod_why ? "Its blocks are off: turn them on in the launcher's Mods window" : "config/mods.ini could not be written; not changed"); dot = 1; }
-    else if (row_restart(g_sel)) { snprintf(st_txt, sizeof st_txt, "Saved; applies %s", k_rows[g_sel].apply == A_SCALE ? "when this panel closes" : "at the next start"); dot = 1; }
+    else if (row_restart(g_sel)) { snprintf(st_txt, sizeof st_txt, "Saved; applies %s", k_rows[g_sel].apply == A_SCALE || k_rows[g_sel].apply == A_GFX_PRESET ? "when this panel closes" : "at the next start"); dot = 1; }
     else if (g_cur[g_sel] != g_start[g_sel]) snprintf(st_txt, sizeof st_txt, "Applied and saved");
     if (st_txt[0]) {
         float px = 16 * s, w = text_w(&g_f_ui, st_txt, px, 0.5f * s), xr = W - 50 * s - 22 * s;
@@ -1379,6 +1391,13 @@ static void set_value(int i, int k) {                    /* value k of row i: wr
         return;
     }
     else if (r->apply == A_PAGE || r->apply == A_KB_RESET) return;
+    else if (r->apply == A_GFX_PRESET) {                   /* each key through its own row: written and applied as there (a row set by a variable stays) */
+        const GfxPreset *p = &gfx_presets[k];
+        const char *const key[4] = {"resolution_scale", "hud_upscale", "deband", "model_lod"}, *const val[4] = {p->resolution_scale, p->hud_upscale, p->deband, p->model_lod};
+        for (int m = 0; m < 4; m++) { int j = row_of(key[m]); set_value(j, find_val(j, val[m])); }
+        printf("pcmenu: %s = %s (%s)\n", r->key, r->val[k], g_cur[i] != k ? "not every key could change: Custom" : row_restart(i) ? "applies when the panel closes" : "applied");
+        return;
+    }
     else if (r->apply == A_MOD) {                          /* issue 253: the game's code now (the panel holds the game), mods.ini for the next start */
         ok = mod_switch_mod_set(r->slot, k);
         g_cur[i] = mod_switch_mod_get(r->slot);            /* what runs now: also when not written, or its blocks are off */
@@ -1405,6 +1424,7 @@ static void set_value(int i, int k) {                    /* value k of row i: wr
     case A_SCALE: if (!g_open) add_work(4); break;         /* (the panel: when it closes) */
     default: break;
     }
+    preset_show(0);
     printf("pcmenu: %s = %s (%s)\n", r->key, r->val[k], !row_restart(i) ? "applied" : r->apply == A_SCALE ? "applies when the panel closes" : "applies at the next start");
 }
 /* a value's first two numbers (1.4; 1366x768; 16:10); 0 when it starts with none (auto, game) */
@@ -1475,7 +1495,7 @@ void pcmenu_key_set(const char *key, const char *val) {
     int was = g_cur[i];
     set_value(i, find_val(i, val));
     if (g_cur[i] != was) g_ver++;
-    else if (g_lock_why[i]) printf("pcmenu: %s is set by %s: not changed\n", key, g_lock_why[i] == 1 ? k_rows[i].env : g_lock_why[i] == 3 ? "the display mode" : "profile = low");
+    else if (g_lock_why[i]) printf("pcmenu: %s is set by %s: not changed\n", key, g_lock_why[i] == 1 ? k_rows[i].env : "the display mode");
     ReleaseSRWLockExclusive(&g_lock);
     if (g_work && !g_open) nvn_front_post_pcmenu();        /* (outside the lock: the job takes it, and this may wait for room in the queue) */
 }
@@ -1578,7 +1598,7 @@ static DWORD WINAPI menu_thread(LPVOID arg) {
     }
     InterlockedExchange(&g_release, 0xff);                 /* each player reads an idle pad until it has let go of everything */
     AcquireSRWLockExclusive(&g_lock);
-    for (int i = 0; i < NROW; i++) if (k_rows[i].apply == A_SCALE) g_start[i] = g_cur[i];
+    for (int i = 0; i < NROW; i++) if (k_rows[i].apply == A_SCALE || k_rows[i].apply == A_GFX_PRESET) g_start[i] = g_cur[i];
     InterlockedExchange(&g_open, 0);
     ReleaseSRWLockExclusive(&g_lock);
     if (!g_display_close) { add_work(4); nvn_front_post_pcmenu(); }      /* before the game goes on: its next commands come after the job */
