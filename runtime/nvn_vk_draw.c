@@ -2033,6 +2033,7 @@ static VTex *vt_get(Tex *t) { return vt_get2(t, 1); }
  * targets and which targets have the window's shape: the game makes its scene targets again for it, the others (the interface's)
  * were left at the old one, the HUD drawn through them off its place. Images already of their new size are left as they are. */
 static float g_rs_shape = -1.0f;                   /* the shape (rs_aspect) the images were made for */
+static void prep_rs_flip(void);
 static void rs_apply(void) {
     float was = rs_scale(), was_r = rs_render_scale(), shape = rs_aspect();
     int n = 0, was_on = RS_ON, only_shape;
@@ -2069,6 +2070,7 @@ static void rs_apply(void) {
     garbage_collect();
     QueryPerformanceFrequency(&fq);
     printf("nvn_vk_scale: internal resolution scale %.3f -> %.3f (the scene's %.3f -> %.3f), screen shape %.4f, while the game runs: %d images made again in %.1f ms\n", (double)was, (double)rs_scale(), (double)was_r, (double)rs_render_scale(), (double)shape, n, (double)(tk() - t0) * 1000.0 / (double)fq.QuadPart);
+    if (was_on != RS_ON) prep_rs_flip();
 }
 /* Session 8, render thread, after every present. A texture used to get its image, and its texels read out of the game's
  * memory (hash, de-swizzle, copy into the stream ring), at the first draw that sampled it: the first frame of a fight paid
@@ -7434,7 +7436,7 @@ void pcmenu_prep_hide(void);
  * at the next tick, vkQueuePresentKHR is not called there: what it needs is kept here and the vsync thread posts
  * nvn_vk_present_flush_job at the tick (render thread, between two other jobs). An out-of-date swapchain found here is
  * made again at the next present (not in the middle of a frame's commands). */
-int display_present_defer(void); int display_present_due(void); void display_present_flushed(void); void display_present_done(int fight);      /* display.c */
+int display_present_defer(void); int display_present_due(void); void display_present_flushed(void); void display_present_done(int fight); void display_present_time_ms(double ms);      /* display.c */
 /* [witchtime] issue 119, frame generation (nvn_vk_fg.c): two kept presents. [0] is the one kept for the tick (with frame
  * generation: the generated picture, gen = 1); [1] is the real frame of that game frame, which goes to the window half a
  * frame after [0] did (fg_arm starts the timer; its thread posts nvn_vk_fg_flush_job). Always [0] before [1]. */
@@ -7449,8 +7451,13 @@ static void present_flush_one(int k) {
     if (g_pend[k].sc != V.swapchain || !V.swapchain) return;      /* the swapchain was made again meanwhile: the image went with it */
     VkPresentInfoKHR pr = {VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};
     pr.waitSemaphoreCount = 1; pr.pWaitSemaphores = &g_pend[k].rend; pr.swapchainCount = 1; pr.pSwapchains = &g_pend[k].sc; pr.pImageIndices = &g_pend[k].index;
+    LONG64 qp0 = tk();
     VkResult r = vkQueuePresentKHR(V.queue, &pr);
-    if (!k) display_present_done(g_pend[k].fight);
+    if (!k) {
+        LARGE_INTEGER fq; QueryPerformanceFrequency(&fq);
+        display_present_time_ms((double)(tk() - qp0) * 1000.0 / (double)fq.QuadPart);
+        display_present_done(g_pend[k].fight);
+    }
     if (r == VK_ERROR_OUT_OF_DATE_KHR || swap_suboptimal(r) || g_pend[k].suboptimal) g_pend_recreate = 1;
     else vk_ok("vkQueuePresentKHR", r);
     if (r == VK_SUCCESS || r == VK_SUBOPTIMAL_KHR) { LONG64 nowt = tk(); if (g_gap_prev && nowt - g_gap_prev > g_gap_max) g_gap_max = nowt - g_gap_prev; g_gap_prev = nowt; g_wd_beat = nowt; }
@@ -7495,17 +7502,15 @@ static void present_progress(float frac) { if (!g_ovl.bar_arg) return; g_ovl.fra
  * NOT covered (said in the log line at the end): pipelines of pairs never drawn on this PC are still linked at their first
  * loading screen or draw (a link is 0.011 ms on NVIDIA, up to 3.9 ms on Intel). */
 extern volatile LONG g_display_close;              /* display.c */
-static void prep_first_hold(LONG64 frame) {
-    static int done, mode = -1;
-    if (done) return;
-    if (mode < 0) { const char *e = getenv("WT_VK_PREPARE"); mode = e ? (!_stricmp(e, "background") ? 1 : !_stricmp(e, "off") ? 2 : 0) : gfx_options()->shader_prepare; }
-    if (mode || !g_prep_thread || g_prep_marked || g_prep_limited || !g_ovl.bar_arg) { done = 1; if (frame < 3) printf("nvn_vk_prep: first-run screen not shown: %s\n", mode == 1 ? "shader_prepare = background" : mode == 2 ? "shader_prepare = off" : !g_prep_thread ? "the preparation is off" : g_prep_marked ? "the marker of an earlier run is there: everything was prepared for this GPU, driver and version; straight to the game" : "test limit"); return; }
-    if (g_prep_state == 2 || g_prep_state == 3) { done = 1; return; }
+static int prep_prepare_mode(void) {
+    const char *e = getenv("WT_VK_PREPARE");
+    return e ? (!_stricmp(e, "background") ? 1 : !_stricmp(e, "off") ? 2 : 0) : gfx_options()->shader_prepare;
+}
+static void prep_hold_loop(LONG64 frame, const char *label) {
     LARGE_INTEGER fq; QueryPerformanceFrequency(&fq);
     LONG64 t0 = tk(), tlog = t0;
     int stopped = 0;
-    done = 1;
-    printf("nvn_vk_prep: FIRST-RUN PREPARATION: no marker %s for this GPU, driver and version (first start here, a new driver, or new game data): the game is held at its first frame (%lld) until every shader is prepared; %d workers at normal priority\n", g_prep_marker, (long long)frame, g_pw_nthread);
+    printf("nvn_vk_prep: %s: no marker %s for this GPU, driver and version (first start here, a new driver, resolution scale mode, or new game data): the game is held at frame %lld until shaders are prepared; %d workers at normal priority\n", label, g_prep_marker, (long long)frame, g_pw_nthread);
     fflush(stdout);
     g_ovl.screen = 1;
     char info[96];
@@ -7533,12 +7538,33 @@ static void prep_first_hold(LONG64 frame) {
     g_ovl.screen = 0;
     pcmenu_prep_hide();
     double el = (double)(tk() - t0) / (double)fq.QuadPart;
-    if (stopped) printf("nvn_vk_prep: FIRST-RUN PREPARATION STOPPED after %.1f s (the window was closed): the pipeline cache is saved on the exit path, no marker: the next start goes on from the stage records and the cache\n", el);
+    if (stopped) printf("nvn_vk_prep: %s STOPPED after %.1f s (the window was closed): the pipeline cache is saved on the exit path, no marker: the next start goes on from the stage records and the cache\n", label, el);
     else {
-        printf("nvn_vk_prep: FIRST-RUN PREPARATION FINISHED in %.1f s on %d workers (state %d): %lld stage jobs; the pipeline cache and the marker are written now; pipelines of pairs never drawn on this PC are NOT made here (linked at their first loading screen)\n", el, g_pw_nthread, g_prep_state, (long long)g_pq_done);
+        printf("nvn_vk_prep: %s FINISHED in %.1f s on %d workers (state %d): %lld stage jobs; the pipeline cache and the marker are written now; pipelines of pairs never drawn on this PC are NOT made here (linked at their first loading screen)\n", label, el, g_pw_nthread, g_prep_state, (long long)g_pq_done);
+        if (g_pcw_thread) { WaitForSingleObject(g_pcw_thread, 60000); CloseHandle(g_pcw_thread); g_pcw_thread = NULL; }
         if (InterlockedExchange(&g_pcsave_want, 0)) pcache_save_at(1, 1);
     }
     fflush(stdout);
+}
+static void prep_first_hold(LONG64 frame) {
+    static int done;
+    if (done) return;
+    int mode = prep_prepare_mode();
+    if (mode || !g_prep_thread || g_prep_marked || g_prep_limited || !g_ovl.bar_arg) { done = 1; if (frame < 3) printf("nvn_vk_prep: first-run screen not shown: %s\n", mode == 1 ? "shader_prepare = background" : mode == 2 ? "shader_prepare = off" : !g_prep_thread ? "the preparation is off" : g_prep_marked ? "the marker of an earlier run is there: everything was prepared for this GPU, driver and version; straight to the game" : "test limit"); return; }
+    if (g_prep_state == 2 || g_prep_state == 3) { done = 1; return; }
+    done = 1;
+    prep_hold_loop(frame, "FIRST-RUN PREPARATION");
+}
+static void prep_rs_flip(void) {
+    int mode = prep_prepare_mode();
+    if (mode == 2 || !g_pcm_last.win) return;      /* shader_prepare = off, or before the first present (prep_first_hold handles it) */
+    if (!prep_rs_restart()) return;
+    if (mode == 0) {
+        void *prev = g_ovl.bar_arg;
+        g_ovl.bar_arg = &g_pcm_last;
+        prep_hold_loop(nvn_front_frame_next(), "RESOLUTION-SCALE PREPARATION");
+        g_ovl.bar_arg = prev;
+    }
 }
 static void vk_present(void *arg) { vk_present2(arg, 0); }
 #ifdef __ANDROID__
@@ -7820,8 +7846,13 @@ swap: ;
             if (display_present_due()) present_flush_one(0);
             r = VK_SUCCESS;
         } else {
+        LONG64 qp0 = tk();
         r = vkQueuePresentKHR(V.queue, &pr);
-        if (!progress) display_present_done(g_in_fight);
+        if (!progress) {
+            LARGE_INTEGER fq; QueryPerformanceFrequency(&fq);
+            display_present_time_ms((double)(tk() - qp0) * 1000.0 / (double)fq.QuadPart);
+            display_present_done(g_in_fight);
+        }
         if (r == VK_ERROR_OUT_OF_DATE_KHR || swap_suboptimal(r) || suboptimal) { cmd_wait_all(); swapchain_destroy(); InterlockedIncrement64(&g_vk_recreated); }
         else vk_ok("vkQueuePresentKHR", r);
         if (gen) fg_arm();
