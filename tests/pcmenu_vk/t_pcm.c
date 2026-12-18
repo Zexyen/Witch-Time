@@ -10,6 +10,9 @@ static GfxOptions g_o = {.width = 1920, .height = 1080, .shader_prepare = 0};
 const GfxOptions *gfx_options(void) { return &g_o; }
 int gfx_ini_get(const char *k, char *v, size_t n) { (void)k; (void)v; (void)n; return 0; }
 int gfx_option_set(const char *k, const char *v) { (void)k; (void)v; return 1; }
+const GfxPreset gfx_presets[GFX_PRESET_COUNT] = {{"low", "Low", "0.5", "off", "off", "game"}, {"medium", "Medium", "1.0", "off", "on", "game"},
+                                                 {"high", "High", "1.2", "2x", "on", "highest"}, {"ultra", "Ultra", "1.6", "4x", "on", "highest"}};
+int gfx_preset_match(const GfxOptions *o) { (void)o; return -1; }
 void nnhid_menu_read(uint64_t *b, int *lx, int *ly, int s) { *b = 0; *lx = *ly = 0; (void)s; }
 int nnhid_menu_key(int vk) { (void)vk; return 0; }
 uint32_t nnhid_menu_pad(void) { return 0; }

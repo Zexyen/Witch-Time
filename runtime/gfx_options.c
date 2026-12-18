@@ -123,12 +123,6 @@ static const char *const k_default_ini =
 ";   background or off: no screen, prepared while the game runs at low priority (WT_VK_PREP=0 skips it).\r\n"
 "shader_prepare = first_run\r\n"
 "\r\n"
-"; profile = custom | low\r\n"
-";   custom: every key of this file as written. low: the set measured for a weak or integrated GPU (2026-10-12, Intel\r\n"
-";   integrated: 4.2 ms of GPU time per fight frame instead of 9.0): resolution_scale = 0.5, the game's own texture\r\n"
-";   filtering, vsync = clock, deband = off; those keys of the file are then not used. The log says which profile is active.\r\n"
-"profile = custom\r\n"
-"\r\n"
 "; aspect = keep | stretch      (Vulkan)\r\n"
 ";   [Recomps#1] keep: the game's 16:9 picture keeps its shape; a wider or taller window (an ultrawide monitor in\r\n"
 ";   borderless or fullscreen mode) gets black bars at the sides or at the top and bottom. stretch: the picture fills\r\n"
@@ -309,8 +303,20 @@ static const char *const k_default_ini =
 ";   The environment variable WT_LANGUAGE=<code> overrides this key.\r\n"
 "language = auto\r\n";
 
-#define GFX_LOW_SCALE 0.5f
-#define GFX_LOW_SCALE_TEXT "0.50"
+const GfxPreset gfx_presets[GFX_PRESET_COUNT] = {      /* [witchtime] Moon River #133's, at B3's heights: 450p, 900p (its own), 1080p, 1440p */
+    {"low",    "Low",    "0.5", "off", "off", "game"},
+    {"medium", "Medium", "1.0", "off", "on",  "game"},
+    {"high",   "High",   "1.2", "2x",  "on",  "highest"},
+    {"ultra",  "Ultra",  "1.6", "4x",  "on",  "highest"},
+};
+int gfx_preset_match(const GfxOptions *o) {
+    for (int i = 0; i < GFX_PRESET_COUNT; i++) {
+        const GfxPreset *p = &gfx_presets[i];
+        if (fabsf(o->scale - (float)atof(p->resolution_scale)) < 1e-4f && o->hud_upscale == atoi(p->hud_upscale) &&
+            o->no_deband == !strcmp(p->deband, "off") && o->model_lod_high == !strcmp(p->model_lod, "highest")) return i;
+    }
+    return -1;
+}
 static GfxOptions g_opt;
 static INIT_ONCE g_once = INIT_ONCE_STATIC_INIT;
 
@@ -356,13 +362,13 @@ static int g_bigpicture = -1;
 static BOOL CALLBACK opt_load(PINIT_ONCE once, PVOID arg, PVOID *ctx) {
     (void)once; (void)ctx;
     GfxOptions *o = arg ? (GfxOptions *)arg : &g_opt;      /* [witchtime] arg: gfx_option_set reads the file again into a copy */
-    int written = 0, unknown = 0;
+    int written = 0, unknown = 0, old_profile_low = 0;
     memset(o, 0, sizeof *o);
 #ifdef __ANDROID__
     o->handheld = 1;                               /* [witchtime] the default of a handheld (the ini written above says so too) */
 #endif
     o->bc7_textures = 1;                       /* #54: a graphics.ini from before the key */
-    o->aniso = 16; o->texture_lod_bias = -1.0f;      /* [witchtime] fixed at the sharpest since 2026-11-10: no keys, no menu rows (profile = low and WT_TEXTURE_LOD_BIAS still change them) */
+    o->aniso = 16; o->texture_lod_bias = -1.0f;      /* [witchtime] fixed at the sharpest since 2026-11-10: no keys, no menu rows (WT_TEXTURE_LOD_BIAS still changes the bias) */
     o->width = 1280; o->height = 720; o->scale = 1.0f; o->volume = 1.0f; o->present = 5;      /* vsync = auto when the key is missing (track V session 14) */
 #ifdef __ANDROID__
     o->scale = 0.8f; o->window_mode = 2;           /* [witchtime] as the ini written above */
@@ -398,7 +404,7 @@ static BOOL CALLBACK opt_load(PINIT_ONCE once, PVOID arg, PVOID *ctx) {
         else if (!_stricmp(key, "resolution_scale")) { float v = (float)atof(val); if (v > 0) o->scale = v; }
         else if (!_stricmp(key, "anisotropic_filtering") || !_stricmp(key, "texture_lod_bias") || !_stricmp(key, "cutscene_fps")) { }      /* [witchtime] keys of older files: not used any more */
         else if (!_stricmp(key, "frame_time_overlay")) o->overlay = !_stricmp(val, "on") || !strcmp(val, "1");
-        else if (!_stricmp(key, "profile")) o->profile = !_stricmp(val, "low");
+        else if (!_stricmp(key, "profile")) old_profile_low = !_stricmp(val, "low");      /* [witchtime] older files' key: the presets replaced it, it forces nothing now */
         else if (!_stricmp(key, "shader_wait")) o->shader_skip = !_stricmp(val, "skip");
         else if (!_stricmp(key, "latency")) g_gfx_latency = !_stricmp(val, "lowest") ? 2 : !_stricmp(val, "low") ? 1 : 0;      /* track L1 (display.c latency_mode) */
         else if (!_stricmp(key, "model_lod")) o->model_lod_high = !_stricmp(val, "highest");      /* [witchtime] issue 86 */
@@ -480,10 +486,6 @@ static BOOL CALLBACK opt_load(PINIT_ONCE once, PVOID arg, PVOID *ctx) {
         if (!getenv("WT_PACE_RATE")) _putenv_s("WT_PACE_RATE", n);
         printf("graphics options: frame_rate=%d: paced at %d fps, keeping real time (issue 210)\n", o->frame_rate, o->frame_rate);
     }
-    if (o->profile == 1) {       /* the low-end profile wins over the three keys it sets, wherever they stand in the file (values: O1_options.md, session 9) */
-        o->scale = GFX_LOW_SCALE; o->hud_upscale = 0; o->aniso = 0; o->texture_lod_bias = 0.0f; o->present = 0;
-        o->no_deband = 1;        /* [witchtime] the deband runs at the window's size, which resolution_scale does not make cheaper */
-    }
     {   /* issue 156: which build wrote this log. The runtime's name comes from the release (WT_VERSION, release.yml); the file is
          * the launcher that last built the game's code here (launcher/src/platform.h BUILT_VERSION): a newer runtime than
          * that after unpacking an archive over an install means Rebuild was not pressed */
@@ -495,8 +497,8 @@ static BOOL CALLBACK opt_load(PINIT_ONCE once, PVOID arg, PVOID *ctx) {
         if (bf) { built[fread(built, 1, sizeof built - 1, bf)] = 0; fclose(bf); built[strcspn(built, "\r\n")] = 0; }
         printf("version: runtime %s; the game's code was last built by launcher %s\n", WT_VERSION, built[0] ? built : "(not recorded)");
     }
-    printf("graphics profile: %s\n", o->profile == 1 ? "low (weak or integrated GPU): resolution_scale=" GFX_LOW_SCALE_TEXT ", the game's own texture filtering, vsync=clock, deband=off; these keys of the file are not used"
-                                                     : "custom (every key of graphics.ini as written; 'profile = low' is the set for a weak or integrated GPU)");
+    if (old_profile_low && !arg) printf("graphics options: profile = low is not used any more and sets nothing; the Low graphics preset (PC settings or launcher) is its replacement\n");
+    {   int p = gfx_preset_match(o); printf("graphics preset: %s\n", p >= 0 ? gfx_presets[p].label : "Custom"); }
     static const char *const k_win[3] = {"windowed", "borderless", "fullscreen"}, *const k_vs[6] = {"clock", "on", "off", "mailbox", "display", "auto"};
     printf("graphics options: %s (%s): renderer=%s window=%s %dx%d vsync=%s gpu=%s console_mode=%s resolution_scale=%.2f anisotropic_filtering=%d frame_time_overlay=%s aspect=%s deband=%s%s\n", o->path,
            written ? "written with the defaults" : f ? "read" : "NOT readable, defaults used", o->renderer ? "opengl" : "vulkan", k_win[o->window_mode], o->width, o->height, k_vs[o->present],
@@ -611,8 +613,12 @@ int gfx_ini_refresh(const char *path) {
     size_t len, tl = strlen(k_default_ini), n = 0, k0, k1, vs, ve, fs, fe;
     char *b = ini_read_all(path, &len), *out = b ? malloc(tl + 3 * len + 8) : NULL, key[128], line[512], tmp[MAX_PATH + 8], bak[MAX_PATH + 8];
     const char *nl = b && strstr(b, "\r\n") ? "\r\n" : "\n";
-    int stale = 0, tail = 0, ok = 0;
+    int stale = 0, tail = 0, ok = 0, low = 0;
     if (!out) { free(b); return 0; }
+    if (ini_find(b, len, "profile", &fs, &fe)) {           /* [witchtime] Moon River #133: the old key goes; profile = low becomes the Low preset's values */
+        stale = 1;
+        low = fe - fs == 3 && !_strnicmp(b + fs, "low", 3);
+    }
     for (const char *t = k_default_ini, *e; *t; t = e + 2) {      /* every line of the defaults ends in CRLF */
         e = strchr(t, '\r');
         const char *v = "";
@@ -620,6 +626,10 @@ int gfx_ini_refresh(const char *path) {
         if (ini_line_split(t, tn, &k0, &k1, &vs, &ve)) {
             snprintf(key, sizeof key, "%.*s", (int)(k1 - k0), t + k0);
             if (ini_find(b, len, key, &fs, &fe)) { v = b + fs; vn = fe - fs; } else { v = t + vs; vn = ve - vs; stale = 1; }
+            const GfxPreset *lp = &gfx_presets[0];
+            const char *pv = !low ? NULL : !strcmp(key, "resolution_scale") ? lp->resolution_scale : !strcmp(key, "hud_upscale") ? lp->hud_upscale
+                                         : !strcmp(key, "deband") ? lp->deband : !strcmp(key, "model_lod") ? lp->model_lod : NULL;
+            if (pv) { v = pv; vn = strlen(pv); }
             tn = vs;
         } else if (tn) {
             snprintf(line, sizeof line, "%.*s", (int)tn, t);
@@ -632,7 +642,7 @@ int gfx_ini_refresh(const char *path) {
         while (e < len && b[e] != '\n') e++;
         if (ini_line_split(b + s, e - s, &k0, &k1, &vs, &ve)) {
             snprintf(key, sizeof key, "%.*s", (int)(k1 - k0), b + s + k0);
-            if (!ini_find(k_default_ini, tl, key, &fs, &fe)) n += (size_t)sprintf(out + n, "%s%.*s%s", tail++ ? "" : nl, (int)ve, b + s, nl);
+            if (_stricmp(key, "profile") && !ini_find(k_default_ini, tl, key, &fs, &fe)) n += (size_t)sprintf(out + n, "%s%.*s%s", tail++ ? "" : nl, (int)ve, b + s, nl);
         }
         s = e + 1;
     }
