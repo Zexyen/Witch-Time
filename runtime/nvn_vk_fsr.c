@@ -502,7 +502,49 @@ static const char *fsr_unable(void) {               /* what the device lacks for
     if (!fmt_supported(VK_FORMAT_R32_UINT, VK_FORMAT_FEATURE_STORAGE_IMAGE_ATOMIC_BIT)) return "no image atomics on R32_UINT";
     return NULL;
 }
-static int fsr_setup(void) {                       /* render thread, once: samplers, the uniform ring, the 9 pipelines */
+static int fsr_pass_ensure(int p) {
+    if (F.pipe[p]) return 1;
+    VkDescriptorSetLayoutBinding lb[18];
+    int n = 0;
+    for (int i = 0; i < k_fpass[p].n; i++) {
+        VkDescriptorSetLayoutBinding b = {k_fpass[p].b[i].b, k_fpass[p].b[i].k == K_SRV ? VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE : k_fpass[p].b[i].k == K_UAV ? VK_DESCRIPTOR_TYPE_STORAGE_IMAGE : VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL};
+        lb[n++] = b;
+    }
+    /* [issue 140] AMD's s_PointClamp / s_LinearClamp: pushed with the images (fsr_dispatch). They were immutable samplers that
+     * were never pushed: in a push layout those are undefined until pushed (vkCmdPushDescriptorSetKHR), which RADV and the
+     * validation layer let pass, and the suspect in an RTX 4090's lost device after about 1100 FSR frames (not proven). */
+    if (p != P_MV) for (int i = 0; i < 2; i++) { VkDescriptorSetLayoutBinding b = {1000u + (uint32_t)i, VK_DESCRIPTOR_TYPE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL}; lb[n++] = b; }
+    VkDescriptorSetLayoutCreateInfo li = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+    li.flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR; li.bindingCount = (uint32_t)n; li.pBindings = lb;
+    VKC(vkCreateDescriptorSetLayout(V.device, &li, NULL, &F.dl[p]));
+    VkPipelineLayoutCreateInfo pli = {VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+    pli.setLayoutCount = 1; pli.pSetLayouts = &F.dl[p];
+    VKC(vkCreatePipelineLayout(V.device, &pli, NULL, &F.pl[p]));
+    FsrStr src = {0};
+    if (k_fpass[p].file) fsr_emit(&src, k_fpass[p].file, 1); else if (p == P_SHARP) fsr_put(&src, k_fsr_sharp, sizeof k_fsr_sharp - 1); else fsr_put(&src, k_fsr_mv, sizeof k_fsr_mv - 1);
+    uint64_t h;
+    char what[96]; snprintf(what, sizeof what, "FSR pass %s", k_fpass[p].file ? k_fpass[p].file : p == P_SHARP ? "sharpening" : "camera motion vectors");
+    VkShaderModule mod = src.p ? module_from_glsl(5, src.p, what, &h) : NULL;
+    free(src.p);
+    if (!mod) { fsr_off("a pass did not compile (the line before names it)"); return 0; }
+    VkComputePipelineCreateInfo ci = {VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
+    ci.stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO; ci.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT; ci.stage.module = mod; ci.stage.pName = "main"; ci.layout = F.pl[p];
+    LONG64 t_mk = tk();
+    VkResult r = vkCreateComputePipelines(V.device, g_pcache, 1, &ci, NULL, &F.pipe[p]);
+    vkDestroyShaderModule(V.device, mod, NULL);
+    if (r != VK_SUCCESS) { fsr_off("vkCreateComputePipelines failed"); return 0; }
+    pc_dirty_time(t_mk);
+    return 1;
+}
+static int fsr_passes_ready(void) {                /* AMD FSR 3.1.4's 7 upscaling passes: built only when FSR 3 runs (not for DLSS / XeSS / FSR 4) */
+    if (F.pipe[P_ACC]) return 1;
+    LONG64 t0 = tk();
+    for (int p = P_PREP; p <= P_ACC; p++) if (!fsr_pass_ensure(p)) return 0;
+    LARGE_INTEGER fq; QueryPerformanceFrequency(&fq);
+    printf("nvn_vk_fsr: FSR 3.1.4 ready (7 upscaling compute pipelines, %.0f ms)\n", (double)(tk() - t0) * 1000.0 / (double)fq.QuadPart);
+    return 1;
+}
+static int fsr_setup(void) {                       /* render thread, once: samplers, the uniform ring, P_MV (and FSR 3 passes if FSR 3 is active) */
     const char *why = fsr_unable();
     if (why) { fsr_off(why); return 0; }
     LONG64 t0 = tk();
@@ -514,38 +556,13 @@ static int fsr_setup(void) {                       /* render thread, once: sampl
     }
     F.ubo_al = (uint32_t)V.props.limits.minUniformBufferOffsetAlignment; if (F.ubo_al < 256) F.ubo_al = 256;
     F.ubo = vbuf_new(64u << 10, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, &F.ubo_mem);      /* far more than the 8 submissions that may be in flight */
-    for (int p = 0; p < P_N; p++) {
-        VkDescriptorSetLayoutBinding lb[18];
-        int n = 0;
-        for (int i = 0; i < k_fpass[p].n; i++) {
-            VkDescriptorSetLayoutBinding b = {k_fpass[p].b[i].b, k_fpass[p].b[i].k == K_SRV ? VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE : k_fpass[p].b[i].k == K_UAV ? VK_DESCRIPTOR_TYPE_STORAGE_IMAGE : VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL};
-            lb[n++] = b;
-        }
-        /* [issue 140] AMD's s_PointClamp / s_LinearClamp: pushed with the images (fsr_dispatch). They were immutable samplers that
-         * were never pushed: in a push layout those are undefined until pushed (vkCmdPushDescriptorSetKHR), which RADV and the
-         * validation layer let pass, and the suspect in an RTX 4090's lost device after about 1100 FSR frames (not proven). */
-        if (p != P_MV) for (int i = 0; i < 2; i++) { VkDescriptorSetLayoutBinding b = {1000u + (uint32_t)i, VK_DESCRIPTOR_TYPE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL}; lb[n++] = b; }
-        VkDescriptorSetLayoutCreateInfo li = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
-        li.flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR; li.bindingCount = (uint32_t)n; li.pBindings = lb;
-        VKC(vkCreateDescriptorSetLayout(V.device, &li, NULL, &F.dl[p]));
-        VkPipelineLayoutCreateInfo pli = {VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
-        pli.setLayoutCount = 1; pli.pSetLayouts = &F.dl[p];
-        VKC(vkCreatePipelineLayout(V.device, &pli, NULL, &F.pl[p]));
-        FsrStr src = {0};
-        if (k_fpass[p].file) fsr_emit(&src, k_fpass[p].file, 1); else if (p == P_SHARP) fsr_put(&src, k_fsr_sharp, sizeof k_fsr_sharp - 1); else fsr_put(&src, k_fsr_mv, sizeof k_fsr_mv - 1);
-        uint64_t h;
-        char what[96]; snprintf(what, sizeof what, "FSR pass %s", k_fpass[p].file ? k_fpass[p].file : p == P_SHARP ? "sharpening" : "camera motion vectors");
-        VkShaderModule mod = src.p ? module_from_glsl(5, src.p, what, &h) : NULL;
-        free(src.p);
-        if (!mod) { fsr_off("a pass did not compile (the line before names it)"); return 0; }
-        VkComputePipelineCreateInfo ci = {VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
-        ci.stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO; ci.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT; ci.stage.module = mod; ci.stage.pName = "main"; ci.layout = F.pl[p];
-        VkResult r = vkCreateComputePipelines(V.device, g_pcache, 1, &ci, NULL, &F.pipe[p]);
-        vkDestroyShaderModule(V.device, mod, NULL);
-        if (r != VK_SUCCESS) { fsr_off("vkCreateComputePipelines failed"); return 0; }
+    if (!fsr_pass_ensure(P_MV)) return 0;
+    if (g_rs_mode < 6) {
+        if (!fsr_passes_ready()) return 0;
+    } else {
+        LARGE_INTEGER fq; QueryPerformanceFrequency(&fq);
+        printf("nvn_vk_fsr: motion-vector pass ready (%.0f ms; FSR 3.1.4 passes deferred while another upscaler is active)\n", (double)(tk() - t0) * 1000.0 / (double)fq.QuadPart);
     }
-    LARGE_INTEGER fq; QueryPerformanceFrequency(&fq);
-    printf("nvn_vk_fsr: FSR 3.1.4 ready (9 compute pipelines, %.0f ms)\n", (double)(tk() - t0) * 1000.0 / (double)fq.QuadPart);
     F.ok = 1;
     return 1;
 }
@@ -611,6 +628,7 @@ static int fsr_res(int r) {                        /* the image a binding names 
     }
 }
 static void fsr_dispatch(int p, uint32_t gx, uint32_t gy) {
+    if (!F.pipe[p]) return;
     VkWriteDescriptorSet w[15];
     VkDescriptorImageInfo ii[15];
     VkDescriptorBufferInfo bi[15];
@@ -891,6 +909,7 @@ static void fsr_run(Tex *col, Tex *depth, int fx) {
     if (!reset) fsr_mv_dump(depth, vd, w, h);      /* motion vectors, step 3: the objects' own over the camera's (fsr_mv_pass) */
     fg_scene(vd, w, h, reset, mm, jx, jy);          /* [witchtime] issue 119: frame generation takes this frame's depth, vectors and camera (nvn_vk_fg.c) */
     if (g_rs_mode < 6 || !(g_rs_mode < 11 ? dlss_run(vc, vd, w, h, uw, uh, reset) : g_rs_mode < 16 ? fsr4_run(vc, vd, w, h, uw, uh, reset) : xess_run(vc, vd, w, h, uw, uh, reset))) {      /* [witchtime] issue 190: DLSS, FSR 4 or XeSS writes FI_OUT from the same inputs (nvn_vk_dlss.c, nvn_vk_fsr4.c, nvn_vk_xess.c) */
+    if (!fsr_passes_ready()) { if (rs_render_scale() != rs_scale()) rs_apply(); return; }
     fsr_dispatch(P_PREP, src_x, src_y);
     fsr_dispatch(P_LUMA, spd_x, spd_y);
     fsr_dispatch(P_SCPYR, spd_x, spd_y);
@@ -901,7 +920,7 @@ static void fsr_run(Tex *col, Tex *depth, int fx) {
     F.res_index = (F.res_index + 1) % 16;
     }
     F.out = FI_OUT;
-    if (gfx_options()->sharpness > 0.0f) {         /* issue 119: after any of the three upscalers; the lobe's scale as FSR 2 has it, 2 stops down at 0 */
+    if (gfx_options()->sharpness > 0.0f && fsr_pass_ensure(P_SHARP)) {         /* issue 119: after any of the three upscalers; the lobe's scale as FSR 2 has it, 2 stops down at 0 */
         float u[4] = {exp2f(2.0f * gfx_options()->sharpness - 2.0f), (float)uw, (float)uh, 0.0f};
         F.cb_off[3] = fsr_ubo(u, sizeof u);
         fsr_barrier(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT);      /* DLSS's or FSR 4's write of FI_OUT */

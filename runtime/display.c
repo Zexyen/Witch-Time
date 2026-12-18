@@ -83,6 +83,9 @@ static double g_vb_period;                             /* QPC ticks per refresh,
 static volatile LONG g_vb_state;                       /* 0 not started, 1 measuring, 2 measured, -1 no vblank source */
 static int g_pace_want = -1;                           /* 0 clock, 1 display lock when the refresh rate allows */
 static int g_hold_on = -1;                             /* present at the tick */
+static int g_hold_forced;                              /* WT_PACE_HOLD explicitly set by the user */
+static volatile LONG g_hold_ext_off;                   /* auto-disabled while vkQueuePresentKHR itself blocks (external cap / vsync / FIFO) */
+static int g_hold_slow_streak, g_hold_fast_streak;
 static volatile LONG g_lock_k;                         /* display lock: refreshes per game frame, 0 = our own clock */
 static int g_pace_hz = 60;                             /* [Recomps#1] the ticks per second: 60, or frame_rate (30 .. 960; gfx_options.c gfx_pace_rate); the guest's vsync event stays at 60 */
 static int g_pace_base = 60;                           /* gfx_pace_rate(); g_pace_hz is it, or frame generation's cap below it */
@@ -274,7 +277,10 @@ static void pace_options(void) {
     int opt = gfx_options()->present;                                  /* 0 clock, 1 on (fifo), 2 off, 3 mailbox, 4 display, 5 auto */
     g_pace_want = e ? !_stricmp(e, "display") || !_stricmp(e, "auto") : opt == 4 || opt == 5;
     g_pace_auto = e ? !_stricmp(e, "auto") : opt == 5;
+    g_hold_forced = h != NULL;
     g_hold_on = h ? atoi(h) != 0 : opt != 1 && opt != 2;               /* fifo: the swapchain holds the presents itself; off: at once, by request */
+    InterlockedExchange(&g_hold_ext_off, 0);
+    g_hold_slow_streak = g_hold_fast_streak = 0;
     { int latency_mode(void); if (!h && latency_mode() >= 2) g_hold_on = 0; }      /* L1: latency = lowest: the frame goes to the window as soon as it is ready */
     if (p && atof(p) > 0.02 && atof(p) < 0.98) g_lock_phase = atof(p);
     g_pace_base = gfx_pace_rate();
@@ -1371,7 +1377,7 @@ void display_present_plan(int vulkan) {
     InterlockedExchange(&g_latch_pending, iv != 0);
     if (iv && !on_time) g_hold_late++;
     l1_plan(iv && !on_time && now_n > due);      /* L1 (a frame queued after the tick it was due at = late) */
-    InterlockedExchange64(&g_hold_target, on_time && g_hold_on && !g_lockstep ? at : 0);
+    InterlockedExchange64(&g_hold_target, on_time && g_hold_on && !g_hold_ext_off && !g_lockstep ? at : 0);
     InterlockedExchange(&g_planned, 1);
 }
 /* Render thread, at the place of vkQueuePresentKHR. Returns 1 when the finished frame is to be KEPT for the tick decided
@@ -1402,6 +1408,32 @@ double display_refresh_hz(void) { return g_vb_state == 2 && g_vb_period > 0 ? (d
 int display_fg_cap(int hz) { if (hz && hz < 60) hz = 0; if (g_pace_cap != hz) InterlockedExchange(&g_pace_cap, hz); return g_pace_hz; }
 int display_present_due(void) { LONG64 t = g_defer_target; return t && g_vsync_n >= t; }
 void display_present_flushed(void) { InterlockedExchange64(&g_defer_target, 0); }
+/* Render thread, right after vkQueuePresentKHR (wall-clock duration of that call in ms).
+ * When an external limiter (RTSS), driver VSync override, or FIFO swapchain makes vkQueuePresentKHR block for a refresh
+ * despite MAILBOX being requested, deferring presents into g_pend[0] causes the next frame to flush the kept present and
+ * then present itself back-to-back (~28-33 ms followed by ~2-4 ms). Detect sustained blocking and pause the kept-present
+ * hold until vkQueuePresentKHR becomes non-blocking again. */
+void display_present_time_ms(double ms) {
+    if (g_hold_forced || !g_hold_on || g_lockstep) return;
+    if (ms >= 4.0) {
+        g_hold_fast_streak = 0;
+        if (!g_hold_ext_off && ++g_hold_slow_streak >= 16) {
+            InterlockedExchange(&g_hold_ext_off, 1);
+            printf("display: vkQueuePresentKHR blocked %.1f ms on 16 consecutive frames (external limiter, driver vsync, or FIFO): disabling kept-present hold to prevent double-blocking%c", ms, 10);
+            fflush(stdout);
+        }
+    } else if (ms < 2.0) {
+        g_hold_slow_streak = 0;
+        if (g_hold_ext_off && ++g_hold_fast_streak >= 60) {
+            InterlockedExchange(&g_hold_ext_off, 0);
+            printf("display: vkQueuePresentKHR is non-blocking again: re-enabling kept-present hold%c", 10);
+            fflush(stdout);
+        }
+    } else {
+        g_hold_slow_streak = 0;
+        g_hold_fast_streak = 0;
+    }
+}
 /* Render thread, right after vkQueuePresentKHR returned: what the screen gets (see the comment at the top). */
 static void pace_stat_line(FILE *out, const char *what, int i, int since) {
     LONG64 n = g_ps[i].n - (since ? g_ps_last[i].n : 0), h[PS_HIST];

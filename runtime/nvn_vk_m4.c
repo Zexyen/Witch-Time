@@ -1437,14 +1437,14 @@ static LONG64 g_jq_queued, g_jq_done, g_bq_queued, g_bq_done;
  * caller of nvnProgramSetShaders). */
 static Job *g_pq_head, *g_pq_tail;
 static LONG64 g_pq_queued, g_pq_done, g_pq_running;
-static int rs_pre_idle(void) { return g_jq_queued == g_jq_done && !fight_recent(); }      /* [witchtime] rs_pre_thread */
 static int g_prep_state, g_prep_fight_cap = 0 /* run s10n2: 4 workers at the lowest priority compiling libraries during the fight = 35 frames per second (the render thread in "present": the driver), so the preparation PAUSES near a fight */, g_prep_cap = 8, g_prep_keep = 0;     /* state: 0 not started, 1 running, 2 finished, 3 no container source, 4 done by an earlier run; caps: workers on this queue at a time (in a fight / otherwise: the others stay free, at normal priority, for what the game hands over; run s10n1 had all 16 on it at low priority on a busy PC and the game's own programs waited 101 s); keep: the first n containers are made INTO MEMORY (stage + library stay), the rest into the cache only */
+static int rs_pre_idle(void) { return g_jq_queued == g_jq_done && g_pq_queued == g_pq_done && g_prep_state != 1 && !fight_recent(); }      /* [witchtime] rs_pre_thread */
 static HANDLE g_prep_thread;
 static LONG64 g_pk_queued, g_pk_done, g_bar_keep_n, g_bar_keep_tk;      /* the jobs of the containers made into memory (prep == 1) */
 static volatile LONG g_prep_urgent;                /* a loading screen waits for them: every worker, normal priority */
 static LONG64 g_prep_t0, g_prep_t1, g_prep_vars, g_prep_fight_frames, g_boosts;
 static int g_prep_nfiles, g_prep_read, g_prep_bad;
-static volatile int g_prep_marked;
+static volatile int g_prep_marked, g_prep_frag_only;
 static void prep_start(void);
 static void prep_line(const char *what);
 static void job_push_prep(Job *j) {                /* g_sh_lock held; j->prep set by the caller: 1 into memory, 2 into the cache only */
@@ -3030,6 +3030,7 @@ static int cont_walk(uint64_t base, uint64_t size, int tag, int *njobs, uint64_t
             }
         }
         if (bad || (!has[0] && !has[2])) continue;
+        if (g_prep_frag_only && (tag == -1 || tag == -2)) { if (!has[1]) continue; has[0] = has[2] = 0; }      /* live RS_ON flip: only fragment stages change translation */
         if (tag == -3) {                           /* session 10: the index only (which code belongs to which container file) */
             uint64_t hk[3] = {0, 0, 0};
             for (int i = 0; i < 3; i++) if (has[i]) { hk[i] = ssrc_hb(&s[i]); if (i < 2 && (!g_pix_lo || (uint64_t)(uintptr_t)s[i].code < g_pix_lo)) g_pix_lo = (uint64_t)(uintptr_t)s[i].code; }
@@ -3332,6 +3333,7 @@ static int dat_walk(const uint8_t *b, uint64_t n, int *njobs, const char *path) 
         int slot, has_c;
         memset(&s, 0, sizeof s);
         if (g32(ctl + 0x714) == 5) {               /* compute: the code at control +0x708 (nvn_gl.c compute_code), no program header */
+            if (g_prep_frag_only) continue;
             at = g32(ctl + 0x708);
             if (at >= (1u << 20)) at = 0;
             if (cofs >= at) cofs -= at;
@@ -3341,6 +3343,7 @@ static int dat_walk(const uint8_t *b, uint64_t n, int *njobs, const char *path) 
             s.smem = g32(ctl + 0x754); s.lmem = g32(ctl + 0x758);
         } else {
             if (g32(data) != 0x12345678u || (s.stage = stage_of_type[(g32(data + 0x30) >> 10) & 15]) < 0) continue;
+            if (g_prep_frag_only && s.stage != 1) continue;
             has_c = cofs >= 0x30;
             at = 0x30; cofs -= has_c ? 0x30 : cofs;      /* the constants' offset is from the data's start; kept relative to the code */
             slot = s.stage == 0 ? 0 : 1;
@@ -3359,7 +3362,7 @@ static int dat_walk(const uint8_t *b, uint64_t n, int *njobs, const char *path) 
         (*njobs)++; nv++;
         if (srcs) srcs[i] = s;
     }
-    if (srcs) dat_pairs(b, n, srcs, cnt, path, njobs);
+    if (!g_prep_frag_only && srcs) dat_pairs(b, n, srcs, cnt, path, njobs);
     free(srcs);
     return nv;
 }
@@ -3374,6 +3377,7 @@ static DWORD WINAPI prep_main(void *arg) {
      * modification time; an archive that differs (a game update, another dump) makes the store stale: its *.bnsh files and
      * the preparation's marker are removed and the store is built again. A store without the file (made before session 12)
      * is taken as belonging to the archive that is there now and gets the file. */
+    if (!g_prep_frag_only) {
     char stamp[96] = "", spath[400];
     int stale = 0;
     {   const char *rom = getenv("WT_ROMFS");
@@ -3438,6 +3442,10 @@ static DWORD WINAPI prep_main(void *arg) {
         g_pix_ready = 1;
         printf("nvn_vk_prep: index of the game's containers ready %.1f s after the start of the preparation (frame %lld): %d files, %lld MB, %lld (variation, file) entries, %lld of them a variation that another file holds too\n", (double)(tk() - ti) / (double)fq.QuadPart, (long long)nvn_front_frame_next(), g_prep_nfiles, bytes >> 20, (long long)g_pix_n, (long long)g_pix_shared);
         fflush(stdout);
+    }
+    } else if (!g_prep_nfiles) {
+        g_prep_state = 3;
+        return 0;
     }
     int todo = g_prep_marked && g_prep_nfiles > g_prep_keep ? g_prep_keep : g_prep_nfiles;      /* marked: an earlier run prepared everything; only the containers kept in memory */
     if (getenv("WT_VK_PREP_LIMIT") && atoi(getenv("WT_VK_PREP_LIMIT")) > 0 && atoi(getenv("WT_VK_PREP_LIMIT")) < todo) { todo = atoi(getenv("WT_VK_PREP_LIMIT")); g_prep_limited = 1; printf("nvn_vk_prep: TEST: only the first %d containers are prepared (WT_VK_PREP_LIMIT): no marker will be written\n", todo); }
@@ -3562,14 +3570,7 @@ static DWORD WINAPI sweep_main(void *arg) {
     }
     return 0;
 }
-static void prep_start(void) {
-    const char *e = getenv("WT_VK_PREP");
-    if (getenv("WT_VK_SWEEP_LOG") && atoi(getenv("WT_VK_SWEEP_LOG"))) CloseHandle(CreateThread(NULL, 0, sweep_main, NULL, 0, NULL));
-    int on = !e || atoi(e) != 0;                   /* without libraries (RX 400/500 on Windows, #50) it still translates every stage ahead: only the driver's pipeline compile is left for a first use */
-    if (getenv("WT_VK_PREP_FIGHT")) g_prep_fight_cap = atoi(getenv("WT_VK_PREP_FIGHT"));
-    g_prep_cap = g_pw_nthread > 1 ? g_pw_nthread / 2 : 1;
-    if (getenv("WT_VK_PREP_WORKERS") && atoi(getenv("WT_VK_PREP_WORKERS")) > 0) g_prep_cap = atoi(getenv("WT_VK_PREP_WORKERS"));
-    if (getenv("WT_VK_PREP_KEEP")) g_prep_keep = atoi(getenv("WT_VK_PREP_KEEP"));
+static void prep_marker_fmt(char *out, size_t n, int rs) {
     /* session 14: VK_KEYS_VERSION = the version of what feeds the driver's keys besides the shader text: the library layout
      * (the one-layout sets: 66 buffers, 128 samplers) and the dynamic-state list. RAISE IT when either changes: every stage
      * library then misses in the driver's cache, and without a new marker name the old marker would suppress the preparation.
@@ -3578,7 +3579,17 @@ static void prep_start(void) {
     char kv[16] = "";
     if (VK_KEYS_VERSION > 1) snprintf(kv, sizeof kv, "_k%d", VK_KEYS_VERSION);
     if (D.seq_all && V.props.vendorID == 0x1002) snprintf(kv + strlen(kv), sizeof kv - strlen(kv), "_sa%d", D.seq_all);      /* Polaris / Vega on Windows: other fragment stages, prepared again */
-    snprintf(g_prep_marker, sizeof g_prep_marker, "%s/prepared_v%u_%s%s%s_s%d_%s_%04x_%04x_%08x.txt", vkc_dir(), MX_VK_VERSION, noearly_ahead() ? "int2ne" : "int2", prep_pairs_on() ? "p" : "" /* dat_pairs: a PC prepared without the pairs prepares once more (mostly record and cache hits) */, kv, RS_ON ? 4 : 0 /* s4: issue 126, "rs3" (the dither's fetch in mx_tf); s1: v0.5.1 and v0.5.2 prepared the unscaled fragment stages; s2: their scaled stages were "rs1", these are "rs2" (mx_fcs_y): those players prepare once more */, D.has_gpl && gpl_sep() ? (!D.has_eds3 ? "lib_noeds3" : !D.dyn_a2c ? "lib_sa2c" : "lib") : "nolib" /* a pass without libraries (WT_VK_PREP=1, run s10n0) or with another dynamic-state set must not make a later run skip its own */, (unsigned)V.props.vendorID, (unsigned)V.props.deviceID, (unsigned)V.props.driverVersion);
+    snprintf(out, n, "%s/prepared_v%u_%s%s%s_s%d_%s_%04x_%04x_%08x.txt", vkc_dir(), MX_VK_VERSION, noearly_ahead() ? "int2ne" : "int2", prep_pairs_on() ? "p" : "" /* dat_pairs: a PC prepared without the pairs prepares once more (mostly record and cache hits) */, kv, rs ? 4 : 0 /* s4: issue 126, "rs3" (the dither's fetch in mx_tf); s1: v0.5.1 and v0.5.2 prepared the unscaled fragment stages; s2: their scaled stages were "rs1", these are "rs2" (mx_fcs_y): those players prepare once more */, D.has_gpl && gpl_sep() ? (!D.has_eds3 ? "lib_noeds3" : !D.dyn_a2c ? "lib_sa2c" : "lib") : "nolib" /* a pass without libraries (WT_VK_PREP=1, run s10n0) or with another dynamic-state set must not make a later run skip its own */, (unsigned)V.props.vendorID, (unsigned)V.props.deviceID, (unsigned)V.props.driverVersion);
+}
+static void prep_start(void) {
+    const char *e = getenv("WT_VK_PREP");
+    if (getenv("WT_VK_SWEEP_LOG") && atoi(getenv("WT_VK_SWEEP_LOG"))) CloseHandle(CreateThread(NULL, 0, sweep_main, NULL, 0, NULL));
+    int on = !e || atoi(e) != 0;                   /* without libraries (RX 400/500 on Windows, #50) it still translates every stage ahead: only the driver's pipeline compile is left for a first use */
+    if (getenv("WT_VK_PREP_FIGHT")) g_prep_fight_cap = atoi(getenv("WT_VK_PREP_FIGHT"));
+    g_prep_cap = g_pw_nthread > 1 ? g_pw_nthread / 2 : 1;
+    if (getenv("WT_VK_PREP_WORKERS") && atoi(getenv("WT_VK_PREP_WORKERS")) > 0) g_prep_cap = atoi(getenv("WT_VK_PREP_WORKERS"));
+    if (getenv("WT_VK_PREP_KEEP")) g_prep_keep = atoi(getenv("WT_VK_PREP_KEEP"));
+    prep_marker_fmt(g_prep_marker, sizeof g_prep_marker, RS_ON);
     if (on && GetFileAttributesA(g_prep_marker) != INVALID_FILE_ATTRIBUTES && !(e && atoi(e) == 2)) {
         printf("nvn_vk_prep: every container of the game's data was prepared for this GPU and driver by an earlier run (%s): only the %d container(s) kept in memory are made again, from their records (WT_VK_PREP=2 does everything again)\n", g_prep_marker, g_prep_keep > 0 ? g_prep_keep : 0);
         g_prep_marked = 1;
@@ -3589,6 +3600,52 @@ static void prep_start(void) {
     }
     if (!on || !g_m4_on) { printf("nvn_vk_prep: the preparation of every container is off (%s)\n", e && !atoi(e) ? "WT_VK_PREP=0" : "WT_VK_HANDOVER=0"); return; }
     g_prep_thread = CreateThread(NULL, 8 << 20, prep_main, NULL, STACK_SIZE_PARAM_IS_A_RESERVATION, NULL);      /* [issue 368] 8 MB, as pw_main's */
+}
+/* Live resolution_scale flip (rs_apply: RS_ON changed 0 <-> 1). Fragment stages change translation between 1.0 and scaled, so
+ * without a marker for the new mode every first draw would translate and compile its stage library on the render thread.
+ * Re-runs prep_main for fragment stages only (vertex/compute are identical), putting all scaled/unscaled fragment libraries
+ * into the pipeline cache on the worker threads. Returns 1 when a new preparation pass was started. */
+static int prep_rs_restart(void) {
+    const char *e = getenv("WT_VK_PREP");
+    int on = !e || atoi(e) != 0;
+    if (!on || !g_m4_on || g_offline || g_prep_limited) return 0;
+    char want[300];
+    prep_marker_fmt(want, sizeof want, RS_ON);
+    if (GetFileAttributesA(want) != INVALID_FILE_ATTRIBUTES) {
+        snprintf(g_prep_marker, sizeof g_prep_marker, "%s", want);
+        g_prep_marked = 1;
+        printf("nvn_vk_prep: resolution scale mode (RS_ON=%d) already prepared (%s)\n", RS_ON, g_prep_marker);
+        fflush(stdout);
+        return 0;
+    }
+    if (g_prep_thread) {
+        if (WaitForSingleObject(g_prep_thread, 0) != WAIT_OBJECT_0) {
+            g_prep_urgent = 1;
+            WakeAllConditionVariable(&g_jq_cv);
+            WaitForSingleObject(g_prep_thread, INFINITE);
+            g_prep_urgent = 0;
+        }
+        CloseHandle(g_prep_thread);
+        g_prep_thread = NULL;
+    }
+    if (!g_prep_nfiles || g_prep_state == 3) return 0;
+    EnterCriticalSection(&g_sh_lock);
+    while (g_pq_running > 0 && !g_m4_quit) SleepConditionVariableCS(&g_sh_cv, &g_sh_lock, 100);
+    if (g_m4_quit) { LeaveCriticalSection(&g_sh_lock); return 0; }
+    InterlockedExchange(&g_pcsave_want, 0);
+    memset(g_prep_st, 0, sizeof g_prep_st);
+    g_pq_head = g_pq_tail = NULL;
+    g_pq_queued = g_pq_done = 0;
+    g_prep_read = 0; g_prep_vars = 0; g_prep_bad = 0;
+    g_prep_stages = g_prep_fromrec = g_prep_dup = g_prep_had = g_prep_libs = g_prep_tr_tk = g_prep_lib_tk = 0;
+    g_prep_marked = 0;
+    g_prep_frag_only = 1;
+    g_prep_state = 1;
+    snprintf(g_prep_marker, sizeof g_prep_marker, "%s", want);
+    LeaveCriticalSection(&g_sh_lock);
+    g_prep_thread = CreateThread(NULL, 8 << 20, prep_main, NULL, STACK_SIZE_PARAM_IS_A_RESERVATION, NULL);
+    if (!g_prep_thread) { g_prep_state = 2; g_prep_frag_only = 0; }
+    return g_prep_thread != NULL;
 }
 /* `witch-time-game --prepare-shaders [folder]` (boot.c): no game, no window, no Vulkan device. Every *.bnsh file of the folder
  * (tools_vk/bnsh_extract.py writes them from data.arc) is walked as the scan above walks a container in the game's memory
