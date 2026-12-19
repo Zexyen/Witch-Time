@@ -258,7 +258,7 @@ static const char *const g_default_ini =
 "; dead zone and top speed apply); off. Where the game has no free camera, on is the right stick too.\r\n"
 "; mouse_sensitivity: 1.0 = about 0.06 degrees a count (as the stick: full stick at 1200 counts a second); mouse_invert_y = on:\r\n"
 "; mouse up = camera down.\r\n"
-"; mouse_spin = on: circling the mouse triggers 360-degree spin moves (Bullet Climax, Demon Slave spin), as in Bayonetta 1 on PC (needs mouse_camera = on).\r\n"
+"; mouse_spin = on: circling the mouse triggers 360-degree spin moves (Bullet Climax, Demon Slave spin), spin QTEs and Hourglass wheels, as in Bayonetta 1 on PC (needs mouse_camera = on).\r\n"
 "mouse_camera = on\r\nmouse_sensitivity = 1.0\r\nmouse_invert_y = off\r\nmouse_spin = on\r\n"
 "\r\n"
 "; Per device (GUID from --pad-test). Every key is optional; what is missing falls back to [general] and the built-in default:\r\n"

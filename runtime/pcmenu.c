@@ -211,7 +211,7 @@ static const Row k_rows[] = {
      {"0.25\xC3\x97", "0.5\xC3\x97", "0.75\xC3\x97", "1.0\xC3\x97", "1.25\xC3\x97", "1.5\xC3\x97", "2.0\xC3\x97", "2.5\xC3\x97", "3.0\xC3\x97"}},
     {"mouse_invert_y", "Invert mouse Y", "On: the mouse up turns the camera down.", NULL, "off", A_MOUSE_INV, 0,
      {"off", "on"}, {"Off", "On"}},
-    {"mouse_spin", "Mouse spin", "Circle the mouse to trigger 360-degree attacks, Bullet Climax and Demon Slave spins (with Mouse camera on). WASD always works too.", NULL, "on", A_MOUSE_SPIN, 0,
+    {"mouse_spin", "Mouse spin", "Circle the mouse for 360-degree attacks, Bullet Climax, Demon Slave spins, spin QTEs and Hourglass wheels (with Mouse camera on). WASD always works too.", NULL, "on", A_MOUSE_SPIN, 0,
      {"off", "on"}, {"Off", "On"}},      /* issue 194 */
     KB("kb_punch", "Punch", 2), KB("kb_kick", "Kick / Confirm", 0), KB("kb_jump", "Jump / Back", 1), KB("kb_shoot", "Shoot", 3),
     KB("kb_dodge", "Dodge", RB_ZR), KB("kb_demon", "Demon Slave", RB_ZL), KB("kb_weapon", "Weapon Switch", RB_L),

@@ -292,24 +292,72 @@ static void debug_tick(Ctx *c) {
     for (int i = 0; i < count; i++) debug_command(c, lines[i]);
     fflush(stdout);
 }
-/* [witchtime] Mouse 360-degree spin activation (#194, docs/RE_NOTES.md section 9). nnhid.c sets game_mouse_spin while
- * a circular mouse sweep is active; here, before f_7100559c2c -> f_710055a7ec runs for the frame, we keep the player's
- * eight octant timers (player + 0x1780 + 376 / + 408) above zero so f_710055a7ec sets +444 (Bullet Climax, weapon
- * 360+P/K) and +448 (Demon Slave 360) without touching the left stick or WASD movement. Clamping to 5 survives even
- * 15 fps (fps_ci max step 4) and leaves any longer WASD timer untouched. */
+/* [witchtime] Mouse 360-degree spin activation (#194, docs/RE_NOTES.md section 9). nnhid.c sets game_mouse_spin
+ * (+1 CW, -1 CCW, 0 idle) and adds signed rotation milliradians to game_mouse_spin_mrad while a circular mouse sweep
+ * is active. From h_rebind_pads (before f_7100559c2c -> f_710055a7ec and f_71007ac21c run for the frame), we drive:
+ *  1. Cutscene / Event spin QTEs (f_71007ac21c, singleton 0x71043798f0): injects rotating LS cardinal bits into
+ *     all_pads[0] (0x7104d8f338); gameplay pads are suppressed during cutscenes so this runs before the pad-flag check.
+ *  2. Enemy Torture Attack / Climax spin QTEs (f_710010a9d8, HUD prompt 0x0a) and Hourglass crank puzzles (player state
+ *     157 -> f_71004aaf4c): injects a rotating virtual left stick + cardinal bits into gameplay_pads[0] (0x7104d8f418)
+ *     so f_710055a7ec drives +452/+456 (Torture Attack) and +460/+464 (Hourglass CW/CCW) and f_710055bd94 sees edges.
+ *  3. Combat 360 moves (Bullet Climax, weapon 360+P/K, Demon Slave 360): keeps the eight octant timers
+ *     (player + 0x1780 + 376 / + 408) >= 5 without touching the left stick or WASD movement. */
+#define MOUSE_SPIN_PAD_ONLY
+#include "mouse_spin.h"
 __declspec(dllexport) volatile int game_mouse_spin;
+__declspec(dllexport) volatile int game_mouse_spin_mrad;
+static MouseSpinPad g_mouse_spin_pad;
 static void mouse_spin_tick(Ctx *c) {
-    if (!game_mouse_spin || !f_710074d490) return;
-    uint64_t fp = 0; uint8_t b = 0; uint16_t h = 0;
-    memcpy(&fp, (void *)(uintptr_t)0x710249c388ull, 8);
-    if (!fp) return;
-    memcpy(&b, (void *)(uintptr_t)(fp + 0x12), 1); memcpy(&h, (void *)(uintptr_t)(fp + 0x16), 2);
-    if ((b & 0x20) || (h & 0x2008)) return;                  /* menu / gameplay pad suppressed */
+    int spin = game_mouse_spin;
+    int delta_mrad = __atomic_exchange_n(&game_mouse_spin_mrad, 0, __ATOMIC_RELAXED);
+
+    /* 1. Cutscene / Event spin QTE (GIGATON): active (+596 != 0), not done (+568 == 0), LS spin type (+612 == 5). */
+    uint64_t ev = rd64(0x710249ee20ull);
+    if (ev && rd32(ev + 596ull) != 0 && rd32(ev + 568ull) == 0 && rd32(ev + 612ull) == 5u) {
+        float vx = 0.0f, vy = 0.0f;
+        uint32_t held_ls = 0, pressed_ls = 0;
+        if (mouse_spin_pad_step(&g_mouse_spin_pad, spin, delta_mrad, &vx, &vy, &held_ls, &pressed_ls)) {
+            uint32_t *w = (uint32_t *)(uintptr_t)0x7104d8f338ull; /* all_pads[0] */
+            w[0] = (w[0] & ~0xf0000u) | held_ls;
+            w[1] = (w[1] & ~0xf0000u) | pressed_ls;
+        }
+        return;
+    }
+
+    uint64_t fp = rd64(0x710249c388ull);
+    if (!fp || !f_710074d490) { mouse_spin_pad_reset(&g_mouse_spin_pad); return; }
+    uint8_t b = rd8(fp + 0x12ull);
+    uint16_t h = rd16(fp + 0x16ull);
+    if ((b & 0x20) || (h & 0x2008)) { mouse_spin_pad_reset(&g_mouse_spin_pad); return; } /* menu / gameplay pad suppressed */
+
     Ctx t = *c;
     t.x[0] = 0; t.x[1] = 0;
     f_710074d490(&t);
     uint64_t pl = t.x[0];
-    if (!pl) return;
+    if (!pl) { mouse_spin_pad_reset(&g_mouse_spin_pad); return; }
+
+    /* 2. Torture Attack / Climax spin QTE (HUD prompt 0x0a) or Hourglass crank (player state 157). */
+    uint64_t hud_ld = rd64(0x71024a91f8ull), hud_lf = rd64(0x71024a9208ull), hud_le = rd64(0x71024a9218ull);
+    uint64_t hud_id = rd64(0x71024a8fa0ull), hud_if = rd64(0x71024a8fa8ull), hud_ie = rd64(0x71024a8fb8ull);
+    int torture_spin = (hud_ld && hud_lf && hud_le && rd32(hud_lf) != 0 && rd32(hud_ld) == 0x0au && rd32(hud_le) == 0)
+                    || (hud_id && hud_if && hud_ie && rd32(hud_if) != 0 && rd32(hud_id) == 0x0au && rd32(hud_ie) == 0);
+    int hourglass = rd32(pl + 5208ull) == 157u;
+    if (torture_spin || hourglass) {
+        float vx = 0.0f, vy = 0.0f;
+        uint32_t held_ls = 0, pressed_ls = 0;
+        if (mouse_spin_pad_step(&g_mouse_spin_pad, spin, delta_mrad, &vx, &vy, &held_ls, &pressed_ls)) {
+            uint32_t *w = (uint32_t *)(uintptr_t)0x7104d8f418ull; /* gameplay_pads[0] */
+            w[0] = (w[0] & ~0xf0000u) | held_ls;
+            w[1] = (w[1] & ~0xf0000u) | pressed_ls;
+            memcpy(w + 4, &vx, 4);
+            memcpy(w + 5, &vy, 4);
+        }
+    } else {
+        mouse_spin_pad_reset(&g_mouse_spin_pad);
+    }
+
+    /* 3. Combat 360 moves: keep octant timers >= 5 so f_710055a7ec sets +444/+448 without touching WASD. */
+    if (!spin) return;
     int32_t *t1 = (int32_t *)(uintptr_t)(pl + 0x1780ull + 376ull);
     int32_t *t2 = (int32_t *)(uintptr_t)(pl + 0x1780ull + 408ull);
     for (int i = 0; i < 8; i++) {
