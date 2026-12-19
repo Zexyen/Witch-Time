@@ -567,8 +567,13 @@ int nnpad_mouse_cfg(float *sens, int *invert);          /* nnpad_sdl.c: 0 off, 1
 __declspec(dllimport) extern volatile int game_mouse_cam[2], game_mouse_cam_live;        /* game_shim_eh.c (#404) */
 int nnpad_mouse_spin(void);                             /* nnpad_sdl.c (#194) */
 void display_mouse_want(int on); void display_mouse_take(int *dx, int *dy);      /* display.c */
-__declspec(dllimport) extern volatile int game_mouse_spin;                       /* game_shim_eh.c (#194) */
+__declspec(dllimport) extern volatile int game_mouse_spin, game_mouse_spin_mrad;  /* game_shim_eh.c (#194) */
 static MouseSpin g_mouse_spin;
+static void mouse_spin_clear(void) {
+    mouse_spin_reset(&g_mouse_spin);
+    game_mouse_spin = 0;
+    __atomic_store_n(&game_mouse_spin_mrad, 0, __ATOMIC_RELAXED);
+}
 static int g_used = -1;                                     /* the device player 1 used last: 0 pad, 1 keyboard / mouse, -1 none yet */
 static int mouse_stick(int *ox, int *oy, int *ax, int *ay) {
     static LARGE_INTEGER fq, last;
@@ -577,7 +582,7 @@ static int mouse_stick(int *ox, int *oy, int *ax, int *ay) {
     int inv = 0, cam = keyboard_ours() ? nnpad_mouse_cfg(&sens, &inv) : 0, on = cam != 0;
     *ax = *ay = 0;
     if (want != on) { want = on; display_mouse_want(on); }
-    if (!on) { last.QuadPart = 0; mouse_spin_reset(&g_mouse_spin); game_mouse_spin = 0; return 0; }
+    if (!on) { last.QuadPart = 0; mouse_spin_clear(); return 0; }
     LARGE_INTEGER now;
     if (!fq.QuadPart) QueryPerformanceFrequency(&fq);
     QueryPerformanceCounter(&now);
@@ -596,11 +601,13 @@ static int mouse_stick(int *ox, int *oy, int *ax, int *ay) {
     mode = cam == 1 && game_mouse_cam_live ? 2 : 1;
     if (mode == 2) { *ax = (int)(dx * sens * MOUSE_URAD); *ay = (int)((inv ? dy : -dy) * sens * MOUSE_URAD); }
     if (!nnpad_mouse_spin()) {
-        mouse_spin_reset(&g_mouse_spin);
-        game_mouse_spin = 0;
+        mouse_spin_clear();
     } else {
         int creep = g_used == 0 && abs(lx) <= STICK_MAX / 4 && abs(ly) <= STICK_MAX / 4;
-        game_mouse_spin = mouse_spin_update(&g_mouse_spin, creep ? 0.0 : (double)dx, creep ? 0.0 : (double)dy, raw_dt > 0.0 ? raw_dt : dt, sens);
+        int spin = mouse_spin_update(&g_mouse_spin, creep ? 0.0 : (double)dx, creep ? 0.0 : (double)dy, raw_dt > 0.0 ? raw_dt : dt, sens);
+        game_mouse_spin = spin ? mouse_spin_dir(&g_mouse_spin) : 0;
+        int mrad = (int)lround(mouse_spin_step_rad(&g_mouse_spin) * 1000.0);
+        if (mrad) __atomic_fetch_add(&game_mouse_spin_mrad, mrad, __ATOMIC_RELAXED);
     }
     *ox = lx; *oy = ly;
     return mode;
@@ -735,7 +742,7 @@ int pcmenu_gate(uint32_t id, uint64_t buttons);
 static void pad_gate(uint64_t out, uint32_t id) {
     if (pcmenu_gate(id, rd64(out + 8))) {
         memset((void *)(uintptr_t)(out + 8), 0, 0x18);
-        if (id == 0) { mouse_spin_reset(&g_mouse_spin); game_mouse_spin = 0; }
+        if (id == 0) mouse_spin_clear();
     }
 }
 uint32_t nnhid_menu_pad(void) {                                /* the pad's buttons alone, as they are: what a rebinding takes */

@@ -186,6 +186,7 @@ const GAME_EXPORTS: (&[&str], &[&str]) = (
         "game_rebind_on",
         "game_rebind_live",
         "game_mouse_spin",
+        "game_mouse_spin_mrad",
         "game_mouse_cam",
         "game_mouse_cam_live",
         "game_presence",
