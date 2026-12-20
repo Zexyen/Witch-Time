@@ -8,6 +8,7 @@
 
 volatile LONG g_guest_frozen, g_display_close;
 volatile int game_model_lod;
+volatile int game_effects;
 volatile int game_hud_centre;
 static int g_vsync_applied, g_win_applied;
 void nnhid_menu_read(uint64_t *b, int *lx, int *ly, int swap_ab) { (void)swap_ab; *b = 0; *lx = *ly = 0; }
@@ -167,6 +168,24 @@ int main(int argc, char **argv) {
         change(db, 1, 0); assert(gfx_options()->no_deband && !row_restart(db));
         assert(gfx_ini_get("deband", buf, sizeof buf) && !strcmp(buf, "off"));
         change(db, -1, 0); assert(!gfx_options()->no_deband);
+    }
+    {   /* effects (issue 434): game | reduced, applies live through game_effects and WT_EFFECTS */
+        int ef = row_of("effects");
+        assert(ef >= 0 && row_count(ef) == 2 && k_rows[ef].apply == A_EFFECTS);
+        for (const char *c = k_rows[ef].label; *c; ) { int cp = utf8(&c); assert(cp == ' ' || stbtt_FindGlyphIndex(&g_f_uib, cp)); }
+        for (int k = 0; k < row_count(ef); k++)
+            for (const char *c = k_rows[ef].name[k]; *c; ) { int cp = utf8(&c); assert(cp == ' ' || stbtt_FindGlyphIndex(&g_f_uib, cp)); }
+        for (const char *c = k_rows[ef].help; *c; ) { int cp = utf8(&c); assert(cp == ' ' || stbtt_FindGlyphIndex(&g_f_ui, cp)); }
+        assert(!gfx_options()->effects_reduced && g_cur[ef] == 0 && !row_restart(ef));
+        change(ef, 1, 0); assert(gfx_options()->effects_reduced && game_effects == 2 && !row_restart(ef));
+        assert(gfx_ini_get("effects", buf, sizeof buf) && !strcmp(buf, "reduced") && !strcmp(getenv("WT_EFFECTS"), "reduced"));
+        change(ef, -1, 0); assert(!gfx_options()->effects_reduced && game_effects == 1 && !strcmp(getenv("WT_EFFECTS"), "game"));
+        assert(gfx_option_set("effects", "bogus") && !gfx_options()->effects_reduced);
+        pcmenu_key_set("effects", "reduced");
+        int ef_pending = 1;
+        assert(!strcmp(pcmenu_key_get("effects", &ef_pending), "reduced") && !ef_pending && gfx_options()->effects_reduced && game_effects == 2);
+        pcmenu_key_set("effects", "game");
+        assert(!strcmp(pcmenu_key_get("effects", &ef_pending), "game") && !ef_pending && !gfx_options()->effects_reduced && game_effects == 1);
     }
     {   /* hud_upscale (from Moon River #107): off / 2x / 4x, applies live */
         int hur = row_of("hud_upscale");

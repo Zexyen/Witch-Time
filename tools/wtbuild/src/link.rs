@@ -182,6 +182,7 @@ const GAME_EXPORTS: (&[&str], &[&str]) = (
     &["game_bind", "game_eh_bind"],
     &[
         "game_model_lod",
+        "game_effects",
         "game_rebind",
         "game_rebind_on",
         "game_rebind_live",

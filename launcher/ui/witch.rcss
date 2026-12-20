@@ -251,7 +251,7 @@ scrollbarvertical sliderarrowdec, scrollbarvertical sliderarrowinc { width: 0; h
 	tab-index: auto; nav: vertical; border-bottom: 1dp #24202e40; }
 .srow .fill { position: absolute; left: 0; top: 0; width: 100%; height: 100%; transform: skewX(22deg) scaleX(0.002); transform-origin: left bottom;
 	decorator: image(gen:grad?c0=5a3cc4&c1=8f75e6&p1=0.55&c2=a690ec&a2=140 fill); transition: transform 0.25s cubic-out; }
-.srow .chev { position: absolute; left: 4dp; top: 0; height: 50dp; line-height: 48dp; font-size: 30dp; color: #ffffff; transform: scale(0.001); transition: transform 0.15s cubic-out; }
+.srow .chev { position: absolute; left: 4dp; top: 50%; margin-top: -24dp; height: 48dp; line-height: 46dp; font-size: 30dp; color: #ffffff; transform: scale(0.001); transition: transform 0.15s cubic-out; }
 .srow .k { position: relative; flex: 1; display: flex; flex-direction: column; }
 .srow .k div { position: relative; }
 .srow .k .note { font-size: 14dp; color: #5d5868; line-height: 16dp; white-space: nowrap; }

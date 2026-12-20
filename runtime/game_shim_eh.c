@@ -880,17 +880,26 @@ void h_model_lod(Ctx *c) {
     f_7100bd563c(c);
     if (model_lod_highest() && (*out > 0 || (*out == -1 && levels > 0))) *out = 0;
 }
-/* [witchtime] issue 434, TEST ONLY: effects left out by their owner. Every effect start comes through 7100b90780 (x0 {u32 kind,
- * u32 object}, w1 number; 0 back = no such effect, which every caller takes): kind 1 is the common file, kind 2 an object's, the
- * object's category in bits 16..19 (1 pl, 2 em, 3 wp, 4 et ...; docs/RE_NOTES.md section 11). WT_EFFECT_HIDE=<hex mask>, bit n =
- * category n, bit 0 = the common file: "a" leaves out the player's and the weapons' (about 70 % of a training-room fight's starts:
- * limb and weapon trails, sparkles, shards) and keeps the enemies' and the common hit flashes. Not an option yet. */
+/* [witchtime] issue 434: effects = reduced. Every effect start comes through 7100b90780 (x0 {u32 kind, u32 object},
+ * w1 number; 0 back = no such effect, which callers take): kind 1 is the common file, kind 2 an object's, the object's
+ * category in bits 16..19 (1 pl, 2 em, 3 wp, 4 et ...; docs/RE_NOTES.md section 11). Mask 0xa (bits 1 and 3: player and
+ * weapons) leaves out Bayonetta's limb and weapon trails, sparkles and shards (~70 % of a training-room fight's starts)
+ * and keeps enemies' attacks, hit flashes, blood and tracers. WT_EFFECT_HIDE=<hex mask> overrides the mask for testing. */
+__declspec(dllexport) volatile int game_effects;           /* 0 = not read yet, 1 the game's, 2 reduced; the PC menu (pcmenu.c) changes it */
 B3_FN void f_7100b90780(Ctx *c);
+static int effect_hide_mask(void) {
+    static int env_mask = -2;
+    if (env_mask == -2) { const char *e = getenv("WT_EFFECT_HIDE"); env_mask = e && e[0] ? (int)strtol(e, NULL, 16) : -1; }
+    if (env_mask >= 0) return env_mask;
+    if (!game_effects) { const char *e = getenv("WT_EFFECTS"); game_effects = e && !strcmp(e, "reduced") ? 2 : 1; }
+    return game_effects == 2 ? 0xa : 0;
+}
 void h_effect_play(Ctx *c) {
-    static int hide = -1;
-    if (hide < 0) { const char *e = getenv("WT_EFFECT_HIDE"); hide = e ? (int)strtol(e, NULL, 16) : 0; }
-    const uint32_t *key = (const uint32_t *)(uintptr_t)c->x[0];
-    if (hide && key[0] - 1 < 2 && (hide >> (key[0] == 2 ? (key[1] >> 16) & 15 : 0) & 1)) { c->x[0] = 0; return; }
+    int hide = effect_hide_mask();
+    if (hide) {
+        const uint32_t *key = (const uint32_t *)(uintptr_t)c->x[0];
+        if (key[0] - 1 < 2 && (hide >> (key[0] == 2 ? (key[1] >> 16) & 15 : 0) & 1)) { c->x[0] = 0; return; }
+    }
     f_7100b90780(c);
 }
 /* [witchtime] issue 223: the white puff under the flower groups is its own model (It0003_ground, object 0xeef00 at x19 + 0x12d0),

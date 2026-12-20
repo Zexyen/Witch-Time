@@ -899,6 +899,14 @@ in the game's pixels while the rest of the picture is finer:
   registration, in the two tables of `0x7102632810` and `0x71026329d0`); stages are told by a hash of their code because
   12.9898 is also in glass, fog and sky. The game sets it per scene: 0 in Chapter 2 gameplay, 0.078-0.2 on frames 575-1248,
   0.5 on the opening book (2218-2423 of the test route). There the noise floor is 0.633 with grain, 0.180 without.
+- **`effects`** (graphics.ini, PC settings and the launcher, "Effects"; `WT_EFFECTS`; game | reduced, default game; issue 434):
+  every effect start passes through `0x7100b90780` (with `{kind, object}` at `x0`; returning `0` means no such effect, which
+  callers accept). `h_effect_play` (`runtime/game_shim_eh.c`, live via `game_effects`) with `reduced` refuses owner
+  categories `pl` (bit 1) and `wp` (bit 3), mask `0xa` (~70 % of starts in a scripted training-room fight: player limb and
+  weapon trails, sparkles, shards) while keeping enemy attack tells (`em`), common hit flashes, blood and bullet tracers
+  (kind 1). `WT_EFFECT_HIDE=<hex mask>` overrides the bitmask for testing. Earlier candidate `effect/Setting.bxm`
+  `Lod0..Lod6` (copied into `*0x71024c2038 + 0x2830` at `7100ca88f4`, read by `7100ca1790`) only distance-checks ~2 % of
+  effect parts in a fight.
 - **Texture filtering fixed, every setting on the Options tab** (2026-11-10): anisotropic filtering is 16 and the mip bias -1
   for everyone (`gfx_options.c`; `profile = low` keeps the game's own, `WT_TEXTURE_LOD_BIAS` still wins); the two keys are
   read and ignored, and their rows are gone from the panel, the Options screen and the launcher. The Options screen's
@@ -919,8 +927,9 @@ in the game's pixels while the rest of the picture is finer:
   - `LodDistance0..3` / `UseLodDistance0..3` (reader `71007d3a5c`, pairs of float + flag): the values seen are 0, -1, 0.5,
     0.25, 5 / 15, 10.8 / 26, and every Use flag is 0: an effect system's settings, not models;
   - `Lod { Lod0..Lod6 }` beside `Deletable { max, extend, vanishTime }` (reader `7100646060`, seven floats at
-    +0xc0c..+0xc24 of one object): read once, 0 10 20 30 50 80 100. Scaled by 0.2 and 3: 1.01 / 1.04 million indices a
-    frame against 1.02-1.07 million at 1 (two runs): no effect on this view (likely the breakable props' table);
+    +0xc0c..+0xc24 of one object): read once from `effect/Setting.bxm`, 0 10 20 30 50 80 100, and copied to the GAME effect
+    manager (`*0x71024c2038 + 0x2830`). Scaled by 0.2 and 3: 1.01 / 1.04 million indices a frame against 1.02-1.07 million
+    at 1 (two runs): no effect on models, and in a fight it distance-checks only ~2 % of effect parts;
   - `LOD0..LOD7` names (`71007f44ac`): an enum parser of level names (models' LOD groups or settings), reached through a
     function pointer.
   The temporary overrides were removed.

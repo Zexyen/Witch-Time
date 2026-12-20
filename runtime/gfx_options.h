@@ -29,6 +29,7 @@ typedef struct {
     int model_lod_high;     /* [witchtime] model_lod = game (0) | highest (1); game_shim_eh.c h_model_lod through WT_MODEL_LOD */
     int no_film_grain;      /* [witchtime] film_grain = on (the game's own) | off; nvn_vk_m4.c stage_fx */
     int no_deband;          /* [witchtime] from Moon River #75: deband = on (default; off on Android) | off; nvn_vk_draw.c deband_want (env WT_DEBAND wins) */
+    int effects_reduced;    /* [witchtime] issue 434: effects = game (0) | reduced (1); game_shim_eh.c h_effect_play through WT_EFFECTS */
     float aspect_ratio;     /* [witchtime] aspect_ratio = 16:9 (0: the game's own) | auto (-1: the window's shape, gfx_aspect_window) | <w>:<h>: the shape of the game's screen, at the next start; handed on as
                              * RECOMPS_ASPECT (game_shim_eh.c, r2_imports.c, nvn_vk_draw.c rs_xstretch), which wins when set */
     int hud_centre;         /* [witchtime] hud_area = screen (0: at another shape than 16:9 the HUD's corners go to the screen's edges) | 16:9 (1: kept in the middle);

@@ -65,6 +65,7 @@ static const unsigned char k_font_uib[] = {
 extern volatile LONG g_guest_frozen;                       /* hostrt.c */
 extern volatile LONG g_display_close;                      /* display.c: the window is being closed (the game must run to exit) */
 __declspec(dllimport) extern volatile int game_model_lod;      /* game_shim_eh.c (the game library) */
+__declspec(dllimport) extern volatile int game_effects;        /* [witchtime] issue 434: game_shim_eh.c h_effect_play */
 void nnhid_menu_read(uint64_t *buttons, int *lx, int *ly, int swap_ab);       /* nnhid.c */
 __declspec(dllimport) extern volatile int game_hud_centre;        /* [witchtime] game_shim_eh.c h_ui_element */
 int nnhid_menu_key(int vk);
@@ -107,7 +108,7 @@ int mod_switch_mod_set(int i, int on);                     /* writes mods.ini an
 int mod_switch_any_on(void);                               /* 1 while any is on: no achievements */
 
 /* A_QUIT: ends the game. From A_PROMPTS on the Controls page's rows: A_PROMPTS, A_MENU_SWAP, A_LAYOUT, A_DEADZONE keys of controllers.ini (A_MOUSE_CAM .. A_MOUSE_SPIN too, on the keys' page), A_PAGE opens a page of its own (slot: 2 the pad's buttons, rows from A_CHAR on; 3 the keyboard and mouse, issue 338, rows from A_KB_RESET on). A_MOD: the Mods page's rows (issue 253), slot = the mod */
-enum { A_LIVE, A_MODEL, A_VSYNC, A_WINDOW, A_SIZE, A_SCALE, A_RESTART, A_HUD, A_GFX_PRESET, A_QUIT, A_PROMPTS, A_MENU_SWAP, A_LAYOUT, A_DEADZONE, A_PAGE, A_CHAR, A_PRESET, A_BIND, A_KB_RESET, A_MOUSE_CAM, A_MOUSE_SENS, A_MOUSE_INV, A_MOUSE_SPIN, A_KB, A_MOD };
+enum { A_LIVE, A_MODEL, A_EFFECTS, A_VSYNC, A_WINDOW, A_SIZE, A_SCALE, A_RESTART, A_HUD, A_GFX_PRESET, A_QUIT, A_PROMPTS, A_MENU_SWAP, A_LAYOUT, A_DEADZONE, A_PAGE, A_CHAR, A_PRESET, A_BIND, A_KB_RESET, A_MOUSE_CAM, A_MOUSE_SENS, A_MOUSE_INV, A_MOUSE_SPIN, A_KB, A_MOD };
 #define ROW_VALUES 26
 typedef struct {
     const char *key, *label, *help, *env, *dflt;           /* dflt: the reader's value when the key is not in the file */
@@ -155,6 +156,8 @@ static const Row k_rows[] = {
      {"on", "off"}, {"On", "Off"}},      /* [witchtime] issue 119 (nvn_vk_fg.c fg_draw) */
     {"deband", "Debanding", "Smooths the blocky color bands of dark skies, fog and glows. Edges and texture are kept. Off shows the picture exactly as the game draws it.", "WT_DEBAND", "on", A_LIVE, 0,
      {"on", "off"}, {"On", "Off"}},      /* [witchtime] from Moon River #75 (nvn_vk_draw.c deband_want) */
+    {"effects", "Effects", "Game: every effect and particle as on the console. Reduced: hides the player's and weapons' own trails and sparkles in fights while keeping enemy attacks, hit flashes and blood.", "WT_EFFECTS", "game", A_EFFECTS, 0,
+     {"game", "reduced"}, {"Game", "Reduced"}},      /* [witchtime] issue 434 (game_shim_eh.c h_effect_play) */
     {"hdr", "HDR", "Auto: HDR output while the desktop's HDR is on for this monitor. The scene's lights go above white, up to HDR peak; menus and the HUD stay at white.", NULL, "auto", A_LIVE, 0,
      {"auto", "off", "on"}, {"Auto", "Off", "On"}},
     {"hdr_paper_white", "HDR white", "How bright the game's white is with HDR on. Auto: the desktop's brightness of SDR programs.", NULL, "auto", A_LIVE, 0,
@@ -1416,6 +1419,7 @@ static void set_value(int i, int k) {                    /* value k of row i: wr
     g_cur[i] = k;
     switch (r->apply) {
     case A_MODEL: game_model_lod = k + 1; break;
+    case A_EFFECTS: game_effects = k + 1; break;
     case A_HUD: game_hud_centre = !strcmp(r->val[k], "16:9"); break;
     case A_VSYNC: display_vsync_apply(); add_work(2); break;
     case A_WINDOW: if (g_lock_why[i + 1] != 1) g_lock_why[i + 1] = k ? 3 : 0;      /* the size row below: borderless and fullscreen take the monitor's */

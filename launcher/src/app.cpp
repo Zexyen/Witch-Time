@@ -97,6 +97,7 @@ const std::vector<SettingDef>& setting_defs()
 		{"model_lod", "Model detail", "Highest keeps the finest detail at any distance", {{"game", "Game"}, {"highest", "Highest"}}, 1},
 		{"film_grain", "Film grain", "The game's moving noise; the vignette stays", {{"on", "On"}, {"off", "Off"}}, 1},
 		{"deband", "Debanding", "Smooths the color bands of dark skies and fog", {{"on", "On"}, {"off", "Off"}}, 1},
+		{"effects", "Effects", "Reduced hides player and weapon trails", {{"game", "Game"}, {"reduced", "Reduced"}}, 1},
 		{"hdr", "HDR", "Auto follows the desktop's HDR", {{"auto", "Auto"}, {"off", "Off"}, {"on", "On"}}, 1},
 		{"hdr_paper_white", "HDR white", "White with HDR on; Auto is the desktop's",
 			{{"auto", "Auto"}, {"100", "100 nits"}, {"150", "150 nits"}, {"200", "200 nits"}, {"250", "250 nits"}, {"300", "300 nits"}, {"400", "400 nits"}}, 1},
@@ -1430,10 +1431,11 @@ void App::refresh_settings(int bumped)
 		settings.push_back({d.name, d.note, shown, int(n),
 			b == 0 ? Rml::String("none") : Rml::String("0.25s cubic-out bump-") + (b < 0 ? "l" : "r") + (std::abs(b) % 2 ? "-a" : "-b"), setting_off(paths.config, d)});
 	}
-	// the staircase: every row steps right by the diagonal's own slope (22 degrees over a 50 dp row), so the slivers at the
-	// rows' left ends join into one line beside the rule. Ten rows (Graphics, with the converted textures) end 46 dp above the band.
-	row_step = 50.f * 0.4040f;
-	row_pitch = 50.f;
+	// the staircase: every row steps right by the diagonal's own slope (22 degrees), so the slivers at the
+	// rows' left ends join into one line beside the rule. Tabs past 11 rows tighten their pitch so the last row clears the band.
+	const int total_rows = int(settings.size()) + (tab == 1 || tab == 4 || (tab == 2 && vendor_row) ? 1 : 0);
+	row_pitch = total_rows > 11 ? 556.f / float(total_rows) : 50.f;
+	row_step = row_pitch * 0.4040f;
 	model.DirtyVariable("settings");
 	if (row_count != int(settings.size()))
 	{
