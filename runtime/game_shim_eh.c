@@ -880,6 +880,19 @@ void h_model_lod(Ctx *c) {
     f_7100bd563c(c);
     if (model_lod_highest() && (*out > 0 || (*out == -1 && levels > 0))) *out = 0;
 }
+/* [witchtime] issue 434, TEST ONLY: effects left out by their owner. Every effect start comes through 7100b90780 (x0 {u32 kind,
+ * u32 object}, w1 number; 0 back = no such effect, which every caller takes): kind 1 is the common file, kind 2 an object's, the
+ * object's category in bits 16..19 (1 pl, 2 em, 3 wp, 4 et ...; docs/RE_NOTES.md section 11). WT_EFFECT_HIDE=<hex mask>, bit n =
+ * category n, bit 0 = the common file: "a" leaves out the player's and the weapons' (about 70 % of a training-room fight's starts:
+ * limb and weapon trails, sparkles, shards) and keeps the enemies' and the common hit flashes. Not an option yet. */
+B3_FN void f_7100b90780(Ctx *c);
+void h_effect_play(Ctx *c) {
+    static int hide = -1;
+    if (hide < 0) { const char *e = getenv("WT_EFFECT_HIDE"); hide = e ? (int)strtol(e, NULL, 16) : 0; }
+    const uint32_t *key = (const uint32_t *)(uintptr_t)c->x[0];
+    if (hide && key[0] - 1 < 2 && (hide >> (key[0] == 2 ? (key[1] >> 16) & 15 : 0) & 1)) { c->x[0] = 0; return; }
+    f_7100b90780(c);
+}
 /* [witchtime] issue 223: the white puff under the flower groups is its own model (It0003_ground, object 0xeef00 at x19 + 0x12d0),
  * hidden below 0.05 of the screen, the default 710082064c stores from w[r] when the object is set up. With model_lod =
  * highest it gets a cutoff next to none (not 0: the function reads a level's 0 as not set). Found by ekius42. */
