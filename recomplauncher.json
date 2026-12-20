@@ -241,6 +241,15 @@
       "defaults": { "deband": "on" }
     },
     {
+      "id": "effects", "label": "Effects", "group": "Graphics",
+      "help": "Reduced hides the player's and weapons' own trails and sparkles in fights while keeping enemy attacks, hit flashes and blood.",
+      "choices": [
+        { "label": "Game", "set": { "effects": "game" } },
+        { "label": "Reduced", "set": { "effects": "reduced" } }
+      ],
+      "defaults": { "effects": "game" }
+    },
+    {
       "id": "hdr", "label": "HDR", "group": "Graphics",
       "help": "Auto follows the desktop's HDR, and the scene's lights go above white.",
       "choices": [

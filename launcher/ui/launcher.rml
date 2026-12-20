@@ -256,12 +256,12 @@
 		<div class="tab" data-class-on="tab == 4" data-event-click="tab(4)"><div>General</div></div>
 		<img class="gl" data-attr-src="glyph_tab_r" data-event-click="tab(tab + 1)"/>
 	</div>
-	<div data-for="s, i : settings" class="srow setting autofocus" data-class-off="s.off" data-attr-index="s.index" data-style-nav-up="i == 0 ? 'none' : 'vertical'" data-style-left="(500 + row_step * i) + 'dp'" data-style-width="(760 - row_step * i) + 'dp'" data-style-top="(110 + row_pitch * i) + 'dp'" data-style-animation="leaving ? '0.22s cubic-in stair-out-r' : (0.3 + 0.06 * i) + 's cubic-out stair-in-r' + tab">
+	<div data-for="s, i : settings" class="srow setting autofocus" data-class-off="s.off" data-attr-index="s.index" data-style-nav-up="i == 0 ? 'none' : 'vertical'" data-style-left="(500 + row_step * i) + 'dp'" data-style-width="(760 - row_step * i) + 'dp'" data-style-top="(110 + row_pitch * i) + 'dp'" data-style-height="row_pitch + 'dp'" data-style-animation="leaving ? '0.22s cubic-in stair-out-r' : (0.3 + 0.06 * i) + 's cubic-out stair-in-r' + tab">
 		<div class="fill"></div><div class="chev">»</div>
 		<div class="k"><div>{{ s.name }}</div><div class="note">{{ s.note }}</div></div>
 		<span class="v"><span class="arrow" data-event-click="setting(s.index, -1)">‹</span><span class="value" data-style-animation="s.bump">{{ s.value }}</span><span class="arrow" data-event-click="setting(s.index, 1)">›</span></span>
 	</div>
-	<div class="srow tex" data-if="tab == 1" data-style-left="(500 + row_step * settings.size) + 'dp'" data-style-width="(760 - row_step * settings.size) + 'dp'" data-style-top="(110 + row_pitch * settings.size) + 'dp'" data-style-animation="leaving ? '0.22s cubic-in stair-out-r' : (0.3 + 0.06 * row_count) + 's cubic-out stair-in-r' + tab">
+	<div class="srow tex" data-if="tab == 1" data-style-left="(500 + row_step * settings.size) + 'dp'" data-style-width="(760 - row_step * settings.size) + 'dp'" data-style-top="(110 + row_pitch * settings.size) + 'dp'" data-style-height="row_pitch + 'dp'" data-style-animation="leaving ? '0.22s cubic-in stair-out-r' : (0.3 + 0.06 * row_count) + 's cubic-out stair-in-r' + tab">
 		<div class="fill"></div>
 		<div class="k"><div>Converted textures</div><div class="note">{{ tex_action != '' ? 'Not made yet' : tex_switch == 'Turn on' ? 'Off, kept on disk' : tex_switch == 'Turn off' ? 'In use' : tex_remove ? 'Not finished, disk too full' : 'Not available' }}</div></div>
 		<span class="v">
@@ -270,12 +270,12 @@
 			<div class="btn light side" data-if="tex_remove" data-event-click="remove_textures()"><div class="fill"></div><span>Remove</span></div>
 		</span>
 	</div>
-	<div class="srow tex" data-if="tab == 4" data-style-left="(500 + row_step * settings.size) + 'dp'" data-style-width="(760 - row_step * settings.size) + 'dp'" data-style-top="(110 + row_pitch * settings.size) + 'dp'" data-style-animation="leaving ? '0.22s cubic-in stair-out-r' : (0.3 + 0.06 * row_count) + 's cubic-out stair-in-r' + tab">
+	<div class="srow tex" data-if="tab == 4" data-style-left="(500 + row_step * settings.size) + 'dp'" data-style-width="(760 - row_step * settings.size) + 'dp'" data-style-top="(110 + row_pitch * settings.size) + 'dp'" data-style-height="row_pitch + 'dp'" data-style-animation="leaving ? '0.22s cubic-in stair-out-r' : (0.3 + 0.06 * row_count) + 's cubic-out stair-in-r' + tab">
 		<div class="fill"></div>
 		<div class="k"><div>Desktop shortcut</div><div class="note">{{ shortcut_note }}</div></div>
 		<span class="v"><div class="btn light side" data-event-click="create_shortcut()"><div class="fill"></div><span>Create</span></div></span>
 	</div>
-	<div class="srow tex" data-if="tab == 2 &amp;&amp; vendor_row" data-style-left="(500 + row_step * settings.size) + 'dp'" data-style-width="(760 - row_step * settings.size) + 'dp'" data-style-top="(110 + row_pitch * settings.size) + 'dp'" data-style-animation="leaving ? '0.22s cubic-in stair-out-r' : (0.3 + 0.06 * row_count) + 's cubic-out stair-in-r' + tab">
+	<div class="srow tex" data-if="tab == 2 &amp;&amp; vendor_row" data-style-left="(500 + row_step * settings.size) + 'dp'" data-style-width="(760 - row_step * settings.size) + 'dp'" data-style-top="(110 + row_pitch * settings.size) + 'dp'" data-style-height="row_pitch + 'dp'" data-style-animation="leaving ? '0.22s cubic-in stair-out-r' : (0.3 + 0.06 * row_count) + 's cubic-out stair-in-r' + tab">
 		<div class="fill"></div>
 		<div class="k"><div>Upscaler files</div><div class="note">{{ vendor_note }}</div></div>
 		<span class="v">
