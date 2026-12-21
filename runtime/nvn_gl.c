@@ -3973,7 +3973,7 @@ static void pf_frame_mark(LONG64 frame) {
             for (int i = 0; i < 7; i++) { d[i] = g_jw[k][i] - l[k][i]; l[k][i] += d[i]; }
             if (!d[0]) continue;
             void (*fn)(void *) = g_jw_fn[k];
-            const char *name = k < 5 ? sw[k] : fn == g_rb->finish ? "Finish" : fn == g_rb->read_texels ? "ReadTexels" : fn == g_rb->write_texels ? "WriteTexels" : fn == job_nop ? "barrier (queue empty)" :
+            const char *name = k < 5 ? sw[k] : fn == g_rb->finish ? "Finish" : fn == g_rb->read_texels ? "ReadTexels" : fn == g_rb->write_texels ? "WriteTexels" : fn == g_rb->invalidate_range ? "InvalidateMappedRange" : fn == job_nop ? "barrier (queue empty)" :
                                fn == g_rb->housekeeping ? "housekeeping (ApplyDeferredFinalizes)" : fn == g_rb->sync_drop ? "Sync finalize" : fn == g_rb->reset_status ? "QueueGetError" : fn == g_rb->server_wait ? "QueueWaitSync" :
                                fn == g_rb->submit ? "SubmitCommands (waited)" : fn == g_rb->present ? "PresentTexture (waited)" : fn == g_rb->sample_grid ? "sample locations grid" : "other";
             printf(" | %s%s %.2f calls %.2f ms = %.2f + %.2f + %.2f; posted during a replay %.2f, submissions queued ahead %.2f, presents ahead %.2f", name, k == JW_N - 1 ? " (and more)" : "", (double)d[0] / 300.0,
@@ -4034,6 +4034,7 @@ static const char *job_name(void (*fn)(void *), const void *arg) {
     if (fn == g_rb->finish) return "Finish";
     if (fn == g_rb->read_texels) return "ReadTexels";
     if (fn == g_rb->write_texels) return "WriteTexels";
+    if (fn == g_rb->invalidate_range) return "InvalidateMappedRange";
     if (fn == g_rb->housekeeping) return "housekeeping";
     if (fn == g_rb->sync_drop) return "Sync finalize";
     if (fn == job_nop) return "barrier";
@@ -5965,7 +5966,7 @@ void nvn_render_run(void (*fn)(void *), void *arg) { gl_run(fn, arg); }
 /* Seam step S2: the OpenGL back end as an RBackend (nvn_front.h); rb_vk is in nvn_vk_draw.c. */
 static void rb_gl_idle(void) { gl_housekeeping(); }
 const RBackend rb_gl = {"gl", job_submit, job_submit_async, job_present, job_fence, job_sync_wait, job_server_wait, job_sync_drop, job_flush, job_finish,
-                        job_write_texels, job_read_texels, job_housekeeping, job_reset_status, job_grid, rb_gl_idle};
+                        job_write_texels, job_read_texels, NULL, job_housekeeping, job_reset_status, job_grid, rb_gl_idle};
 
 /* ---- front-end services for the Vulkan back end (nvn_front.h). Until step S3 splits this file they are thin doors to
  * the statics above; nothing here calls OpenGL. Render thread only, except where the callee has its own lock. */
@@ -6499,6 +6500,17 @@ void nvn_gl_memory_written(uint64_t addr, uint64_t size) {
             printf("nvn_gl: TEXSPAN CHECK: flush %llx+%llx marked %d textures, the walk finds %d\n", (unsigned long long)addr, (unsigned long long)size, marked, want);
     }
 }
+int nvn_vk_cb_invalidate_needed(uint64_t addr, uint64_t size);      /* nvn_vk_draw.c */
+void nvn_vk_cb_rb_drop(uint64_t addr, uint64_t size);               /* nvn_vk_draw.c */
+void nvn_gl_memory_invalidate(uint64_t addr, uint64_t size) {
+    if (!size || !g_rb || strcmp(g_rb->name, "vk") != 0 || !g_rb->invalidate_range) return;
+    if (!nvn_vk_cb_invalidate_needed(addr, size)) return;
+    InvalJob j = { addr, size };
+    gl_run(g_rb->invalidate_range, &j);
+}
+void nvn_gl_memory_drop(uint64_t addr, uint64_t size) {
+    if (size && g_rb && !strcmp(g_rb->name, "vk")) nvn_vk_cb_rb_drop(addr, size);
+}
 
 /* [witchtime] NVN 55 entry points that B2's NVN 3.6.0 did not have. Each one logs its first calls (nvn55: ...).
  * Deferred binds take the same arguments as the plain ones; recorded the same way.
@@ -6674,8 +6686,7 @@ static const struct { const char *name; ImportFn fn; } k_nvn[] = {
     {"nvnCommandBufferSetShaderScratchMemory", n_nop}, {"nvnSetExternalDebuggerEnabledNVX", n_nop}, {"nvnDeviceSetIntermediateShaderCache", n_nop}, {"nvnDeviceWalkDebugDatabase", n_nop},
     {"nvnCommandBufferSetTiledCacheAction", n_nop}, {"nvnCommandBufferSetTiledCacheTileSize", n_nop}, {"nvnCommandBufferSaveZCullData", n_nop},
     {"nvnCommandBufferRestoreZCullData", n_nop}, {"nvnCommandBufferSetStencilCullCriteria", n_nop}, {"nvnCommandBufferResolveDepthBuffer", n_nop},
-    {"nvnCommandBufferSetColorReductionEnable", n_nop}, {"nvnCommandBufferSetColorReductionThresholds", n_nop}, {"nvnBufferInvalidateMappedRange", n_nop},
-    {"nvnMemoryPoolInvalidateMappedRange", n_nop}, {"nvnDeviceRegisterFastClearColor", n_true}, {"nvnDeviceRegisterFastClearColori", n_true},
+    {"nvnCommandBufferSetColorReductionEnable", n_nop}, {"nvnCommandBufferSetColorReductionThresholds", n_nop}, {"nvnDeviceRegisterFastClearColor", n_true}, {"nvnDeviceRegisterFastClearColori", n_true},
     {"nvnDeviceRegisterFastClearColorui", n_true}, {"nvnDeviceRegisterFastClearDepth", n_true}, {"nvnTextureBuilderGetZCullStorageSize", n_zero},
     {"nvnTextureGetZCullStorageSize", n_zero},
     /* [witchtime] NVN 55 (see above) */

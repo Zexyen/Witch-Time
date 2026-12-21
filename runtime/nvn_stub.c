@@ -161,6 +161,8 @@ int nvn_stub_buffer_still(uint64_t key, uint64_t base, uint64_t size) {      /* 
 void nvn_label_set(uint64_t obj, const char *text);                    /* nvn_gl.c */
 void nvn_label_drop(uint64_t obj);
 void nvn_gl_memory_written(uint64_t addr, uint64_t size);
+void nvn_gl_memory_invalidate(uint64_t addr, uint64_t size);
+void nvn_gl_memory_drop(uint64_t addr, uint64_t size);
 static uint64_t g_device;
 static void builder_defaults(Ctx *c) { NvnObj *b = nobj(A0); b->memory = b->size = b->pool = b->offset = b->flags = 0; }      /* nvnMemoryPoolBuilderSetDefaults / nvnBufferBuilderSetDefaults */
 static void builder_set_device(Ctx *c) { if (A1) g_device = A1; }      /* (builder, device): there is one device */
@@ -168,17 +170,28 @@ static void builder_get_device(Ctx *c) { RET(g_device); }
 static void pool_builder_get_memory(Ctx *c) { RET(nobj(A0)->memory); }
 static void pool_builder_get_size(Ctx *c) { RET(nobj(A0)->size); }
 static void pool_builder_get_flags(Ctx *c) { RET(nobj(A0)->flags); }
-static void pool_finalize(Ctx *c) { nvn_label_drop(A0); nobj_drop(A0); }
+static void pool_finalize(Ctx *c) { NvnObj *o = nobj(A0); if (o->memory && o->size) nvn_gl_memory_drop(o->memory, o->size); nvn_label_drop(A0); nobj_drop(A0); }
 static void obj_set_label(Ctx *c) { nvn_label_set(A0, A1 ? (const char *)(uintptr_t)A1 : ""); }
 /* FlushMappedRange(object, offset, size): the CPU wrote this range and the GPU must see it. Pool memory is ordinary host memory here,
  * so what has to be told is the backend, which keeps copies of textures. */
 static void obj_flush_range(Ctx *c) { NvnObj *o = nobj(A0); if (o->memory) nvn_gl_memory_written(o->memory + A1, A2); }
+/* InvalidateMappedRange(object, offset, size): the CPU is about to read what the GPU wrote into this range. */
+static void obj_invalidate_range(Ctx *c) {
+    NvnObj *o = nobj(A0);
+    uint64_t off = A1, sz = A2;
+    if (!o->memory || !sz) return;
+    if (o->size) {
+        if (off >= o->size) return;
+        if (sz > o->size - off) sz = o->size - off;
+    }
+    nvn_gl_memory_invalidate(o->memory + off, sz);
+}
 static void buffer_builder_get_pool(Ctx *c) { RET(nobj(A0)->pool); }
 static void buffer_builder_get_offset(Ctx *c) { RET(nobj(A0)->offset); }
 static void buffer_builder_get_size(Ctx *c) { RET(nobj(A0)->size); }
 static void buffer_get_pool(Ctx *c) { RET(nobj(A0)->pool); }
 static void buffer_get_offset(Ctx *c) { RET(nobj(A0)->offset); }
-static void buffer_finalize(Ctx *c) { nvn_label_drop(A0); nobj_drop(A0); }
+static void buffer_finalize(Ctx *c) { NvnObj *o = nobj(A0); if (o->memory && o->size) nvn_gl_memory_drop(o->memory, o->size); nvn_label_drop(A0); nobj_drop(A0); }
 static void obj_debug_id(Ctx *c) { RET(A0); }
 static void pool_builder_storage(Ctx *c) { log_call(c); NvnObj *b = nobj(A0); b->memory = A1; b->size = A2; }   /* (builder, memory, size) */
 static void pool_builder_flags(Ctx *c) { nobj(A0)->flags = A1; }                                               /* (builder, flags) */
@@ -248,11 +261,11 @@ static ImportFn pick(const char *name) {
         {"nvnMemoryPoolBuilderSetFlags", pool_builder_flags}, {"nvnMemoryPoolGetFlags", pool_flags},
         {"nvnMemoryPoolBuilderSetDefaults", builder_defaults}, {"nvnMemoryPoolBuilderSetDevice", builder_set_device}, {"nvnMemoryPoolBuilderGetDevice", builder_get_device},
         {"nvnMemoryPoolBuilderGetMemory", pool_builder_get_memory}, {"nvnMemoryPoolBuilderGetSize", pool_builder_get_size}, {"nvnMemoryPoolBuilderGetFlags", pool_builder_get_flags},
-        {"nvnMemoryPoolFinalize", pool_finalize}, {"nvnMemoryPoolSetDebugLabel", obj_set_label}, {"nvnMemoryPoolFlushMappedRange", obj_flush_range},
+        {"nvnMemoryPoolFinalize", pool_finalize}, {"nvnMemoryPoolSetDebugLabel", obj_set_label}, {"nvnMemoryPoolFlushMappedRange", obj_flush_range}, {"nvnMemoryPoolInvalidateMappedRange", obj_invalidate_range},
         {"nvnBufferBuilderSetDefaults", builder_defaults}, {"nvnBufferBuilderSetDevice", builder_set_device}, {"nvnBufferBuilderGetDevice", builder_get_device},
         {"nvnBufferBuilderGetMemoryPool", buffer_builder_get_pool}, {"nvnBufferBuilderGetMemoryOffset", buffer_builder_get_offset}, {"nvnBufferBuilderGetSize", buffer_builder_get_size},
         {"nvnBufferGetMemoryPool", buffer_get_pool}, {"nvnBufferGetMemoryOffset", buffer_get_offset}, {"nvnBufferFinalize", buffer_finalize},
-        {"nvnBufferSetDebugLabel", obj_set_label}, {"nvnBufferFlushMappedRange", obj_flush_range}, {"nvnBufferGetDebugID", obj_debug_id},
+        {"nvnBufferSetDebugLabel", obj_set_label}, {"nvnBufferFlushMappedRange", obj_flush_range}, {"nvnBufferInvalidateMappedRange", obj_invalidate_range}, {"nvnBufferGetDebugID", obj_debug_id},
     };
     for (size_t i = 0; i < sizeof special / sizeof special[0]; i++)
         if (strcmp(name, special[i].name) == 0) return special[i].fn;

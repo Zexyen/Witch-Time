@@ -14,6 +14,8 @@
 #include "tex_decode.h"
 void rpt_begin(void); void rpt_end(void); int rpt_printf(const char *fmt, ...);     /* hostrt.c: [Recomps#1] the reports in one write each */
 static int have_targets_live(void);
+static void cbrb_flush_cmd(void);
+static void cbrb_land(int si);
 
 #define VKD(X) X(vkCreateBuffer) X(vkDestroyBuffer) X(vkGetBufferMemoryRequirements) X(vkAllocateMemory) X(vkFreeMemory) X(vkBindBufferMemory) X(vkMapMemory) \
     X(vkCreateImage) X(vkDestroyImage) X(vkGetImageMemoryRequirements) X(vkBindImageMemory) X(vkCreateImageView) X(vkDestroyImageView) X(vkCreateSampler) X(vkDestroySampler) \
@@ -951,6 +953,7 @@ static void slot_wait(Slot *s) {
     }
     oq_land((int)(s - R.slot));                    /* [Recomps#1] counter reports of this command buffer */
     lr_land((int)(s - R.slot));                    /* [Recomps#1] finding 118: texels the game reads on the CPU */
+    cbrb_land((int)(s - R.slot));                  /* [issue 440] compute buffers the game reads on the CPU */
     s->pending = 0;
     if (s->serial > R.done) { MemoryBarrier(); R.done = s->serial; nvn_front_done_moved(); }      /* finding 138: a game thread waiting for this fence goes on; the barrier: it sees oq_land / lr_land's writes first (aarch64) */
 }
@@ -1042,6 +1045,7 @@ static void pt_mark(int w, int h, int ncol, int cf, int depth, int win, int what
 static uint64_t cmd_submit(VkSemaphore wait, VkSemaphore signal) {
     if (!R.recording) { if (!wait && !signal) return R.serial; cmd_begin(); }
     pass_end();
+    cbrb_flush_cmd();                              /* [issue 440] copy registered CPU-readback compute buffers before submit */
     Slot *s = &R.slot[R.cur];
     /* The CPU may read an indirect count only after this submission's fence has completed.
      * Make the shader's writes visible to the host as well as to later GPU draws. */
@@ -3378,7 +3382,7 @@ static void set_dynamic_state3(int samples) {
  * when the render thread is idle or a sync is waited for. The OpenGL path copies back before the next draw; what guest
  * memory holds once the batch is done is the same. Anything that reads guest memory through a range that only partly lies
  * in a CB forces the copy-back at once (cb_sync: submit, wait; counted). */
-typedef struct { uint64_t addr, size, cap, busy; VkBuffer buf; VMem mem; int state, dirty; uint8_t *snap; uint64_t snap_cap; int stale, age; uint64_t kserial, ww, wserial; VkBuffer stg; VMem stg_mem; uint64_t stg_cap, lserial; uint32_t wchk; uint8_t wrote, touch, read; } CB;  /* state: 0 free, 1 live in this batch, 2 pending (batch submitted), 3 kept (WT_VK_CBKEEP); snap: guest memory as it was when the CB was filled; stale: the buffer holds what compute wrote and guest memory does not; kserial: the submission that ended the last batch that used it; wserial: the one holding the last command that wrote it (cb_kept_ready); read: bound for GPU read since last write/barrier (WAR guard) */
+typedef struct { uint64_t addr, size, cap, busy; VkBuffer buf; VMem mem; int state, dirty; uint8_t *snap; uint64_t snap_cap; int stale, age; uint64_t kserial, ww, wserial; VkBuffer stg; VMem stg_mem; uint64_t stg_cap, lserial; uint32_t wchk; uint8_t wrote, touch, read, rb_dirty; } CB;  /* state: 0 free, 1 live in this batch, 2 pending (batch submitted), 3 kept (WT_VK_CBKEEP); snap: guest memory as it was when the CB was filled; stale: the buffer holds what compute wrote and guest memory does not; kserial: the submission that ended the last batch that used it; wserial: the one holding the last command that wrote it (cb_kept_ready); read: bound for GPU read since last write/barrier (WAR guard); rb_dirty: written since last CPU-readback copy */
 static int g_cb_merge = -1;                        /* WT_VK_CBMERGE=0: the whole range is copied back as before session 5 */
 /* Round 16 (P3 section 15), WT_VK_CBKEEP=1 (0 = before: every buffer is filled from guest memory at its first dispatch of
  * a batch, twice, and merged back after the batch): a compute-written buffer STAYS on the GPU side between batches.
@@ -3399,12 +3403,35 @@ static int g_cb_merge = -1;                        /* WT_VK_CBMERGE=0: the whole
  * are opened again and the access goes on. Counts in the "nvn_vk_cbkeep:" line every 600 frames.
  * WT_VK_CBMEM=1: the buffers are made in device-local host-visible memory (as WT_VK_BUFMEM does for the ring). */
 #define VK_CBKEEP_DEFAULT 1                        /* since runs p16_s_* / p16_g_* / p16t_*: state hash identical on four stages, same-frame pictures identical on two, 0 trapped accesses */
+#define CB_N 1024                                  /* [witchtime] compute buffers of one batch (was 256: a fight of a later chapter wrote more) */
+#define GCP_N 32
+#define CBRB_MAX 64
+#define CBRB_EV_MAX 32
+#define CBRB_AUTO_LIMIT (256u << 10)
+typedef struct { CB *cb; uint64_t addr, size, cap; VkBuffer buf; VMem mem; } CbRbEv;
+static SRWLOCK g_cbrb_lock = SRWLOCK_INIT;
+static struct { uint64_t addr, size; } g_cbrb_ranges[CBRB_MAX];
+static int g_cbrb_nranges;
+static struct { uint64_t addr, size; } g_cb_pub[CB_N];
+static int g_cb_pub_hi;
+static struct { uint64_t dst, size; } g_gcp_pub[GCP_N];
+static int g_gcp_pub_n;
+static CbRbEv g_cbrb_ev[NSLOT][CBRB_EV_MAX];
+static int g_cbrb_nev[NSLOT];
+static struct { VkBuffer buf; VMem mem; uint64_t cap; } g_cbrb_free[16];
+static int g_cbrb_nfree;
+static LONG64 g_cbrb_recorded, g_cbrb_landed, g_cbrb_bytes, g_cbrb_syncs, g_cbrb_reg_total;
+static void cb_pub_set(int idx, uint64_t addr, uint64_t size);
+static void cb_pub_clear(int idx);
+static void gcp_pub_sync(void);
+static int cbrb_overlaps(uint64_t addr, uint64_t size);
+static void cbrb_discard(uint64_t addr, uint64_t size);
+static void cbrb_register(uint64_t addr, uint64_t size);
 static int g_cb_keep = -1, g_cb_nkept, g_cb_dl = -1;
 static uint64_t g_kept_lo = ~0ull, g_kept_hi, g_live_lo = ~0ull, g_live_hi;      /* g_live_*: bounds of the buffers live in this batch (cb_inside / cb_overlap are not asked for a range outside them) */
 static LONG64 g_ck_hits, g_ck_fills, g_ck_fill_bytes, g_ck_land[5], g_ck_land_bytes, g_ck_guard_fail, g_ck_unwatched, g_ck_gwords, g_ck_conflicts, g_ck_land_tk, g_ck_land_max;     /* landings by cause: 0 not dispatched into for two batches, 1 a read of an overlapping range, 2 a new compute buffer over another extent, 3 a guest-memory command, 4 the game wrote a page of the range */
 uint64_t nvn_front_mem_newest(const void *p, size_t n);      /* nvn_gl.c */
 static SRWLOCK g_cg_lock = SRWLOCK_INIT;
-#define CB_N 1024                                  /* [witchtime] compute buffers of one batch (was 256: a fight of a later chapter wrote more) */
 static struct { uintptr_t lo, hi; DWORD old; } g_cg[CB_N];
 static volatile LONG64 g_cg_reads, g_cg_writes, g_cg_render;
 static uintptr_t g_cg_span_lo = ~(uintptr_t)0, g_cg_span_hi;
@@ -3616,7 +3643,7 @@ static void cb_land(int midbatch) {                /* the GPU has finished every
             c->stale |= c->dirty; c->dirty = 0; c->state = 3; c->age = 0; g_cb_nkept++; g_kept_indexed = 0;
             if (c->addr < g_kept_lo) g_kept_lo = c->addr;
             if (c->addr + c->size > g_kept_hi) g_kept_hi = c->addr + c->size;
-            if (g_cb_keep == 2) cg_guard(i, c->addr, c->size);
+            if (g_cb_keep == 2 && !cbrb_overlaps(c->addr, c->size)) cg_guard(i, c->addr, c->size);
             continue;
         }
         int staged = cb_slow_cpu_read(c);
@@ -3641,7 +3668,8 @@ static void cb_land(int midbatch) {                /* the GPU has finished every
             R.cb_bytes += (LONG64)c->size; R.cb_guest_words += gw; R.cb_conflict_words += cf;
             if (gw) { static int n; if (n++ < 10) printf("nvn_vk: copy-back of %llx+%llu: the guest wrote %lld words of the range while it was pending (%lld of them also written by compute); merged\n", (unsigned long long)c->addr, (unsigned long long)c->size, (long long)gw, (long long)cf); }
         }
-        c->state = c->dirty = 0; c->touch = c->read = 0;
+        c->state = c->dirty = 0; c->touch = c->read = c->rb_dirty = 0;
+        cbrb_discard(c->addr, c->size); cb_pub_clear(i);
         c->busy = midbatch ? R.serial + 1 : 0;
     }
     g_cb_live = g_cb_pending = 0; g_live_n = 0; g_live_disjoint = 1; g_live_lo = ~0ull; g_live_hi = 0;      /* no entry is live (state 1) any more */
@@ -3708,7 +3736,6 @@ static int cb_kept_wrote(CB *k);                  /* below cb_guest_wrote */
  * frame whenever the GPU was behind (a frame then cost replay plus GPU: 25 fps in the Chapter 1 ride on an RX 6800 XT). Now
  * the bytes move on the GPU instead (gcp_src_rewritten): the slot's `up` buffer, which runs before the dispatch, copies them
  * into a slot of a small side buffer, and the overlay reads that slot from this submission on. WT_VK_GPUCOPY_SIDE=0: off. */
-#define GCP_N 32
 #define GCP_SIDE 4096                              /* bytes per side slot = the largest overlay (gcp_add) */
 typedef struct { uint64_t dst, size, soff, wserial, sserial; int src, side; uint8_t *snap; } GCopy;      /* side: slot of the side buffer, written by submission sserial; -1 none */
 static GCopy g_gcp[GCP_N];
@@ -3722,7 +3749,7 @@ static int gcp_hits(int i, uint64_t addr, uint64_t size) { return addr < g_gcp[i
 static int gcp_sided(const GCopy *o) { return o->side >= 0 && R.serial >= o->sserial; }      /* the copy into its side slot was submitted: the source buffer no longer holds its bytes */
 static volatile uint64_t g_gcp_min = ~0ull;         /* the oldest writer among the copies not settled (nvn_vk_sync_done, any thread) */
 static void gcp_min(void) { uint64_t m = ~0ull; for (int i = 0; i < g_ngcp; i++) if (g_gcp[i].wserial < m) m = g_gcp[i].wserial; g_gcp_min = m; }
-static void gcp_remove(int i) { free(g_gcp[i].snap); if (g_gcp[i].side >= 0) g_gcp_sused &= ~(1u << g_gcp[i].side); memmove(&g_gcp[i], &g_gcp[i + 1], (size_t)(g_ngcp - i - 1) * sizeof g_gcp[0]); g_ngcp--; gcp_min(); }
+static void gcp_remove(int i) { free(g_gcp[i].snap); if (g_gcp[i].side >= 0) g_gcp_sused &= ~(1u << g_gcp[i].side); memmove(&g_gcp[i], &g_gcp[i + 1], (size_t)(g_ngcp - i - 1) * sizeof g_gcp[0]); g_ngcp--; gcp_min(); gcp_pub_sync(); }
 static void gcp_settle_upto(int last, int wait) {  /* overlays 0..last reach guest memory, oldest first; wait 0: only while their source's writer has finished */
     if (g_gcp_busy) return;                        /* a wait below can come back here (slot_wait does not, cb_poll does) */
     g_gcp_busy = 1;
@@ -3849,6 +3876,7 @@ static int gcp_add(uint64_t src, uint64_t dst, uint64_t size) {      /* 1 = the 
         g_gcp_sides++;
     }
     gcp_min();
+    gcp_pub_sync();
     g_gcp_made++;
     ring_inval_range(dst, size);                   /* the range is streamed again, now with the patch */
     return 1;
@@ -3911,7 +3939,8 @@ static void cb_land_finish(CB *c) {                /* state 4 and its copy has f
     cb_keep_back(c, (const uint8_t *)c->stg_mem.map);
     uint64_t busy = c->touch ? R.serial + 2 : c->kserial;      /* touch: a draw of this batch names the buffer (buf_ref): it may be in the command buffer after the one being recorded */
     if (c->lserial > busy) busy = c->lserial;
-    c->state = 0; c->stale = c->dirty = 0; c->busy = busy; c->touch = c->read = 0;
+    c->state = 0; c->stale = c->dirty = 0; c->busy = busy; c->touch = c->read = c->rb_dirty = 0;
+    cbrb_discard(c->addr, c->size); cb_pub_clear((int)(c - g_cb));
     if (--g_cb_nkept == 0) { g_kept_lo = ~0ull; g_kept_hi = 0; }
     ring_inval_range(c->addr, c->size);
     { LONG64 dt = tk() - t0; g_tm[1] += dt; g_ck_land_tk += dt; if (dt > g_ck_land_max) g_ck_land_max = dt; }
@@ -3940,7 +3969,8 @@ static void cb_kept_land(CB *c, int cause) {
     if (drawlog_on()) printf("DLG f%lld kept_land cause %d CB %llx+%llx stale %d\n", nvn_front_frame_next(), cause, (unsigned long long)c->addr, (unsigned long long)c->size, c->stale);
     cg_unguard((int)(c - g_cb));
     cb_keep_back(c, NULL);
-    c->state = 0; c->stale = c->dirty = 0; c->busy = c->touch ? R.serial + 2 : c->kserial; c->touch = c->read = 0;      /* touch: a draw of this batch names the buffer (buf_ref): it may be in the command buffer after the one being recorded */
+    c->state = 0; c->stale = c->dirty = 0; c->busy = c->touch ? R.serial + 2 : c->kserial; c->touch = c->read = c->rb_dirty = 0;      /* touch: a draw of this batch names the buffer (buf_ref): it may be in the command buffer after the one being recorded */
+    cbrb_discard(c->addr, c->size); cb_pub_clear((int)(c - g_cb));
     g_ck_land[cause]++;
     if (--g_cb_nkept == 0) { g_kept_lo = ~0ull; g_kept_hi = 0; }
     ring_inval_range(c->addr, c->size);            /* guest memory changed */
@@ -4050,7 +4080,8 @@ static void cb_kept_discard(uint64_t addr, uint64_t size) {
         uint64_t busy = c->touch ? R.serial + 2 : c->kserial;      /* touch: a draw of this batch names it; a landing's copy (state 4) still reads it */
         if (c->state == 4 && c->lserial > busy) busy = c->lserial;
         cg_unguard(i);
-        c->state = 0; c->stale = c->dirty = 0; c->touch = c->read = 0; c->busy = busy; g_ck_discarded++;
+        c->state = 0; c->stale = c->dirty = 0; c->touch = c->read = c->rb_dirty = 0; c->busy = busy; g_ck_discarded++;
+        cbrb_discard(c->addr, c->size); cb_pub_clear(i);
         if (--g_cb_nkept == 0) { g_kept_lo = ~0ull; g_kept_hi = 0; }
     }
 }
@@ -4146,7 +4177,8 @@ static void cb_kept_age(void) {                    /* at the start of a batch */
         if (c->state != 3 || ++c->age <= lim) continue;
         if (!c->stale) {                           /* compute never wrote it: guest memory holds the same bytes: nothing to copy */
             cg_unguard(i);
-            c->state = 0; c->dirty = 0; c->busy = c->kserial; g_ck_dropped++;
+            c->state = 0; c->dirty = c->rb_dirty = 0; c->busy = c->kserial; g_ck_dropped++;
+            cbrb_discard(c->addr, c->size); cb_pub_clear(i);
             if (--g_cb_nkept == 0) { g_kept_lo = ~0ull; g_kept_hi = 0; }
         } else if (g_cb_async) {
             g_ck_land[0]++;
@@ -4163,7 +4195,7 @@ static void cb_kept_age(void) {                    /* at the start of a batch */
 /* [Recomps#1] counter reports of finished command buffers land now (the GPU has written them); never waits */
 static void oq_poll(void) {
     int any = 0;
-    for (int i = 0; i < NSLOT; i++) if ((g_oq_nev[i] || g_lr_nev[i]) && R.slot[i].pending) any = 1;      /* finding 118: texel read-backs too */
+    for (int i = 0; i < NSLOT; i++) if ((g_oq_nev[i] || g_lr_nev[i] || g_cbrb_nev[i]) && R.slot[i].pending) any = 1;      /* finding 118 / issue 440: texel & compute read-backs too */
     if (any) for (int i = 0; i < NSLOT; i++) if (R.slot[i].pending && slot_done(&R.slot[i])) slot_wait(&R.slot[i]);
 }
 static void cb_poll(void) {                        /* pending CBs whose submission has finished are copied back; never waits */
@@ -4321,6 +4353,188 @@ static void cpu_read_sync(uint64_t addr, uint64_t size) {
     if (g_ngcp) gcp_touch(addr, size);
     if (g_cb_live && cb_overlap(addr, size)) cb_sync();
     if (g_cb_nkept) cb_kept_range(addr, size, 3);
+}
+/* [issue 440] Compute buffers the game reads on the CPU via nvnBufferInvalidateMappedRange / nvnMemoryPoolInvalidateMappedRange.
+ * Under WT_VK_CBKEEP=1, a buffer written every frame and never read by a GPU draw stays kept on the GPU indefinitely, so the
+ * CPU reads stale memory (e.g. Bayonetta 3's EffectOutputAliveCounter 512-byte buffer, killing world-transition particles
+ * right after the swap). The first invalidate of a small active compute buffer lands synchronously and registers its range;
+ * afterwards, cmd_submit copies dirty registered buffers into host-cached staging and slot_wait merges them into guest
+ * memory and snap before advancing R.done, with zero per-frame render-thread stalls. */
+static int cbrb_auto_on(void) {
+    static int on = -1;
+    if (on < 0) on = !(getenv("WT_VK_CBRB") && !atoi(getenv("WT_VK_CBRB")));
+    return on;
+}
+static void cb_pub_set(int idx, uint64_t addr, uint64_t size) {
+    AcquireSRWLockExclusive(&g_cbrb_lock);
+    g_cb_pub[idx].addr = addr; g_cb_pub[idx].size = size;
+    if (idx + 1 > g_cb_pub_hi) g_cb_pub_hi = idx + 1;
+    ReleaseSRWLockExclusive(&g_cbrb_lock);
+}
+static void cb_pub_clear(int idx) {
+    AcquireSRWLockExclusive(&g_cbrb_lock);
+    g_cb_pub[idx].addr = 0; g_cb_pub[idx].size = 0;
+    ReleaseSRWLockExclusive(&g_cbrb_lock);
+}
+static void gcp_pub_sync(void) {
+    AcquireSRWLockExclusive(&g_cbrb_lock);
+    for (int i = 0; i < g_ngcp; i++) { g_gcp_pub[i].dst = g_gcp[i].dst; g_gcp_pub[i].size = g_gcp[i].size; }
+    g_gcp_pub_n = g_ngcp;
+    ReleaseSRWLockExclusive(&g_cbrb_lock);
+}
+static int cbrb_overlaps(uint64_t addr, uint64_t size) {
+    if (!__atomic_load_n(&g_cbrb_nranges, __ATOMIC_RELAXED)) return 0;
+    int hit = 0;
+    AcquireSRWLockShared(&g_cbrb_lock);
+    for (int i = 0; i < g_cbrb_nranges; i++)
+        if (addr < g_cbrb_ranges[i].addr + g_cbrb_ranges[i].size && g_cbrb_ranges[i].addr < addr + size) { hit = 1; break; }
+    ReleaseSRWLockShared(&g_cbrb_lock);
+    return hit;
+}
+static void cbrb_register(uint64_t addr, uint64_t size) {
+    int added = 0;
+    AcquireSRWLockExclusive(&g_cbrb_lock);
+    int covered = 0;
+    for (int i = 0; i < g_cbrb_nranges; i++)
+        if (addr >= g_cbrb_ranges[i].addr && addr + size <= g_cbrb_ranges[i].addr + g_cbrb_ranges[i].size) { covered = 1; break; }
+    if (!covered && g_cbrb_nranges < CBRB_MAX) {
+        g_cbrb_ranges[g_cbrb_nranges].addr = addr;
+        g_cbrb_ranges[g_cbrb_nranges].size = size;
+        g_cbrb_nranges++;
+        g_cbrb_reg_total++;
+        added = 1;
+    }
+    ReleaseSRWLockExclusive(&g_cbrb_lock);
+    if (added) printf("nvn_vk_cbkeep: registered CPU-readback compute range %llx+%llx (InvalidateMappedRange)\n",
+                      (unsigned long long)addr, (unsigned long long)size);
+}
+void nvn_vk_cb_rb_drop(uint64_t addr, uint64_t size) {      /* any thread: buffer/pool finalized */
+    if (!size || !__atomic_load_n(&g_cbrb_nranges, __ATOMIC_RELAXED)) return;
+    AcquireSRWLockExclusive(&g_cbrb_lock);
+    int out = 0;
+    for (int i = 0; i < g_cbrb_nranges; i++) {
+        if (addr < g_cbrb_ranges[i].addr + g_cbrb_ranges[i].size && g_cbrb_ranges[i].addr < addr + size) continue;
+        g_cbrb_ranges[out++] = g_cbrb_ranges[i];
+    }
+    g_cbrb_nranges = out;
+    ReleaseSRWLockExclusive(&g_cbrb_lock);
+}
+static void cbrb_discard(uint64_t addr, uint64_t size) {
+    for (int si = 0; si < NSLOT; si++)
+        for (int i = 0; i < g_cbrb_nev[si]; i++) {
+            CbRbEv *e = &g_cbrb_ev[si][i];
+            if (e->addr && addr < e->addr + e->size && e->addr < addr + size) e->addr = 0;
+        }
+}
+int nvn_vk_cb_invalidate_needed(uint64_t addr, uint64_t size) {      /* guest thread: lock-safe fast filter */
+    if (*(volatile int *)&g_cb_keep <= 0 || !size) return 0;
+    if (size > ~0ull - addr) size = ~0ull - addr;
+    int need = 0;
+    AcquireSRWLockShared(&g_cbrb_lock);
+    for (int i = 0; i < g_gcp_pub_n; i++)
+        if (addr < g_gcp_pub[i].dst + g_gcp_pub[i].size && g_gcp_pub[i].dst < addr + size) { need = 1; goto out; }
+    for (int i = 0; i < g_cb_pub_hi; i++) {
+        uint64_t c0 = g_cb_pub[i].addr, cs = g_cb_pub[i].size;
+        if (!cs || !(addr < c0 + cs && c0 < addr + size)) continue;
+        int covered = 0;
+        for (int k = 0; k < g_cbrb_nranges; k++)
+            if (c0 >= g_cbrb_ranges[k].addr && c0 + cs <= g_cbrb_ranges[k].addr + g_cbrb_ranges[k].size) { covered = 1; break; }
+        if (!covered) { need = 1; goto out; }
+    }
+out:
+    ReleaseSRWLockShared(&g_cbrb_lock);
+    return need;
+}
+static void cbrb_flush_cmd(void) {
+    if (!__atomic_load_n(&g_cbrb_nranges, __ATOMIC_RELAXED) || !g_cb_live) return;
+    int si = R.cur, ncopy = 0;
+    for (int n = 0; n < g_live_n; n++) {
+        CB *c = &g_cb[g_live_idx[n]];
+        if (c->state != 1 || !c->rb_dirty) continue;
+        c->rb_dirty = 0;
+        if (c->size > CBRB_AUTO_LIMIT || g_cbrb_nev[si] >= CBRB_EV_MAX) { nvn_vk_cb_rb_drop(c->addr, c->size); continue; }
+        CbRbEv *e = &g_cbrb_ev[si][g_cbrb_nev[si]];
+        int k;
+        for (k = 0; k < g_cbrb_nfree && g_cbrb_free[k].cap < c->size; k++) {}
+        if (k < g_cbrb_nfree) {
+            e->buf = g_cbrb_free[k].buf; e->mem = g_cbrb_free[k].mem; e->cap = g_cbrb_free[k].cap;
+            g_cbrb_free[k] = g_cbrb_free[--g_cbrb_nfree];
+        } else {
+            VkBufferCreateInfo bi = {VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
+            VkMemoryRequirements rq;
+            e->cap = (c->size + 4095) & ~(uint64_t)4095;
+            bi.size = e->cap; bi.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT; bi.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+            VKC(vkCreateBuffer(V.device, &bi, NULL, &e->buf));
+            vkGetBufferMemoryRequirements(V.device, e->buf, &rq);
+            VkFlags want = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT | VK_MEMORY_PROPERTY_HOST_CACHED_BIT;
+            int found = 0;
+            for (uint32_t i = 0; i < D.mp.memoryTypeCount; i++) if ((rq.memoryTypeBits >> i & 1) && (D.mp.memoryTypes[i].propertyFlags & want) == want) found = 1;
+            if (!found) want &= ~(VkFlags)VK_MEMORY_PROPERTY_HOST_CACHED_BIT;
+            e->mem = vmem_alloc(rq, want, 2);
+            VKC(vkBindBufferMemory(V.device, e->buf, e->mem.mem, e->mem.off));
+        }
+        if (!ncopy) cb_copy_barrier_pre();
+        VkBufferCopy r = {0, 0, c->size};
+        vkCmdCopyBuffer(R.cmd, c->buf, e->buf, 1, &r);
+        e->cb = c; e->addr = c->addr; e->size = c->size;
+        g_cbrb_nev[si]++; g_cbrb_recorded++; ncopy++;
+    }
+    if (ncopy) cb_copy_barrier_post();
+}
+static void cbrb_land(int si) {
+    if (!g_cbrb_nev[si]) return;
+    for (int i = 0; i < g_cbrb_nev[si]; i++) {
+        CbRbEv *e = &g_cbrb_ev[si][i];
+        CB *c = e->cb;
+        if (e->addr && c && c->state >= 1 && c->addr == e->addr && c->size == e->size) {
+            const uint8_t *src = (const uint8_t *)e->mem.map;
+            if (g_cb_keep == 2) cg_unguard((int)(c - g_cb));
+            if (c->snap) {
+                uint64_t *g = P(e->addr), *s = (uint64_t *)c->snap;
+                const uint64_t *m = (const uint64_t *)src;
+                size_t nw = (size_t)(e->size / 8), tail = (size_t)(e->size & 7);
+                int cpu_wrote = 0, any_written = 0;
+                for (size_t k = 0; k < nw; k++) {
+                    uint64_t sv = s[k], mv = m[k];
+                    if (g[k] == sv) { if (mv != sv) { g[k] = mv; s[k] = mv; any_written = 1; } }
+                    else cpu_wrote = 1;
+                }
+                for (size_t b = nw * 8; b < nw * 8 + tail; b++) {
+                    if (((uint8_t *)g)[b] == c->snap[b]) {
+                        if (src[b] != c->snap[b]) { ((uint8_t *)g)[b] = src[b]; c->snap[b] = src[b]; any_written = 1; }
+                    } else cpu_wrote = 1;
+                }
+                if (any_written && !cpu_wrote && g_cb_ww > 0) c->ww = cb_ww_query(c);
+            } else {
+                memcpy(P(e->addr), src, (size_t)e->size);
+                if (g_cb_ww > 0) c->ww = cb_ww_query(c);
+            }
+            ring_inval_range(e->addr, e->size);
+            g_cbrb_landed++; g_cbrb_bytes += (LONG64)e->size;
+        }
+        if (g_cbrb_nfree < 16) { g_cbrb_free[g_cbrb_nfree].buf = e->buf; g_cbrb_free[g_cbrb_nfree].mem = e->mem; g_cbrb_free[g_cbrb_nfree++].cap = e->cap; }
+        else { vkDestroyBuffer(V.device, e->buf, NULL); vmem_free(e->mem); }
+    }
+    g_cbrb_nev[si] = 0;
+}
+static void vk_invalidate_range(void *arg) {
+    InvalJob *j = arg;
+    uint64_t addr = j->addr, size = j->size;
+    if (!V.alive || !size) return;
+    if (size > ~0ull - addr) size = ~0ull - addr;
+    int hit_cb = 0;
+    for (int i = 0; i < g_cb_hi; i++) {
+        CB *c = &g_cb[i];
+        if (!c->state || !(addr < c->addr + c->size && c->addr < addr + size)) continue;
+        hit_cb = 1;
+        if (c->size <= CBRB_AUTO_LIMIT && cbrb_auto_on()) cbrb_register(c->addr, c->size);
+    }
+    if (g_ngcp) gcp_touch(addr, size);
+    if (hit_cb) {
+        g_cbrb_syncs++;
+        if (cb_sync_needed(addr, size)) cb_sync();
+        if (g_cb_nkept) cb_kept_range(addr, size, 3);
+    }
 }
 /* [witchtime] Where the CPU reads indirect draw / dispatch records. GPU-driven culling writes them with compute: a CB of this
  * batch that holds the whole range is read through its mapping once the GPU has run what is recorded so far (submit + wait:
@@ -4588,7 +4802,8 @@ static CB *cb_new(uint64_t addr, uint64_t size) {
         VKC(vkBindBufferMemory(V.device, c->buf, c->mem.mem, c->mem.off));
         R.cb_made++;
     }
-    c->addr = addr; c->size = size; c->state = 1; c->dirty = 0; c->touch = 0; c->read = 0; cb_live_add(c);
+    c->addr = addr; c->size = size; c->state = 1; c->dirty = 0; c->touch = 0; c->read = 0; c->rb_dirty = 0; cb_live_add(c);
+    cb_pub_set((int)(c - g_cb), addr, size);
     if (addr < g_live_lo) g_live_lo = addr;
     if (addr + size > g_live_hi) g_live_hi = addr + size;
     if ((int)(c - g_cb) + 1 > g_cb_hi) g_cb_hi = (int)(c - g_cb) + 1;
@@ -5235,7 +5450,7 @@ static void compute_dispatch_run(Prog *p, Stage *st, VStage *v, uint32_t gx, uin
         vkCmdPipelineBarrier(R.cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 1, &mb, 0, NULL, 0, NULL);
         CDisp *d = &g_cdisp[g_ncdisp++];
         d->wm_off = wm_off; d->written = v->ssbo_w; memcpy(d->cb, wcb, sizeof wcb);
-        for (int k = 0; k < 16; k++) if (wcb[k] >= 0) g_cb[wcb[k]].wserial = R.serial + 1;      /* the command buffer being recorded */
+        for (int k = 0; k < 16; k++) if (wcb[k] >= 0) { CB *c_ = &g_cb[wcb[k]]; c_->wserial = R.serial + 1; if (cbrb_overlaps(c_->addr, c_->size)) c_->rb_dirty = 1; }      /* the command buffer being recorded */
     }
 }
 /* Everything of a draw up to the draw call. topo: NVN primitive. Returns 0 when the draw cannot be done (counted as skipped). */
@@ -5693,7 +5908,7 @@ static int draw_prepare(unsigned prim) {
         if (g_dw_n) R.pass_flags |= 32u;
     }
     ckpt(0, vs, fs, tes);                          /* [issue 26] */
-    for (int i = 0; i < g_dw_n; i++) if (g_dw_cb[i]->state == 1 && R.recording) g_dw_cb[i]->wserial = R.serial + 1;
+    for (int i = 0; i < g_dw_n; i++) if (g_dw_cb[i]->state == 1 && R.recording) { g_dw_cb[i]->wserial = R.serial + 1; if (cbrb_overlaps(g_dw_cb[i]->addr, g_dw_cb[i]->size)) g_dw_cb[i]->rb_dirty = 1; }
     return 1;
 }
 
@@ -6398,15 +6613,15 @@ static void exec(const Cmd *m, int depth) {
         if (a[0] && a[1] && gcp_add(a[0], a[1], a[2])) break;      /* [witchtime] issues 132, 133: from a buffer the GPU has not finished: a GPU copy */
         if (g_ngcp) gcp_overwritten(a[1], a[2]);
         if (cb_sync_needed(a[0], a[2]) || cb_sync_needed(a[1], a[2])) cb_sync();      /* guest memory is read / written: what compute wrote there must be there (as OpenGL's compute_flush) */
-        if (g_cb_nkept) { cb_kept_range(a[0], a[2], 3); if (a[0] && a[1]) cb_kept_discard(a[1], a[2]); cb_kept_range(a[1], a[2], 3); } if (a[0] && a[1]) { memmove(P(a[1]), P(a[0]), (size_t)a[2]); ring_inval_range(a[1], a[2]); } break;
+        if (g_cb_nkept) { cb_kept_range(a[0], a[2], 3); if (a[0] && a[1]) cb_kept_discard(a[1], a[2]); cb_kept_range(a[1], a[2], 3); } if (a[0] && a[1]) { cbrb_discard(a[1], a[2]); memmove(P(a[1]), P(a[0]), (size_t)a[2]); ring_inval_range(a[1], a[2]); } break;
     case OP_UPDATE_UBO: if (drawlog_on()) printf("DLW f%lld update %llx +%llx\n", nvn_front_frame_next(), (unsigned long long)(a[0] + a[2]), (unsigned long long)a[3]);      /* [witchtime] TEST ONLY */
         if (g_ngcp && a[0]) gcp_overwritten(a[0] + a[2], a[3]);
         if (cb_sync_needed(a[0] + a[2], a[3])) cb_sync();
-        if (g_cb_nkept) { if (a[0]) cb_kept_discard(a[0] + a[2], a[3]); cb_kept_range(a[0] + a[2], a[3], 3); } if (a[0]) { memcpy((uint8_t *)P(a[0]) + a[2], blob, (size_t)a[3]); ring_inval_range(a[0] + a[2], a[3]); } break;
+        if (g_cb_nkept) { if (a[0]) cb_kept_discard(a[0] + a[2], a[3]); cb_kept_range(a[0] + a[2], a[3], 3); } if (a[0]) { cbrb_discard(a[0] + a[2], a[3]); memcpy((uint8_t *)P(a[0]) + a[2], blob, (size_t)a[3]); ring_inval_range(a[0] + a[2], a[3]); } break;
     case OP_CLEAR_BUF: if (drawlog_on()) printf("DLW f%lld clear %llx +%llx = %08x\n", nvn_front_frame_next(), (unsigned long long)a[0], (unsigned long long)a[1], (unsigned)a[2]);      /* [witchtime] TEST ONLY */
         if (g_ngcp && a[0]) gcp_overwritten(a[0], a[1] & ~(uint64_t)3);      /* the loop below writes whole words */
         if (cb_sync_needed(a[0], a[1])) cb_sync();
-        if (g_cb_nkept) { if (a[0]) cb_kept_discard(a[0], a[1] & ~(uint64_t)3); cb_kept_range(a[0], a[1], 3); } if (a[0]) { uint32_t v = (uint32_t)a[2]; for (uint64_t i = 0; i + 4 <= a[1]; i += 4) memcpy((uint8_t *)P(a[0]) + i, &v, 4); ring_inval_range(a[0], a[1]); } break;
+        if (g_cb_nkept) { if (a[0]) cb_kept_discard(a[0], a[1] & ~(uint64_t)3); cb_kept_range(a[0], a[1], 3); } if (a[0]) { uint32_t v = (uint32_t)a[2]; cbrb_discard(a[0], a[1] & ~(uint64_t)3); for (uint64_t i = 0; i + 4 <= a[1]; i += 4) memcpy((uint8_t *)P(a[0]) + i, &v, 4); ring_inval_range(a[0], a[1]); } break;
     case OP_CLEARCOLOR: {
         unsigned i = (unsigned)a[0] & 7, mask = (unsigned)a[2] & 15;
         if (!R.have_targets || R.render_off || (int)i >= R.ncol || !R.col[i].tex) break;
@@ -8049,7 +8264,7 @@ void nvn_vk_shot_job(void *arg) {
     VTex *vt = t && !t->dead ? t->vk : NULL;
     if (j->shot_fight && vt) { char path[300]; const char *dir = getenv("WT_SHOT_DIR"); snprintf(path, sizeof path, "%s%sfight_%05d.bmp", dir ? dir : "", dir ? "/" : "", j->shot_fight); save_bmp_vk(path, vt); printf("shot: fight frame %d saved from window texture %d (pipe, not presented again)%c", j->shot_fight, j->index, 10); }
 }
-const RBackend rb_vk = {"vk", vk_submit, vk_submit_async, vk_present, vk_fence, vk_sync_wait, vk_server_wait, vk_sync_drop, vk_flush, vk_finish, vk_write_texels, vk_read_texels, vk_housekeeping,
+const RBackend rb_vk = {"vk", vk_submit, vk_submit_async, vk_present, vk_fence, vk_sync_wait, vk_server_wait, vk_sync_drop, vk_flush, vk_finish, vk_write_texels, vk_read_texels, vk_invalidate_range, vk_housekeeping,
                         vk_reset_status, vk_no_grid, vk_idle};
 
 /* ---------------------------------------------------------------- start and end */
@@ -8402,6 +8617,18 @@ static void vkd_shutdown(void) {
     for (int i = 0; i < CB_N; i++) if (g_cb[i].stg) { vkDestroyBuffer(V.device, g_cb[i].stg, NULL); g_cb[i].stg = NULL; g_cb[i].stg_cap = 0; }
     for (int i = 0; i < g_lr_nfree; i++) vkDestroyBuffer(V.device, g_lr_free[i].buf, NULL);
     g_lr_nfree = 0;
+    for (int si = 0; si < NSLOT; si++) {
+        for (int i = 0; i < g_cbrb_nev[si]; i++) { vkDestroyBuffer(V.device, g_cbrb_ev[si][i].buf, NULL); vmem_free(g_cbrb_ev[si][i].mem); }
+        g_cbrb_nev[si] = 0;
+    }
+    for (int i = 0; i < g_cbrb_nfree; i++) { vkDestroyBuffer(V.device, g_cbrb_free[i].buf, NULL); vmem_free(g_cbrb_free[i].mem); }
+    g_cbrb_nfree = 0;
+    AcquireSRWLockExclusive(&g_cbrb_lock);
+    g_cbrb_nranges = 0; g_cb_pub_hi = 0; g_gcp_pub_n = 0;
+    ReleaseSRWLockExclusive(&g_cbrb_lock);
+    if (g_cbrb_recorded || g_cbrb_syncs)
+        printf("nvn_vk: compute read-backs (InvalidateMappedRange): %lld registered, %lld sync landings, %lld slot read-backs landed (%lld KB)\n",
+               (long long)g_cbrb_reg_total, (long long)g_cbrb_syncs, (long long)g_cbrb_landed, (long long)(g_cbrb_bytes >> 10));
     for (int i = 0; g_vrc && i < VRC_N; i++) if (g_vrc[i].state == VR_KEPT) vrc_drop(&g_vrc[i]);      /* (no table before the first stream: a stop while loading) */
     vrc_collect();
     if (g_oq_queries || g_oq_reports || g_oq_lost)
