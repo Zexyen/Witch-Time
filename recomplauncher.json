@@ -327,7 +327,7 @@
     },
     {
       "id": "upscaler", "label": "Upscaling", "group": "Upscaling",
-      "help": "FSR 1 (fast spatial, great for iGPUs) and FSR 3 work on any card. DLSS (NVIDIA RTX), FSR 4 (AMD, Windows) and XeSS (Windows) need their files: tick them when you prepare the game.",
+      "help": "TAA (lightweight built-in temporal AA/upscaling), FSR 1 (fast spatial, great for iGPUs) and FSR 3 work on any card. DLSS (NVIDIA RTX), FSR 4 (AMD, Windows) and XeSS (Windows) need their files: tick them when you prepare the game.",
       "choices": [
         { "label": "Off", "set": { "upscaler": "off" } },
         { "label": "FSR 3 Native AA", "set": { "upscaler": "fsr3" } },
@@ -354,7 +354,12 @@
         { "label": "FSR 1 Quality", "set": { "upscaler": "fsr1_quality" } },
         { "label": "FSR 1 Balanced", "set": { "upscaler": "fsr1_balanced" } },
         { "label": "FSR 1 Performance", "set": { "upscaler": "fsr1_performance" } },
-        { "label": "FSR 1 Ultra Performance", "set": { "upscaler": "fsr1_ultra_performance" } }
+        { "label": "FSR 1 Ultra Performance", "set": { "upscaler": "fsr1_ultra_performance" } },
+        { "label": "TAA", "set": { "upscaler": "taa" } },
+        { "label": "TAA Quality", "set": { "upscaler": "taa_quality" } },
+        { "label": "TAA Balanced", "set": { "upscaler": "taa_balanced" } },
+        { "label": "TAA Performance", "set": { "upscaler": "taa_performance" } },
+        { "label": "TAA Ultra Performance", "set": { "upscaler": "taa_ultra_performance" } }
       ],
       "defaults": { "upscaler": "off" }
     },
