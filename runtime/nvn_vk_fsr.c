@@ -348,8 +348,10 @@ static struct {
 } F1;
 
 static int fsr_is_fsr1(int mode) { return mode >= 21 && mode <= 25; }
+static int fg_is_warp(void) { return gfx_options()->frame_gen == 3; }      /* FG_WARP (nvn_vk_fg.c) */
 static int fsr_want(void) { rs_scale(); return g_rs_mode >= 1 && (fsr_is_fsr1(g_rs_mode) ? F1.ok >= 0 : F.ok >= 0); }      /* the mode as latched with the scales (rs_scale) */
-static int fsr_temporal(void) { rs_scale(); return g_rs_mode >= 1 && !fsr_is_fsr1(g_rs_mode) && F.ok >= 0; }      /* temporal upscalers only (jitter, dither, motion vectors) */
+static int fsr_temporal(void) { rs_scale(); return g_rs_mode >= 1 && !fsr_is_fsr1(g_rs_mode) && F.ok >= 0; }      /* temporal upscalers only (jitter, dither, temporal history) */
+static int fsr_need_mv(void) { return fsr_temporal() || (fg_is_warp() && F.ok >= 0); }      /* motion vectors needed: temporal upscaler or Motion Warp FG */
 /* the scene's scale is the picture's / this (AMD's ratios); 1 where FSR cannot run, so the scene is never left small without it */
 static const char *fsr_unable(void);
 static const char *fsr1_unable(void);
@@ -557,11 +559,11 @@ static int fsr_setup(void) {                       /* render thread, once: sampl
     F.ubo_al = (uint32_t)V.props.limits.minUniformBufferOffsetAlignment; if (F.ubo_al < 256) F.ubo_al = 256;
     F.ubo = vbuf_new(64u << 10, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, &F.ubo_mem);      /* far more than the 8 submissions that may be in flight */
     if (!fsr_pass_ensure(P_MV)) return 0;
-    if (g_rs_mode < 6) {
+    if (g_rs_mode >= 1 && g_rs_mode < 6) {
         if (!fsr_passes_ready()) return 0;
     } else {
         LARGE_INTEGER fq; QueryPerformanceFrequency(&fq);
-        printf("nvn_vk_fsr: motion-vector pass ready (%.0f ms; FSR 3.1.4 passes deferred while another upscaler is active)\n", (double)(tk() - t0) * 1000.0 / (double)fq.QuadPart);
+        printf("nvn_vk_fsr: motion-vector pass ready (%.0f ms; FSR 3.1.4 passes deferred)\n", (double)(tk() - t0) * 1000.0 / (double)fq.QuadPart);
     }
     F.ok = 1;
     return 1;
@@ -740,7 +742,7 @@ static int fsr1_present(VTex *src, const int s4[4], VkImage tgt, const VkImageBl
     int dw = dst_blit->dstOffsets[1].x - dst_blit->dstOffsets[0].x;
     int dh = dst_blit->dstOffsets[1].y - dst_blit->dstOffsets[0].y;
     int upscale = dw >= sw && dh >= sh && (dw > sw || dh > sh);
-    int sharp = gfx_options()->sharpness > 0.0f && F1.scene_frame != F.frame;
+    int sharp = gfx_options()->sharpness > 0.0f && F1.scene_frame != F.frame - 1;
     if ((!upscale && !sharp) || sw <= 0 || sh <= 0 || dw <= 0 || dh <= 0) return 0;
     if (!fsr1_setup()) return 0;
     uint32_t space = fsr_unorm_of(src->fmt) ? 2u : 0u;      /* 2: sRGB sampled as linear -> sqrt/sq perceptual; 0: UNORM perceptual directly */
@@ -786,9 +788,61 @@ static int fsr1_present(VTex *src, const int s4[4], VkImage tgt, const VkImageBl
     return 1;
 }
 
+/* lightweight motion-vector pass without temporal upscaling (for Motion Warp FG with upscaler = off or FSR 1) */
+static void fsr_mv_only(Tex *depth) {
+    VTex *vd = vt_get(depth);
+    int w = vd->w, h = vd->h;
+    if (w <= 0 || h <= 0) return;
+    if (F.ok == 0 && !fsr_setup()) return;
+    if (F.ok < 0) return;
+    pass_end();
+    cmd_begin();
+    VTex *mv = F.img[FI_MV].vt;
+    if (!mv || mv->w != w || mv->h != h) {
+        if (mv) vt_garbage(mv);
+        memset(&F.img[FI_MV], 0, sizeof F.img[FI_MV]);
+        fsr_img(&F.img[FI_MV], VK_FORMAT_R16G16_SFLOAT, w, h, 1, fsr_mv_on() ? 3 : 1);
+    }
+    const float *m = F.c3;
+    double vp[16], inv[16], mm[16];
+    for (int i = 0; i < 16; i++) vp[i] = m[32 + i];
+    float fwd[3] = {-m[8], -m[9], -m[10]}, pos[3] = {m[51], m[55], m[59]};
+    int cut = 0;
+    if (F.have_prev) {
+        float fl = sqrtf(fwd[0] * fwd[0] + fwd[1] * fwd[1] + fwd[2] * fwd[2]), pl = sqrtf(F.prev_fwd[0] * F.prev_fwd[0] + F.prev_fwd[1] * F.prev_fwd[1] + F.prev_fwd[2] * F.prev_fwd[2]);
+        float dot = fl > 0 && pl > 0 ? (fwd[0] * F.prev_fwd[0] + fwd[1] * F.prev_fwd[1] + fwd[2] * F.prev_fwd[2]) / (fl * pl) : 1.0f;
+        float dx = pos[0] - F.prev_pos[0], dy = pos[1] - F.prev_pos[1], dz = pos[2] - F.prev_pos[2];
+        cut = dot < 0.9f || dx * dx + dy * dy + dz * dz > 25.0f;
+    }
+    int reset = !F.have_prev || F.ran != F.frame - 1 || cut;
+    F.ran = F.frame;
+    {   float u[20];
+        if (reset) { for (int i = 0; i < 16; i++) mm[i] = i % 5 == 0; }
+        else { fsr_inv4(vp, inv); for (int r = 0; r < 4; r++) for (int c = 0; c < 4; c++) { double s = 0; for (int k = 0; k < 4; k++) s += F.prev_vp[r * 4 + k] * inv[k * 4 + c]; mm[r * 4 + c] = s; } }
+        for (int r = 0; r < 4; r++) for (int c = 0; c < 4; c++) u[c * 4 + r] = (float)mm[r * 4 + c];
+        u[16] = (float)w; u[17] = (float)h; u[18] = 0.0f; u[19] = 0.0f;
+        F.cb_off[2] = fsr_ubo(u, sizeof u);
+    }
+    memcpy(F.prev_vp, vp, sizeof vp); memcpy(F.prev_fwd, fwd, sizeof fwd); memcpy(F.prev_pos, pos, sizeof pos); F.have_prev = 1;
+    {   EView e;
+        eview_of(depth, vd, NULL, &e); e.lvl0 = 0; e.nlvl = 1; e.dsmode = 0; e.swz[0] = 2; e.swz[1] = 3; e.swz[2] = 4; e.swz[3] = 5;
+        F.depth_view = vt_view(vd, &e, DIM_2D, 0);
+        vt_layout(vd, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        F.depth_layout = vd->layout;
+    }
+    fsr_barrier(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT);
+    fsr_dispatch(P_MV, (uint32_t)(w + 7) / 8, (uint32_t)(h + 7) / 8);
+    if (!reset) fsr_mv_dump(depth, vd, w, h);
+    fg_scene(vd, w, h, reset, mm, 0.0, 0.0);
+}
+
 /* render thread, at a draw whose fragment stage reads `col` (the scene's colour) with `depth` the scene's depth */
 static void fsr_run(Tex *col, Tex *depth, int fx) {
-    if (fsr_is_fsr1(g_rs_mode)) { fsr1_scene_run(col, fx); return; }
+    if (!fsr_temporal()) {
+        if (fg_is_warp() && F.cam_frame == F.frame) fsr_mv_only(depth);
+        if (fsr_is_fsr1(g_rs_mode)) fsr1_scene_run(col, fx);
+        return;
+    }
     VTex *vc = vt_get(col), *vd = vt_get(depth);
     int w = vc->w, h = vc->h, uw = w, uh = h;
     if (vd->w != w || vd->h != h) return;
@@ -1091,7 +1145,7 @@ static int fsr_reads(VStage *fs, Tex *want) {      /* the fragment stage samples
 /* nvn_vk_draw.c draw_prepare, before its textures: notes the scene's draws (depth and camera), runs FSR at the first draw that
  * reads the finished scene (the first bloom downsample, or the tonemap) */
 static void fsr_draw(VStage *fs) {
-    if (!fsr_want()) return;
+    if (!fsr_want() && !fg_is_warp()) return;
     Tex *c = R.ncol ? R.col[0].tex : NULL, *d = R.depth.tex;
     if (c && d && !c->dead && !d->dead && c->vk && d->vk && c->b.width == d->b.width && c->b.height == d->b.height && c->b.width >= 640 && !wintex_is(c)) {
         VTex *vc = c->vk, *vd = d->vk;
@@ -1284,7 +1338,7 @@ static MvPipe *fsr_mv_pipe(VStage *vs, VkFormat dfmt) {
 static int fsr_mv_prepare(VStage *vs, int tess, MvPrep *o) {
     const Range *u = &R.ubo[0][11], *u3 = &R.ubo[0][0];
     g_mvd.open = 0;
-    if (R.ncol || !(vs->cbufs >> 14 & 1) || !u->addr || u->size > MV_MAX_BLOCK || !fsr_temporal() || !fsr_scene_depth()) return 0;
+    if (R.ncol || !(vs->cbufs >> 14 & 1) || !u->addr || u->size > MV_MAX_BLOCK || !fsr_need_mv() || !fsr_scene_depth()) return 0;
     int fresh = mv_note(&g_mv, u->addr, (uint32_t)u->size, P(u->addr)), why;
     const uint8_t *last = fsr_mv_last(u->addr, (uint32_t)u->size, &why);
     if (g_mvlog.on < 0) g_mvlog.on = getenv("WT_FSR_MVLOG") != NULL;
@@ -1463,10 +1517,14 @@ static void fsr_shutdown(void) {
 }
 /* nvn_vk_draw.c vk_present2: a frame ends */
 static void fsr_present(void) {
-    if (F.ran != F.frame || fsr_is_fsr1(g_rs_mode)) game_fsr_w = game_fsr_h = 0;      /* a frame without temporal FSR: the game stops jittering */
-    if (!fsr_temporal() && F.img[FI_OUT].vt) {                  /* turned off or switched to FSR 1: temporal images go */
-        for (int i = 0; i < FI_N; i++) if (F.img[i].vt) vt_garbage(F.img[i].vt);
-        memset(F.img, 0, sizeof F.img); F.w = F.h = 0;
+    if (F.ran != F.frame || !fsr_temporal()) game_fsr_w = game_fsr_h = 0;      /* a frame without temporal FSR: the game stops jittering */
+    if (!fsr_temporal() && F.img[FI_OUT].vt) {                  /* turned off or switched to FSR 1: temporal images go (keep FI_MV if Motion Warp needs it) */
+        int keep_mv = fsr_need_mv();
+        for (int i = 0; i < FI_N; i++) if (F.img[i].vt && !(keep_mv && i == FI_MV)) { vt_garbage(F.img[i].vt); memset(&F.img[i], 0, sizeof F.img[i]); }
+        F.w = F.h = 0;
+    }
+    if (!fsr_need_mv() && F.img[FI_MV].vt) {
+        vt_garbage(F.img[FI_MV].vt); memset(&F.img[FI_MV], 0, sizeof F.img[FI_MV]);
     }
     if (!fsr_is_fsr1(g_rs_mode) && (F1.s_out.vt || F1.p_out.vt)) {
         if (F1.s_out.vt) vt_garbage(F1.s_out.vt);

@@ -230,20 +230,21 @@ static const char *const k_default_ini =
 ";   while the game runs.\r\n"
 "sharpness = 0\r\n"
 "\r\n"
-"; frame_generation = off | on      (Vulkan, Windows; experimental, untested)\r\n"
-";   A generated picture is shown between every two frames of the game, so the screen gets twice the game's frame rate.\r\n"
-";   It needs a temporal upscaler mode above (FSR 3, DLSS, FSR 4 or XeSS: that is where the motion vectors come from), its\r\n"
-";   files beside witch-time.exe (below), and a display that shows twice the game's frame rate (120 Hz for 60 fps) or\r\n"
-";   vsync = off.\r\n"
-";   Menus, movies and anything without a 3D scene are shown as they are. It adds about half a frame of delay, and the\r\n"
-";   HUD can smear on generated pictures. Where it cannot run the game is shown as before and the log says why.\r\n"
-";   Applies while the game runs.\r\n"
+"; frame_generation = off | on      (Vulkan; experimental)\r\n"
+";   A generated picture is shown for every real frame of the game, doubling the on-screen frame rate.\r\n"
+";   Needs a display that shows twice the game's frame rate (e.g. 60 Hz for 30 fps, 120 Hz for 60 fps) or vsync = off.\r\n"
+";   fsr / dlss (Windows): require a temporal upscaler (FSR 3, DLSS, FSR 4 or XeSS) and vendor DLLs beside witch-time.exe,\r\n"
+";   and add about half a frame of delay. warp (Motion Warp): built in, works on all platforms/GPUs with any upscaler\r\n"
+";   (including off and FSR 1), needs no extra files, and adds zero input delay by extrapolating forward.\r\n"
+";   Menus, movies and anything without a 3D scene are shown as they are. Where it cannot run the game is shown as before\r\n"
+";   and the log says why. Applies while the game runs.\r\n"
 "frame_generation = off\r\n"
 "\r\n"
-"; frame_generator = fsr | dlss      (with frame_generation = on)\r\n"
-";   Whose frame generation makes the pictures, with its files beside witch-time.exe (Get FSR 4 and Get DLSS fetch them):\r\n"
-";   fsr: AMD's amd_fidelityfx_loader_vk.dll and amd_fidelityfx_framegeneration_vk.dll (FSR SDK 2.4.0 or newer).\r\n"
-";   dlss: NVIDIA's nvngx_dlss.dll and nvngx_dlssg.dll (RTX 40 or newer).\r\n"
+"; frame_generator = fsr | dlss | warp      (with frame_generation = on)\r\n"
+";   Which frame generator makes the pictures:\r\n"
+";   fsr: AMD's amd_fidelityfx_loader_vk.dll and amd_fidelityfx_framegeneration_vk.dll (Windows, FSR SDK 2.4.0+).\r\n"
+";   dlss: NVIDIA's nvngx_dlss.dll and nvngx_dlssg.dll (Windows, RTX 40 or newer).\r\n"
+";   warp: built-in Motion Warp extrapolation (cross-platform, lightweight for iGPUs, no extra files or upscaler needed).\r\n"
 ";   Applies while the game runs.\r\n"
 "frame_generator = fsr\r\n"
 "\r\n"
@@ -361,7 +362,7 @@ static int upscaler_of(const char *v) {      /* [witchtime] issue 118: GfxOption
     for (int i = 1; i < 26; i++) if (!_stricmp(v, k_upscaler[i])) return i;
     return 0;
 }
-static int framegen_of(const char *v) { return !_stricmp(v, "fsr") ? 1 : !_stricmp(v, "dlss") ? 2 : !_stricmp(v, "test") ? 3 : 0; }      /* (on: by frame_generator, below) */      /* [witchtime] GfxOptions.frame_gen (test: WT_FRAMEGEN only, the real frame twice) */
+static int framegen_of(const char *v) { return !_stricmp(v, "fsr") ? 1 : !_stricmp(v, "dlss") ? 2 : !_stricmp(v, "warp") ? 3 : !_stricmp(v, "test") ? 4 : 0; }      /* (on: by frame_generator, below) */      /* [witchtime] GfxOptions.frame_gen (test: WT_FRAMEGEN only, the real frame twice) */
 /* [witchtime] -1 not asked yet; 1: started in RecompLauncher's Big Picture mode, until a Display mode is picked in the panel */
 static int g_bigpicture = -1;
 static BOOL CALLBACK opt_load(PINIT_ONCE once, PVOID arg, PVOID *ctx) {
@@ -419,8 +420,8 @@ static BOOL CALLBACK opt_load(PINIT_ONCE once, PVOID arg, PVOID *ctx) {
         else if (!_stricmp(key, "upscaler")) o->upscaler = upscaler_of(val);      /* [witchtime] issue 118 */
         else if (!_stricmp(key, "sharpness")) { float v = (float)atof(val) / 100.0f; o->sharpness = v < 0.0f ? 0.0f : v > 1.0f ? 1.0f : v; }      /* [witchtime] issue 119 */
         else if (!_stricmp(key, "frame_generation_hud")) o->frame_gen_no_hud = !_stricmp(val, "off");      /* [witchtime] issue 119 */
-        else if (!_stricmp(key, "frame_generation")) { int k = framegen_of(val); o->frame_gen_on = !_stricmp(val, "on") || k == 1 || k == 2; if (k == 1 || k == 2) o->frame_gen_kind = k; }      /* [witchtime] issue 119: off | on (fsr, dlss: on with that generator, as a test build wrote it) */
-        else if (!_stricmp(key, "frame_generator")) { int k = framegen_of(val); if (k == 1 || k == 2) o->frame_gen_kind = k; }
+        else if (!_stricmp(key, "frame_generation")) { int k = framegen_of(val); o->frame_gen_on = !_stricmp(val, "on") || (k >= 1 && k <= 3); if (k >= 1 && k <= 3) o->frame_gen_kind = k; }      /* [witchtime] issue 119: off | on (fsr, dlss, warp: on with that generator) */
+        else if (!_stricmp(key, "frame_generator")) { int k = framegen_of(val); if (k >= 1 && k <= 3) o->frame_gen_kind = k; }
         else if (!_stricmp(key, "aspect")) o->aspect_stretch = !_stricmp(val, "stretch");      /* [Recomps#1] */
         else if (!_stricmp(key, "shader_prepare")) o->shader_prepare = !_stricmp(val, "background") ? 1 : !_stricmp(val, "off") ? 2 : 0;
         else if (!_stricmp(key, "frame_rate")) { int v = atoi(val); o->frame_rate = v < 30 ? 30 : v > 960 ? 960 : v; }      /* [Recomps#1] */
@@ -514,7 +515,7 @@ static BOOL CALLBACK opt_load(PINIT_ONCE once, PVOID arg, PVOID *ctx) {
     {   char pw[16]; static const char *const k_hdr[3] = {"auto", "off", "on"};      /* [Recomps#1] finding 147 */
         if (o->hdr_paper_white > 0) snprintf(pw, sizeof pw, "%.0f", o->hdr_paper_white); else snprintf(pw, sizeof pw, "auto");
         printf("graphics options: hdr=%s hdr_format=%s hdr_paper_white=%s hdr_gamma=%s hdr_peak=%.0f (0 = auto)\n", k_hdr[o->hdr], o->hdr_scrgb ? "scrgb" : "hdr10", pw, o->hdr_srgb ? "srgb" : "2.2", o->hdr_peak); }
-    {   static const char *const k_fg[4] = {"off", "fsr", "dlss", "test"};      /* (Moon River issue 42) a log without them could not say what was set */
+    {   static const char *const k_fg[5] = {"off", "fsr", "dlss", "warp", "test"};      /* (Moon River issue 42) a log without them could not say what was set */
         printf("graphics options: upscaler=%s sharpness=%.0f frame_generation=%s frame_generator=%s frame_generation_hud=%s hud_upscale=%s\n", k_upscaler[o->upscaler], o->sharpness * 100.0f,
                o->frame_gen ? "on" : "off", k_fg[o->frame_gen ? o->frame_gen : o->frame_gen_kind ? o->frame_gen_kind : 1], o->frame_gen_no_hud ? "off" : "on",
                o->hud_upscale == 4 ? "4x" : o->hud_upscale == 2 ? "2x" : "off"); }

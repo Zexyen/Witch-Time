@@ -29,7 +29,7 @@
  * HUD of the real frame on top, so the HUD does not move or smear. A scene frame where no second draw came (no HUD on
  * screen) gives the finished picture as its own HUD-less one. frame_generation_hud = off (WT_FG_HUD=0): not handed over.
  * Not done: HDR output takes the 8-bit picture. */
-enum { FG_OFF, FG_FSR, FG_DLSS, FG_TEST };
+enum { FG_OFF, FG_FSR, FG_DLSS, FG_WARP, FG_TEST };
 void nvn_front_post_fg_flush(void);                /* nvn_gl.c */
 double display_refresh_hz(void);                   /* display.c */
 int display_fg_cap(int hz);                        /* display.c: the game's rate at most hz (0: no cap); returns the rate now */
@@ -48,6 +48,7 @@ static struct {
     CRITICAL_SECTION lock; CONDITION_VARIABLE cv; HANDLE thread; LONG64 due; int armed;
 } G;
 static int fg_mode(void) { return gfx_options()->frame_gen; }
+static int fg_extrapolate(void) { return fg_mode() == FG_WARP; }      /* Motion Warp extrapolates N+0.5: real frame presents first (0 added latency) */
 static int fg_hud_on(void) { static int e = -2; if (e == -2) { const char *s = getenv("WT_FG_HUD"); e = s ? atoi(s) != 0 : -1; } return e >= 0 ? e : !gfx_options()->frame_gen_no_hud; }
 static void fg_copy(VTex *from, VTex *to) {        /* the whole image; both are left in their transfer layouts */
     VkImageCopy c; memset(&c, 0, sizeof c);
@@ -57,6 +58,15 @@ static void fg_copy(VTex *from, VTex *to) {        /* the whole image; both are 
     vt_layout(from, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL); vt_layout(to, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
     cmd_begin();
     vkCmdCopyImage(R.cmd, from->img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, to->img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &c);
+}
+static void fg_blit(VTex *from, VTex *to) {        /* the same size, formats converted (e.g. linear RGBA16F/UNORM into sRGB); both left in transfer layouts */
+    VkImageBlit b; memset(&b, 0, sizeof b);
+    b.srcSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT; b.srcSubresource.layerCount = 1; b.dstSubresource = b.srcSubresource;
+    b.srcOffsets[1].x = from->w; b.srcOffsets[1].y = from->h; b.srcOffsets[1].z = 1; b.dstOffsets[1] = b.srcOffsets[1];
+    pass_end();
+    vt_layout(from, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL); vt_layout(to, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+    cmd_begin();
+    vkCmdBlitImage(R.cmd, from->img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, to->img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &b, VK_FILTER_NEAREST);
 }
 /* nvn_vk_draw.c, before every draw (render thread): the window texture without the HUD, see the top */
 static void fg_draw(VStage *fs) {
@@ -83,15 +93,6 @@ static void fg_camera(float *zn, float *zf, float *fov) {
 
 #ifdef _WIN32
 #include "third_party/ffx_api/framegeneration/include/ffx_framegeneration.h"
-static void fg_blit(VTex *from, VTex *to) {        /* the same size, the formats converted (linear values into sRGB); both left in their transfer layouts */
-    VkImageBlit b; memset(&b, 0, sizeof b);
-    b.srcSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT; b.srcSubresource.layerCount = 1; b.dstSubresource = b.srcSubresource;
-    b.srcOffsets[1].x = from->w; b.srcOffsets[1].y = from->h; b.srcOffsets[1].z = 1; b.dstOffsets[1] = b.srcOffsets[1];
-    pass_end();
-    vt_layout(from, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL); vt_layout(to, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
-    cmd_begin();
-    vkCmdBlitImage(R.cmd, from->img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, to->img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &b, VK_FILTER_NEAREST);
-}
 /* ---- fsr: AMD's frame generation context (the loader and fsr4_res are nvn_vk_fsr4.c's) */
 static struct {
     int ok;                                        /* 0 not tried, 1 ready, -1 not available (logged once) */
@@ -345,15 +346,373 @@ static int fgd_run(Tex *t, VTex *vt, VTex *out, int reset) {
     return 1;
 }
 static void fgd_shutdown(void) { if (GD.ok == 1) { if (GD.h) DL.release(GD.h); if (GD.par) DL.destroy(GD.par); } memset(&GD, 0, sizeof GD); }      /* before dlss_shutdown ends NGX */
-static int fg_able(int m) { return m == FG_TEST || (m == FG_FSR ? GA.ok >= 0 : GD.ok >= 0); }      /* the generator chosen has not turned itself off */
+static int fg_able_vendor(int m) { return m == FG_FSR ? GA.ok >= 0 : GD.ok >= 0; }
 #else
 static void fga_prepare(VTex *vd, int w, int h, int reset) { (void)vd; (void)w; (void)h; (void)reset; }
 static int fga_run(VTex *vt, VTex *out, int reset) { (void)vt; (void)out; (void)reset; fg_say(8, "AMD ships its frame generation DLLs for Windows only"); return 0; }
 static int fgd_run(Tex *t, VTex *vt, VTex *out, int reset) { (void)t; (void)vt; (void)out; (void)reset; fg_say(9, "this build has DLSS frame generation on Windows only"); return 0; }
 static void fga_shutdown(void) {}
 static void fgd_shutdown(void) {}
-static int fg_able(int m) { return m == FG_TEST; }
+static int fg_able_vendor(int m) { (void)m; return 0; }
 #endif
+
+/* ---- warp: built-in cross-platform Motion Warp frame generation (Bowles et al. 2012 iterative image warping).
+ * Forward-extrapolates frame N by +0.5 frames along camera + object motion vectors (FI_MV) on the HUD-less picture,
+ * keeping the HUD sharp and unmoved. Real frame N presents first (0 added input latency), warped N+0.5 half a frame
+ * later. Works on all platforms/GPUs with no external DLLs and with any upscaler mode (including off and FSR 1). */
+static const char k_warp_near[] =
+    "#version 450\n#extension GL_EXT_samplerless_texture_functions : require\nlayout(local_size_x = 8, local_size_y = 8) in;\n"
+    "layout(set = 0, binding = 0) uniform texture2D t_depth;\nlayout(set = 0, binding = 1) uniform texture2D t_mv;\n"
+    "layout(set = 0, binding = 2, rgba16f) writeonly uniform image2D u_near;\nlayout(set = 0, binding = 3, rgba16f) writeonly uniform image2D u_tiles;\n"
+    "layout(set = 0, binding = 4, std140) uniform U { uvec4 dim; vec4 par; } u;\n"
+    "shared vec2 s_mv[64];\nshared float s_nr[64];\n"
+    "void main() {\n"
+    "  ivec2 p = ivec2(gl_GlobalInvocationID.xy);\n  uint tid = gl_LocalInvocationIndex;\n"
+    "  vec2 bmv = vec2(0.0); float bnr = -1.0;\n"
+    "  if (p.x < int(u.dim.z) && p.y < int(u.dim.w)) {\n"
+    "    ivec2 lim = ivec2(u.dim.xy) - 1, base = p * 2, best = clamp(base, ivec2(0), lim);\n"
+    "    float bd = 2.0;\n"
+    "    for (int dy = -1; dy <= 2; dy++) {\n"
+    "      for (int dx = -1; dx <= 2; dx++) {\n"
+    "        ivec2 q = clamp(base + ivec2(dx, dy), ivec2(0), lim);\n"
+    "        float d = texelFetch(t_depth, q, 0).r;\n"
+    "        if (d < bd) { bd = d; best = q; }\n"
+    "      }\n"
+    "    }\n"
+    "    bmv = texelFetch(t_mv, best, 0).xy;\n"
+    "    bnr = clamp(1.0 - bd, 0.0, 1.0);\n"
+    "    imageStore(u_near, p, vec4(bmv, bnr, 0.0));\n"
+    "  }\n"
+    "  s_mv[tid] = bmv; s_nr[tid] = bnr;\n  barrier();\n"
+    "  for (uint st = 32u; st > 0u; st >>= 1u) {\n"
+    "    if (tid < st && s_nr[tid + st] > s_nr[tid]) { s_nr[tid] = s_nr[tid + st]; s_mv[tid] = s_mv[tid + st]; }\n"
+    "    barrier();\n"
+    "  }\n"
+    "  if (tid == 0u) imageStore(u_tiles, ivec2(gl_WorkGroupID.xy), vec4(s_mv[0], max(s_nr[0], 0.0), 0.0));\n}\n";
+
+static const char k_warp_vote[] =
+    "#version 450\n#extension GL_EXT_samplerless_texture_functions : require\nlayout(local_size_x = 8, local_size_y = 8) in;\n"
+    "layout(set = 0, binding = 0) uniform texture2D t_tiles;\nlayout(set = 0, binding = 1, r32ui) coherent uniform uimage2D u_votes;\n"
+    "layout(set = 0, binding = 2, std140) uniform U { uvec4 dim; vec4 par; } u;\n"
+    "void main() {\n"
+    "  ivec2 p = ivec2(gl_GlobalInvocationID.xy);\n  if (p.x >= int(u.dim.x) || p.y >= int(u.dim.y)) return;\n"
+    "  vec4 t = texelFetch(t_tiles, p, 0);\n  vec2 td = vec2(u.dim.xy), uv = (vec2(p) + 0.5) / td;\n"
+    "  vec2 a = clamp(-u.par.x * t.xy, vec2(-0.25), vec2(0.25));\n"
+    "  vec2 dist = mix(uv, 1.0 - uv, lessThan(a, vec2(0.0)));\n"
+    "  a *= clamp(dist / (2.0 * abs(a) + 1e-6), 0.0, 1.0);\n"
+    "  if (dot(a, a) < 1e-7) return;\n"
+    "  ivec2 dst = ivec2((uv + a) * td);\n"
+    "  uint dn = uint(clamp(sqrt(max(t.z, 0.0)) * 4095.0, 1.0, 4095.0));\n"
+    "  uint key = (dn << 20u) | ((uint(p.y) & 1023u) << 10u) | (uint(p.x) & 1023u);\n"
+    "  for (int oy = -1; oy <= 1; oy++) {\n"
+    "    for (int ox = -1; ox <= 1; ox++) {\n"
+    "      ivec2 q = dst + ivec2(ox, oy);\n"
+    "      if (q.x >= 0 && q.y >= 0 && q.x < int(u.dim.x) && q.y < int(u.dim.y)) imageAtomicMax(u_votes, q, key);\n"
+    "    }\n"
+    "  }\n}\n";
+
+static const char k_warp_main[] =
+    "#version 450\n#extension GL_EXT_samplerless_texture_functions : require\nlayout(local_size_x = 8, local_size_y = 8) in;\n"
+    "layout(set = 0, binding = 0) uniform texture2D t_hudless;\nlayout(set = 0, binding = 1) uniform texture2D t_final;\n"
+    "layout(set = 0, binding = 2) uniform texture2D t_near;\nlayout(set = 0, binding = 3) uniform texture2D t_tiles;\n"
+    "layout(set = 0, binding = 4) uniform utexture2D t_votes;\nlayout(set = 0, binding = 5) writeonly uniform image2D u_out;\n"
+    "layout(set = 0, binding = 6) uniform sampler s_lin;\n"
+    "layout(set = 0, binding = 7, std140) uniform U { uvec4 dim; uvec4 tdim; vec4 par; } u;\n"
+    "vec3 lin2srgb(vec3 c) {\n"
+    "  c = clamp(c, vec3(0.0), vec3(1.0));\n"
+    "  return mix(c * 12.92, 1.055 * pow(max(c, vec3(0.0)), vec3(1.0 / 2.4)) - 0.055, greaterThan(c, vec3(0.0031308)));\n}\n"
+    "vec4 sample_near(vec2 uv) {\n"
+    "  ivec2 lim = ivec2(u.dim.zw) - 1;\n"
+    "  return texelFetch(t_near, clamp(ivec2(uv * vec2(u.dim.zw)), ivec2(0), lim), 0);\n}\n"
+    "vec2 ahead_edge(vec2 a, vec2 lo, vec2 hi) {\n"
+    "  vec2 d = mix(lo, hi, lessThan(a, vec2(0.0)));\n  return a * clamp(d / (2.0 * abs(a) + 1e-6), 0.0, 1.0);\n}\n"
+    "vec2 place_from(vec2 uv, vec2 before, vec2 mv) {\n"
+    "  vec2 a = clamp(-u.par.x * mv, vec2(-0.25), vec2(0.25));\n"
+    "  vec2 d = mix(before, 1.0 - before, lessThan(a, vec2(0.0)));\n"
+    "  vec2 at = uv - ahead_edge(a, before, 1.0 - before);\n"
+    "  return mix(at, (2.0 * at + before) * (1.0 / 3.0), lessThan(d, 2.0 * abs(a)));\n}\n"
+    "struct Hit { vec2 at; vec2 before; float nr; bool ok; };\n"
+    "Hit find_place(vec2 uv, vec2 first, vec2 texel) {\n"
+    "  vec2 at = first, before = first; vec4 s;\n"
+    "  for (int i = 1; i < 3; i++) {\n"
+    "    before = at; s = sample_near(before); at = place_from(uv, before, s.xy);\n"
+    "    if (all(lessThanEqual(abs(at - before), 0.5 * texel))) return Hit(at, before, s.z, true);\n"
+    "  }\n"
+    "  s = sample_near(at); vec2 nxt = place_from(uv, at, s.xy);\n"
+    "  return Hit(at, before, s.z, all(lessThanEqual(abs(nxt - at), 0.5 * texel)));\n}\n"
+    "vec2 farther_of(Hit h) {\n"
+    "  float da = sample_near(h.at).z, db = sample_near(h.before).z;\n"
+    "  return da <= db ? h.at : h.before;\n}\n"
+    "void main() {\n"
+    "  ivec2 p = ivec2(gl_GlobalInvocationID.xy);\n  if (p.x >= int(u.dim.x) || p.y >= int(u.dim.y)) return;\n"
+    "  vec4 fin = texelFetch(t_final, p, 0);\n  uint fl = u.tdim.z;\n"
+    "  if ((fl & 1u) != 0u) {\n"
+    "    vec4 hl = texelFetch(t_hudless, p, 0);\n"
+    "    vec3 df = (fl & 4u) != 0u ? abs(lin2srgb(fin.rgb) - lin2srgb(hl.rgb)) : abs(fin.rgb - hl.rgb);\n"
+    "    if (any(greaterThan(df, vec3(1.5 / 255.0)))) {\n"
+    "      vec3 oc = (fl & 2u) != 0u ? lin2srgb(fin.rgb) : fin.rgb;\n"
+    "      imageStore(u_out, p, vec4(oc, 1.0)); return;\n"
+    "    }\n"
+    "  }\n"
+    "  vec2 uv = (vec2(p) + 0.5) * u.par.yz;\n  vec2 ntex = 1.0 / vec2(u.dim.zw);\n"
+    "  vec4 own = sample_near(uv);\n"
+    "  Hit c1 = find_place(uv, place_from(uv, uv, own.xy), ntex);\n"
+    "  vec2 src = c1.at;\n  bool settled = c1.ok; float best_nr = c1.nr;\n"
+    "  ivec2 tp = clamp(ivec2(uv * vec2(u.tdim.xy)), ivec2(0), ivec2(u.tdim.xy) - 1);\n"
+    "  uint vote = texelFetch(t_votes, tp, 0).r;\n"
+    "  if (vote != 0u) {\n"
+    "    ivec2 sp = ivec2(int(vote & 1023u), int((vote >> 10u) & 1023u));\n"
+    "    vec2 fmv = texelFetch(t_tiles, sp, 0).xy;\n"
+    "    vec2 dmv = fmv - own.xy;\n"
+    "    if (dot(dmv, dmv) > 1e-6) {\n"
+    "      Hit c2 = find_place(uv, place_from(uv, uv, fmv), ntex);\n"
+    "      if (c2.ok && (!settled || c2.nr > best_nr)) { src = c2.at; settled = true; best_nr = c2.nr; }\n"
+    "    }\n"
+    "  }\n"
+    "  if (!settled) src = farther_of(c1);\n"
+    "  vec2 half_px = 0.5 * u.par.yz;\n"
+    "  vec3 col = textureLod(sampler2D(t_hudless, s_lin), clamp(src, half_px, 1.0 - half_px), 0.0).rgb;\n"
+    "  if ((fl & 2u) != 0u) col = lin2srgb(col);\n"
+    "  imageStore(u_out, p, vec4(col, 1.0));\n}\n";
+
+static struct {
+    int ok;                                        /* 0 not tried, 1 ready, -1 unavailable */
+    VkPipeline p_near, p_vote, p_warp;
+    VkPipelineLayout pl_near, pl_vote, pl_warp;
+    VkDescriptorSetLayout dl_near, dl_vote, dl_warp;
+    VkSampler smp;
+    VkBuffer ubo; VMem ubo_mem; uint32_t ubo_pos, ubo_al;
+    FImg near, tiles, votes, out16;
+    int w, h, nw, nh, tw, th, reset;
+    LONG64 prep;
+} FW;
+
+static const char *fgw_unable(void) {
+    if (!D.has_push) return "the device has no VK_KHR_push_descriptor";
+    if (!D.f2.features.shaderStorageImageWriteWithoutFormat) return "the device has no shaderStorageImageWriteWithoutFormat";
+    if (!fmt_supported(VK_FORMAT_R16G16B16A16_SFLOAT, VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT))
+        return "no RGBA16F storage/sampled support";
+    if (!fmt_supported(VK_FORMAT_R32_UINT, VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT | VK_FORMAT_FEATURE_STORAGE_IMAGE_ATOMIC_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT))
+        return "no R32_UINT image atomic support";
+    return NULL;
+}
+static int fgw_make_pipe(const VkDescriptorSetLayoutBinding *lb, uint32_t nlb, const char *glsl, const char *name,
+                         VkDescriptorSetLayout *dl, VkPipelineLayout *pl, VkPipeline *pipe) {
+    VkDescriptorSetLayoutCreateInfo li = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+    li.flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR; li.bindingCount = nlb; li.pBindings = lb;
+    VKC(vkCreateDescriptorSetLayout(V.device, &li, NULL, dl));
+    VkPipelineLayoutCreateInfo pli = {VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+    pli.setLayoutCount = 1; pli.pSetLayouts = dl;
+    VKC(vkCreatePipelineLayout(V.device, &pli, NULL, pl));
+    uint64_t h;
+    VkShaderModule mod = module_from_glsl(5, glsl, name, &h);
+    if (!mod) { printf("nvn_vk_fg: Motion Warp is off: %s did not compile\n", name); return 0; }
+    VkComputePipelineCreateInfo ci = {VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
+    ci.stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO; ci.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
+    ci.stage.module = mod; ci.stage.pName = "main"; ci.layout = *pl;
+    LONG64 t_mk = tk();
+    VkResult r = vkCreateComputePipelines(V.device, g_pcache, 1, &ci, NULL, pipe);
+    vkDestroyShaderModule(V.device, mod, NULL);
+    if (r != VK_SUCCESS) { printf("nvn_vk_fg: Motion Warp is off: vkCreateComputePipelines failed (%d)\n", (int)r); return 0; }
+    pc_dirty_time(t_mk);
+    return 1;
+}
+static int fgw_setup(void) {
+    if (FW.ok) return FW.ok > 0;
+    const char *why = fgw_unable();
+    if (why) { printf("nvn_vk_fg: Motion Warp is off: %s\n", why); FW.ok = -1; return 0; }
+    LONG64 t0 = tk();
+    VkSamplerCreateInfo si = {VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
+    si.magFilter = si.minFilter = VK_FILTER_LINEAR; si.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST;
+    si.addressModeU = si.addressModeV = si.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+    VKC(vkCreateSampler(V.device, &si, NULL, &FW.smp));
+    FW.ubo_al = (uint32_t)V.props.limits.minUniformBufferOffsetAlignment; if (FW.ubo_al < 256) FW.ubo_al = 256;
+    FW.ubo = vbuf_new(16u << 10, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, &FW.ubo_mem);
+    VkDescriptorSetLayoutBinding b_near[5] = {
+        {0, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL},
+        {1, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL},
+        {2, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL},
+        {3, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL},
+        {4, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL},
+    };
+    VkDescriptorSetLayoutBinding b_vote[3] = {
+        {0, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL},
+        {1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL},
+        {2, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL},
+    };
+    VkDescriptorSetLayoutBinding b_warp[8] = {
+        {0, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL},
+        {1, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL},
+        {2, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL},
+        {3, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL},
+        {4, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL},
+        {5, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL},
+        {6, VK_DESCRIPTOR_TYPE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL},
+        {7, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL},
+    };
+    if (!fgw_make_pipe(b_near, 5, k_warp_near, "Motion Warp near", &FW.dl_near, &FW.pl_near, &FW.p_near) ||
+        !fgw_make_pipe(b_vote, 3, k_warp_vote, "Motion Warp vote", &FW.dl_vote, &FW.pl_vote, &FW.p_vote) ||
+        !fgw_make_pipe(b_warp, 8, k_warp_main, "Motion Warp main", &FW.dl_warp, &FW.pl_warp, &FW.p_warp)) {
+        FW.ok = -1; return 0;
+    }
+    LARGE_INTEGER fq; QueryPerformanceFrequency(&fq);
+    printf("nvn_vk_fg: Motion Warp ready (3 compute pipelines, %.0f ms)\n", (double)(tk() - t0) * 1000.0 / (double)fq.QuadPart);
+    FW.ok = 1;
+    return 1;
+}
+static uint32_t fgw_ubo(const void *p, uint32_t n) {
+    uint32_t a = FW.ubo_al, size = 16u << 10;
+    if (FW.ubo_pos + n > size) FW.ubo_pos = 0;
+    uint32_t off = FW.ubo_pos;
+    memcpy((uint8_t *)FW.ubo_mem.map + off, p, n);
+    FW.ubo_pos = (off + n + a - 1) / a * a;
+    return off;
+}
+static void fgw_img_ensure(FImg *im, VkFormat f, int w, int h) {
+    if (im->vt && im->vt->w == w && im->vt->h == h && im->vt->fmt == f) return;
+    if (im->vt) vt_garbage(im->vt);
+    memset(im, 0, sizeof *im);
+    fsr_img(im, f, w, h, 1, 1);
+}
+static void fgw_free_imgs(void) {
+    if (FW.near.vt) vt_garbage(FW.near.vt);
+    if (FW.tiles.vt) vt_garbage(FW.tiles.vt);
+    if (FW.votes.vt) vt_garbage(FW.votes.vt);
+    if (FW.out16.vt) vt_garbage(FW.out16.vt);
+    memset(&FW.near, 0, sizeof FW.near); memset(&FW.tiles, 0, sizeof FW.tiles);
+    memset(&FW.votes, 0, sizeof FW.votes); memset(&FW.out16, 0, sizeof FW.out16);
+    FW.w = FW.h = FW.nw = FW.nh = FW.tw = FW.th = 0;
+}
+/* fg_scene (right after P_MV + fsr_mv_pass, with scene depth in SHADER_READ_ONLY_OPTIMAL and FI_MV written):
+ * runs nearest-surface dilation + tile front voting while the scene depth buffer is guaranteed intact. */
+static void fgw_prepare(VTex *vd, int w, int h, int reset) {
+    (void)vd;
+    if (FW.ok < 0 || !F.depth_view || !F.img[FI_MV].vt) return;
+    if (!fgw_setup()) return;
+    int nw = (w + 1) / 2, nh = (h + 1) / 2, tw = (nw + 7) / 8, th = (nh + 7) / 8;
+    if (nw <= 0 || nh <= 0 || tw <= 0 || th <= 0) return;
+    fgw_img_ensure(&FW.near, VK_FORMAT_R16G16B16A16_SFLOAT, nw, nh);
+    fgw_img_ensure(&FW.tiles, VK_FORMAT_R16G16B16A16_SFLOAT, tw, th);
+    fgw_img_ensure(&FW.votes, VK_FORMAT_R32_UINT, tw, th);
+    FW.w = w; FW.h = h; FW.nw = nw; FW.nh = nh; FW.tw = tw; FW.th = th; FW.reset = reset; FW.prep = F.frame;
+    if (reset) return;
+    VkClearColorValue z; memset(&z, 0, sizeof z);
+    VkImageSubresourceRange sr = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+    fsr_barrier(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT,
+                VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_SHADER_WRITE_BIT);
+    vkCmdClearColorImage(R.cmd, FW.votes.vt->img, VK_IMAGE_LAYOUT_GENERAL, &z, 1, &sr);
+    {   struct { uint32_t dim[4]; float par[4]; } u = {{(uint32_t)w, (uint32_t)h, (uint32_t)nw, (uint32_t)nh}, {0.5f, 0, 0, 0}};
+        uint32_t off = fgw_ubo(&u, sizeof u);
+        VkDescriptorImageInfo ii[4] = {
+            {VK_NULL_HANDLE, F.depth_view, F.depth_layout},
+            {VK_NULL_HANDLE, F.img[FI_MV].all, VK_IMAGE_LAYOUT_GENERAL},
+            {VK_NULL_HANDLE, FW.near.lvl[0], VK_IMAGE_LAYOUT_GENERAL},
+            {VK_NULL_HANDLE, FW.tiles.lvl[0], VK_IMAGE_LAYOUT_GENERAL},
+        };
+        VkDescriptorBufferInfo bi = {FW.ubo, off, 64};
+        VkWriteDescriptorSet wr[5]; memset(wr, 0, sizeof wr);
+        for (int i = 0; i < 5; i++) { wr[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET; wr[i].dstBinding = (uint32_t)i; wr[i].descriptorCount = 1; }
+        wr[0].descriptorType = wr[1].descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE; wr[0].pImageInfo = &ii[0]; wr[1].pImageInfo = &ii[1];
+        wr[2].descriptorType = wr[3].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE; wr[2].pImageInfo = &ii[2]; wr[3].pImageInfo = &ii[3];
+        wr[4].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER; wr[4].pBufferInfo = &bi;
+        vkCmdBindPipeline(R.cmd, VK_PIPELINE_BIND_POINT_COMPUTE, FW.p_near);
+        vkCmdPushDescriptorSetKHR(R.cmd, VK_PIPELINE_BIND_POINT_COMPUTE, FW.pl_near, 0, 5, wr);
+        vkCmdDispatch(R.cmd, (uint32_t)tw, (uint32_t)th, 1);
+    }
+    fsr_barrier(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT,
+                VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
+    {   struct { uint32_t dim[4]; float par[4]; } u = {{(uint32_t)tw, (uint32_t)th, 0, 0}, {0.5f, 0, 0, 0}};
+        uint32_t off = fgw_ubo(&u, sizeof u);
+        VkDescriptorImageInfo ii[2] = {
+            {VK_NULL_HANDLE, FW.tiles.all, VK_IMAGE_LAYOUT_GENERAL},
+            {VK_NULL_HANDLE, FW.votes.lvl[0], VK_IMAGE_LAYOUT_GENERAL},
+        };
+        VkDescriptorBufferInfo bi = {FW.ubo, off, 64};
+        VkWriteDescriptorSet wr[3]; memset(wr, 0, sizeof wr);
+        for (int i = 0; i < 3; i++) { wr[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET; wr[i].dstBinding = (uint32_t)i; wr[i].descriptorCount = 1; }
+        wr[0].descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE; wr[0].pImageInfo = &ii[0];
+        wr[1].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE; wr[1].pImageInfo = &ii[1];
+        wr[2].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER; wr[2].pBufferInfo = &bi;
+        vkCmdBindPipeline(R.cmd, VK_PIPELINE_BIND_POINT_COMPUTE, FW.p_vote);
+        vkCmdPushDescriptorSetKHR(R.cmd, VK_PIPELINE_BIND_POINT_COMPUTE, FW.pl_vote, 0, 3, wr);
+        vkCmdDispatch(R.cmd, (uint32_t)(tw + 7) / 8, (uint32_t)(th + 7) / 8, 1);
+    }
+    fsr_barrier(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT);
+}
+static int fgw_run(Tex *t, VTex *vt, VTex *out, int reset) {
+    if (FW.ok != 1 || FW.prep != G.scene_frame || !FW.near.vt || !FW.tiles.vt || !FW.votes.vt) return 0;
+    if (reset || FW.reset) { fg_copy(vt, out); return 1; }
+    int is_srgb = fsr_unorm_of(vt->fmt) != 0, srgb_enc = 0, need_blit = 0;
+    VkImageView dst_view; VTex *dst_vt;
+    if (G.out_u) { dst_view = G.out_u; dst_vt = out; srgb_enc = 1; }
+    else if (fmt_supported(out->fmt, VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT)) { dst_view = G.out.lvl[0]; dst_vt = out; }
+    else { fgw_img_ensure(&FW.out16, VK_FORMAT_R16G16B16A16_SFLOAT, out->w, out->h); dst_view = FW.out16.lvl[0]; dst_vt = FW.out16.vt; need_blit = 1; }
+    EView e;
+    eview_of(t, vt, NULL, &e); e.lvl0 = 0; e.nlvl = 1; e.dsmode = 0; e.swz[0] = 2; e.swz[1] = 3; e.swz[2] = 4; e.swz[3] = 5;
+    VkImageView bview = vt_view(vt, &e, DIM_2D, 0);
+    vt_layout(vt, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    vt_layout(G.hud.vt, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    vt_layout(dst_vt, VK_IMAGE_LAYOUT_GENERAL);
+    fsr_barrier(VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT,
+                VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
+    struct { uint32_t dim[4], tdim[4]; float par[4]; } u = {
+        {(uint32_t)vt->w, (uint32_t)vt->h, (uint32_t)FW.nw, (uint32_t)FW.nh},
+        {(uint32_t)FW.tw, (uint32_t)FW.th, (fg_hud_on() ? 1u : 0u) | (srgb_enc ? 2u : 0u) | (is_srgb ? 4u : 0u), 0u},
+        {0.5f, 1.0f / (float)vt->w, 1.0f / (float)vt->h, 0.0f},
+    };
+    uint32_t off = fgw_ubo(&u, sizeof u);
+    VkDescriptorImageInfo ii[7] = {
+        {VK_NULL_HANDLE, G.hud.all, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
+        {VK_NULL_HANDLE, bview, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
+        {VK_NULL_HANDLE, FW.near.all, VK_IMAGE_LAYOUT_GENERAL},
+        {VK_NULL_HANDLE, FW.tiles.all, VK_IMAGE_LAYOUT_GENERAL},
+        {VK_NULL_HANDLE, FW.votes.all, VK_IMAGE_LAYOUT_GENERAL},
+        {VK_NULL_HANDLE, dst_view, VK_IMAGE_LAYOUT_GENERAL},
+        {FW.smp, VK_NULL_HANDLE, VK_IMAGE_LAYOUT_UNDEFINED},
+    };
+    VkDescriptorBufferInfo bi = {FW.ubo, off, 64};
+    VkWriteDescriptorSet wr[8]; memset(wr, 0, sizeof wr);
+    for (int i = 0; i < 8; i++) { wr[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET; wr[i].dstBinding = (uint32_t)i; wr[i].descriptorCount = 1; }
+    for (int i = 0; i < 5; i++) { wr[i].descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE; wr[i].pImageInfo = &ii[i]; }
+    wr[5].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE; wr[5].pImageInfo = &ii[5];
+    wr[6].descriptorType = VK_DESCRIPTOR_TYPE_SAMPLER; wr[6].pImageInfo = &ii[6];
+    wr[7].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER; wr[7].pBufferInfo = &bi;
+    vkCmdBindPipeline(R.cmd, VK_PIPELINE_BIND_POINT_COMPUTE, FW.p_warp);
+    vkCmdPushDescriptorSetKHR(R.cmd, VK_PIPELINE_BIND_POINT_COMPUTE, FW.pl_warp, 0, 8, wr);
+    vkCmdDispatch(R.cmd, (uint32_t)(vt->w + 7) / 8, (uint32_t)(vt->h + 7) / 8, 1);
+    fsr_barrier(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT,
+                VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_SHADER_READ_BIT);
+    if (need_blit) fg_blit(FW.out16.vt, out);
+    {   /* TEST ONLY: WT_FG_WARP_SHOT=<frame>: saves real frame and Motion Warp N+0.5 output as BMP pair in WT_SHOT_DIR */
+        static int wshot = -2;
+        if (wshot == -2) { const char *e = getenv("WT_FG_WARP_SHOT"); wshot = e ? atoi(e) : -1; }
+        if (wshot > 0 && F.frame >= wshot) {
+            char path[300]; const char *dir = getenv("WT_SHOT_DIR");
+            snprintf(path, sizeof path, "%s%swarp_real_%lld.bmp", dir ? dir : "", dir ? "/" : "", (long long)F.frame); save_bmp_vk(path, vt);
+            fg_copy(vt, G.hud.vt); fg_copy(out, vt);
+            snprintf(path, sizeof path, "%s%swarp_gen_%lld.bmp", dir ? dir : "", dir ? "/" : "", (long long)F.frame); save_bmp_vk(path, vt);
+            fg_copy(G.hud.vt, vt);
+            printf("nvn_vk_fg: TEST: Motion Warp real and generated frames saved at F.frame %lld\n", (long long)F.frame);
+            wshot = -1;
+        }
+    }
+    return 1;
+}
+static void fgw_shutdown(void) {
+    if (FW.p_near) vkDestroyPipeline(V.device, FW.p_near, NULL);
+    if (FW.p_vote) vkDestroyPipeline(V.device, FW.p_vote, NULL);
+    if (FW.p_warp) vkDestroyPipeline(V.device, FW.p_warp, NULL);
+    if (FW.pl_near) vkDestroyPipelineLayout(V.device, FW.pl_near, NULL);
+    if (FW.pl_vote) vkDestroyPipelineLayout(V.device, FW.pl_vote, NULL);
+    if (FW.pl_warp) vkDestroyPipelineLayout(V.device, FW.pl_warp, NULL);
+    if (FW.dl_near) vkDestroyDescriptorSetLayout(V.device, FW.dl_near, NULL);
+    if (FW.dl_vote) vkDestroyDescriptorSetLayout(V.device, FW.dl_vote, NULL);
+    if (FW.dl_warp) vkDestroyDescriptorSetLayout(V.device, FW.dl_warp, NULL);
+    if (FW.smp) vkDestroySampler(V.device, FW.smp, NULL);
+    if (FW.ubo) { vkDestroyBuffer(V.device, FW.ubo, NULL); vmem_free(FW.ubo_mem); }
+    memset(&FW, 0, sizeof FW);
+}
+static int fg_able(int m) { return m == FG_TEST || (m == FG_WARP ? FW.ok >= 0 : fg_able_vendor(m)); }
 
 /* ---- the host */
 static void fg_m4_ngx(float out[16], const double m[16]) {      /* column-vector row-major -> row-vector row-major (transposed) for NGX */
@@ -378,6 +737,7 @@ static void fg_scene(VTex *vd, int w, int h, int reset, const double mm[16], dou
     G.cam_aspect = m[16] > 0.0f && m[21] > 0.0f ? m[21] / m[16] : (h > 0 ? (float)w / (float)h : 16.0f / 9.0f);
     G.jitter[0] = F.k.jitterOffset[0]; G.jitter[1] = F.k.jitterOffset[1];
     if (fg_mode() == FG_FSR) fga_prepare(vd, w, h, reset);
+    else if (fg_mode() == FG_WARP) fgw_prepare(vd, w, h, reset);
 }
 /* the timer thread: at G.due it posts the present of the kept real frame to the render thread */
 static DWORD WINAPI fg_timer(LPVOID arg) {
@@ -428,9 +788,11 @@ static VTex *fg_make(Tex *t, VTex *vt, LONG64 now) {
      * and more: the game is released at half the refresh at most (display.c), two presents each. Never under 60: below a
      * 120 Hz display frame generation stands aside as before (eva142's 60 exact steps a second, the 2-pass cadence). */
     int half = (int)(hz / 2.0 + 0.5);
-    int fg_up = gfx_options()->upscaler >= 1 && gfx_options()->upscaler <= 20;      /* temporal upscalers only (FSR 1 has no motion vectors) */
-    int cap = mode && fg_able(mode) && fifo && half >= 60 && (mode == FG_TEST || fg_up) ? half : 0, paced = display_fg_cap(cap);      /* (upscaler = off / fsr1: no generation below, no cap) */
-    if (!mode) { if (G.out.vt) { fg_free(); G.w = 0; } return NULL; }
+    int need_up = mode != FG_TEST && mode != FG_WARP;
+    int fg_up = !need_up || (gfx_options()->upscaler >= 1 && gfx_options()->upscaler <= 20);      /* vendor FG needs temporal upscaler MVs; Motion Warp runs with any upscaler */
+    int cap = mode && fg_able(mode) && fifo && half >= 60 && fg_up ? half : 0, paced = display_fg_cap(cap);
+    if (!mode) { if (G.out.vt) { fg_free(); G.w = 0; } if (FW.near.vt) fgw_free_imgs(); return NULL; }
+    if (mode != FG_WARP && FW.near.vt) fgw_free_imgs();
     if (G.w != vt->w || G.h != vt->h || G.fmt != vt->fmt || !G.out.vt) {
         if (G.out.vt) fg_free();
         cmd_begin();
@@ -451,9 +813,9 @@ static VTex *fg_make(Tex *t, VTex *vt, LONG64 now) {
         G.out.vt->storage &= 1;                     /* (VTex.storage as fsr4_res reads it: made with storage usage) */
         if (ustore) { fsr_img(&G.lin, uf, vt->w, vt->h, 1, 3); G.lin.vt->layout = VK_IMAGE_LAYOUT_GENERAL; G.lin.vt->storage &= 1; }      /* fga_run */
         G.w = vt->w; G.h = vt->h; G.fmt = vt->fmt; G.last = 0;
-        printf("nvn_vk_fg: frame generation (%s): pictures of %dx%d, Vulkan format %d, present mode %s\n", mode == FG_FSR ? "fsr" : mode == FG_DLSS ? "dlss" : "test", vt->w, vt->h, (int)vt->fmt, V.mode >= 0 && V.mode < 4 ? k_mode[V.mode] : "?");
+        printf("nvn_vk_fg: frame generation (%s): pictures of %dx%d, Vulkan format %d, present mode %s\n", mode == FG_FSR ? "fsr" : mode == FG_DLSS ? "dlss" : mode == FG_WARP ? "warp" : "test", vt->w, vt->h, (int)vt->fmt, V.mode >= 0 && V.mode < 4 ? k_mode[V.mode] : "?");
     }
-    if (mode != FG_TEST && !fg_up) { fg_say(0, "it needs a temporal upscaler mode (FSR 3, DLSS, FSR 4 or XeSS — not off or FSR 1): the motion vectors come from there"); return NULL; }
+    if (need_up && !fg_up) { fg_say(0, "it needs a temporal upscaler mode (FSR 3, DLSS, FSR 4 or XeSS — not off or FSR 1): the motion vectors come from there"); return NULL; }
     if (mode != FG_TEST && G.scene_frame != F.frame - 1) return NULL;      /* fsr_run did not run in this frame: a menu or a movie (F.frame was counted on by fsr_present) */
     {   /* two presents a game frame through a present mode that waits for the display: the display must show twice the game's
          * rate (under the cap above it does: the time between two frames is not checked then, its jitter would skip frames) */
@@ -483,12 +845,16 @@ static VTex *fg_make(Tex *t, VTex *vt, LONG64 now) {
     if (mode == FG_TEST) {                         /* the real frame once more: only the pacing is new */
         fg_copy(vt, out);
         ok = 1;
-    } else ok = mode == FG_FSR ? fga_run(vt, out, reset) : fgd_run(t, vt, out, reset);
+    } else if (mode == FG_WARP) ok = fgw_run(t, vt, out, reset);
+    else ok = mode == FG_FSR ? fga_run(vt, out, reset) : fgd_run(t, vt, out, reset);
     if (!ok) return NULL;
     out->rs = vt->rs; out->sx = vt->sx; out->sy = vt->sy;      /* shown through the same crop and reduction as the frame */
     G.last = F.frame;
-    if (G.runs++ == 0) printf("nvn_vk_fg: first generated picture (%s), the real frame follows %.2f ms later\n", mode == FG_FSR ? "fsr" : mode == FG_DLSS ? "dlss" : "test", (double)G.half * 1000.0 / (double)fq.QuadPart);
-    else if (G.runs % 3600 == 0) printf("nvn_vk_fg: %lld generated pictures, %lld shown ahead of their frame\n", (long long)G.runs, (long long)G.shown);
+    if (G.runs++ == 0) printf("nvn_vk_fg: first generated picture (%s), %s follows %.2f ms later\n",
+                              mode == FG_FSR ? "fsr" : mode == FG_DLSS ? "dlss" : mode == FG_WARP ? "warp" : "test",
+                              mode == FG_WARP ? "shown after the real frame, warped picture" : "the real frame",
+                              (double)G.half * 1000.0 / (double)fq.QuadPart);
+    else if (G.runs % 3600 == 0) printf("nvn_vk_fg: %lld generated pictures, %lld shown\n", (long long)G.runs, (long long)G.shown);
     return out;
 }
-static void fg_shutdown(void) { fga_shutdown(); fgd_shutdown(); }      /* fsr_shutdown, before DLSS and FSR 4 go: the GPU is idle (the images go with the others) */
+static void fg_shutdown(void) { fgw_shutdown(); fga_shutdown(); fgd_shutdown(); }      /* fsr_shutdown, before DLSS and FSR 4 go: the GPU is idle (the images go with the others) */
