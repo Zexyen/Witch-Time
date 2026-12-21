@@ -482,7 +482,7 @@ static struct {
     VkDescriptorSetLayout dl_near, dl_vote, dl_warp;
     VkSampler smp;
     VkBuffer ubo; VMem ubo_mem; uint32_t ubo_pos, ubo_al;
-    FImg near, tiles, votes, out16;
+    FImg nearest, tiles, votes, out16;   /* not "near": windef.h defines it away */
     int w, h, nw, nh, tw, th, reset;
     LONG64 prep;
 } FW;
@@ -575,11 +575,11 @@ static void fgw_img_ensure(FImg *im, VkFormat f, int w, int h) {
     fsr_img(im, f, w, h, 1, 1);
 }
 static void fgw_free_imgs(void) {
-    if (FW.near.vt) vt_garbage(FW.near.vt);
+    if (FW.nearest.vt) vt_garbage(FW.nearest.vt);
     if (FW.tiles.vt) vt_garbage(FW.tiles.vt);
     if (FW.votes.vt) vt_garbage(FW.votes.vt);
     if (FW.out16.vt) vt_garbage(FW.out16.vt);
-    memset(&FW.near, 0, sizeof FW.near); memset(&FW.tiles, 0, sizeof FW.tiles);
+    memset(&FW.nearest, 0, sizeof FW.nearest); memset(&FW.tiles, 0, sizeof FW.tiles);
     memset(&FW.votes, 0, sizeof FW.votes); memset(&FW.out16, 0, sizeof FW.out16);
     FW.w = FW.h = FW.nw = FW.nh = FW.tw = FW.th = 0;
 }
@@ -591,7 +591,7 @@ static void fgw_prepare(VTex *vd, int w, int h, int reset) {
     if (!fgw_setup()) return;
     int nw = (w + 1) / 2, nh = (h + 1) / 2, tw = (nw + 7) / 8, th = (nh + 7) / 8;
     if (nw <= 0 || nh <= 0 || tw <= 0 || th <= 0) return;
-    fgw_img_ensure(&FW.near, VK_FORMAT_R16G16B16A16_SFLOAT, nw, nh);
+    fgw_img_ensure(&FW.nearest, VK_FORMAT_R16G16B16A16_SFLOAT, nw, nh);
     fgw_img_ensure(&FW.tiles, VK_FORMAT_R16G16B16A16_SFLOAT, tw, th);
     fgw_img_ensure(&FW.votes, VK_FORMAT_R32_UINT, tw, th);
     FW.w = w; FW.h = h; FW.nw = nw; FW.nh = nh; FW.tw = tw; FW.th = th; FW.reset = reset; FW.prep = F.frame;
@@ -606,7 +606,7 @@ static void fgw_prepare(VTex *vd, int w, int h, int reset) {
         VkDescriptorImageInfo ii[4] = {
             {VK_NULL_HANDLE, F.depth_view, F.depth_layout},
             {VK_NULL_HANDLE, F.img[FI_MV].all, VK_IMAGE_LAYOUT_GENERAL},
-            {VK_NULL_HANDLE, FW.near.lvl[0], VK_IMAGE_LAYOUT_GENERAL},
+            {VK_NULL_HANDLE, FW.nearest.lvl[0], VK_IMAGE_LAYOUT_GENERAL},
             {VK_NULL_HANDLE, FW.tiles.lvl[0], VK_IMAGE_LAYOUT_GENERAL},
         };
         VkDescriptorBufferInfo bi = {FW.ubo, off, 64};
@@ -640,7 +640,7 @@ static void fgw_prepare(VTex *vd, int w, int h, int reset) {
     fsr_barrier(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT);
 }
 static int fgw_run(Tex *t, VTex *vt, VTex *out, int reset) {
-    if (FW.ok != 1 || FW.prep != G.scene_frame || !FW.near.vt || !FW.tiles.vt || !FW.votes.vt) return 0;
+    if (FW.ok != 1 || FW.prep != G.scene_frame || !FW.nearest.vt || !FW.tiles.vt || !FW.votes.vt) return 0;
     if (reset || FW.reset) { fg_copy(vt, out); return 1; }
     int is_srgb = fsr_unorm_of(vt->fmt) != 0, srgb_enc = 0, need_blit = 0;
     VkImageView dst_view; VTex *dst_vt;
@@ -664,7 +664,7 @@ static int fgw_run(Tex *t, VTex *vt, VTex *out, int reset) {
     VkDescriptorImageInfo ii[7] = {
         {VK_NULL_HANDLE, G.hud.all, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
         {VK_NULL_HANDLE, bview, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
-        {VK_NULL_HANDLE, FW.near.all, VK_IMAGE_LAYOUT_GENERAL},
+        {VK_NULL_HANDLE, FW.nearest.all, VK_IMAGE_LAYOUT_GENERAL},
         {VK_NULL_HANDLE, FW.tiles.all, VK_IMAGE_LAYOUT_GENERAL},
         {VK_NULL_HANDLE, FW.votes.all, VK_IMAGE_LAYOUT_GENERAL},
         {VK_NULL_HANDLE, dst_view, VK_IMAGE_LAYOUT_GENERAL},
@@ -791,8 +791,8 @@ static VTex *fg_make(Tex *t, VTex *vt, LONG64 now) {
     int need_up = mode != FG_TEST && mode != FG_WARP;
     int fg_up = !need_up || (gfx_options()->upscaler >= 1 && gfx_options()->upscaler <= 20);      /* vendor FG needs temporal upscaler MVs; Motion Warp runs with any upscaler */
     int cap = mode && fg_able(mode) && fifo && half >= 60 && fg_up ? half : 0, paced = display_fg_cap(cap);
-    if (!mode) { if (G.out.vt) { fg_free(); G.w = 0; } if (FW.near.vt) fgw_free_imgs(); return NULL; }
-    if (mode != FG_WARP && FW.near.vt) fgw_free_imgs();
+    if (!mode) { if (G.out.vt) { fg_free(); G.w = 0; } if (FW.nearest.vt) fgw_free_imgs(); return NULL; }
+    if (mode != FG_WARP && FW.nearest.vt) fgw_free_imgs();
     if (G.w != vt->w || G.h != vt->h || G.fmt != vt->fmt || !G.out.vt) {
         if (G.out.vt) fg_free();
         cmd_begin();
