@@ -109,7 +109,7 @@ int mod_switch_any_on(void);                               /* 1 while any is on:
 
 /* A_QUIT: ends the game. From A_PROMPTS on the Controls page's rows: A_PROMPTS, A_MENU_SWAP, A_LAYOUT, A_DEADZONE keys of controllers.ini (A_MOUSE_CAM .. A_MOUSE_SPIN too, on the keys' page), A_PAGE opens a page of its own (slot: 2 the pad's buttons, rows from A_CHAR on; 3 the keyboard and mouse, issue 338, rows from A_KB_RESET on). A_MOD: the Mods page's rows (issue 253), slot = the mod */
 enum { A_LIVE, A_MODEL, A_EFFECTS, A_VSYNC, A_WINDOW, A_SIZE, A_SCALE, A_RESTART, A_HUD, A_GFX_PRESET, A_QUIT, A_PROMPTS, A_MENU_SWAP, A_LAYOUT, A_DEADZONE, A_PAGE, A_CHAR, A_PRESET, A_BIND, A_KB_RESET, A_MOUSE_CAM, A_MOUSE_SENS, A_MOUSE_INV, A_MOUSE_SPIN, A_KB, A_MOD };
-#define ROW_VALUES 26
+#define ROW_VALUES 31
 typedef struct {
     const char *key, *label, *help, *env, *dflt;           /* dflt: the reader's value when the key is not in the file */
     int apply, optional;
@@ -139,16 +139,18 @@ static const Row k_rows[] = {
      {"game", "highest"}, {"Game", "Highest"}},
     {"film_grain", "Film grain", "The game's moving noise over the picture. Off: a clean picture; the vignette stays.", NULL, "on", A_LIVE, 0,
      {"on", "off"}, {"On", "Off"}},
-    {"upscaler", "Upscaling", "FSR 1 is fast single-frame spatial upscaling for integrated and older GPUs (works at any resolution, including below 900p). Experimental temporal modes: FSR 3.1, DLSS, FSR 4 or XeSS smooth edges over frames and upscale above 900p. DLAA and DLSS (Windows and Linux), FSR 4 and XeSS (Windows) need their vendor's files beside witch-time (Get DLSS, Get FSR 4 and Get XeSS in the launcher's Upscaling settings), else FSR 3.1 runs. Applies when this panel closes.", "WT_UPSCALER", "off", A_SCALE, 0,
+    {"upscaler", "Upscaling", "TAA is lightweight built-in temporal AA/upscaling. FSR 1 is fast single-frame spatial upscaling for integrated and older GPUs (works at any resolution, including below 900p). Experimental temporal modes: FSR 3.1, DLSS, FSR 4 or XeSS smooth edges over frames and upscale above 900p. DLAA and DLSS (Windows and Linux), FSR 4 and XeSS (Windows) need their vendor's files beside witch-time (Get DLSS, Get FSR 4 and Get XeSS in the launcher's Upscaling settings), else FSR 3.1 runs. Applies when this panel closes.", "WT_UPSCALER", "off", A_SCALE, 0,
      {"off", "fsr3", "fsr3_quality", "fsr3_balanced", "fsr3_performance", "fsr3_ultra_performance", "dlaa", "dlss_quality", "dlss_balanced", "dlss_performance", "dlss_ultra_performance",
       "fsr4", "fsr4_quality", "fsr4_balanced", "fsr4_performance", "fsr4_ultra_performance", "xess", "xess_quality", "xess_balanced", "xess_performance", "xess_ultra_performance",
-      "fsr1", "fsr1_quality", "fsr1_balanced", "fsr1_performance", "fsr1_ultra_performance"},
+      "fsr1", "fsr1_quality", "fsr1_balanced", "fsr1_performance", "fsr1_ultra_performance",
+      "taa", "taa_quality", "taa_balanced", "taa_performance", "taa_ultra_performance"},
      {"Off", "FSR 3 Native AA", "FSR 3 Quality", "FSR 3 Balanced", "FSR 3 Performance", "FSR 3 Ultra Performance", "DLAA", "DLSS Quality", "DLSS Balanced", "DLSS Performance", "DLSS Ultra Performance",
       "FSR 4 Native AA", "FSR 4 Quality", "FSR 4 Balanced", "FSR 4 Performance", "FSR 4 Ultra Performance", "XeSS Native AA", "XeSS Quality", "XeSS Balanced", "XeSS Performance", "XeSS Ultra Performance",
-      "FSR 1", "FSR 1 Quality", "FSR 1 Balanced", "FSR 1 Performance", "FSR 1 Ultra Performance"}},      /* [witchtime] issue 190: the DLSS values need an NVIDIA RTX GPU and the player's nvngx_dlss.dll (Linux: libnvidia-ngx-dlss.so.<version>); else FSR runs */
-    {"sharpness", "Sharpness", "Sharpens the picture after the upscaler (FSR 1, FSR 3, DLSS, FSR 4 or XeSS alike). Needs Upscaling on. High values can show bright outlines and more noise.", "WT_SHARPNESS", "0", A_LIVE, 0,
+      "FSR 1", "FSR 1 Quality", "FSR 1 Balanced", "FSR 1 Performance", "FSR 1 Ultra Performance",
+      "TAA", "TAA Quality", "TAA Balanced", "TAA Performance", "TAA Ultra Performance"}},      /* [witchtime] issue 190: the DLSS values need an NVIDIA RTX GPU and the player's nvngx_dlss.dll (Linux: libnvidia-ngx-dlss.so.<version>); else FSR runs */
+    {"sharpness", "Sharpness", "Sharpens the picture after the upscaler (FSR 1, FSR 3, DLSS, FSR 4, XeSS or TAA alike). Needs Upscaling on. High values can show bright outlines and more noise.", "WT_SHARPNESS", "0", A_LIVE, 0,
      {"0", "20", "40", "60", "80", "100"}, {"Off", "20 %", "40 %", "60 %", "80 %", "100 %"}},      /* [witchtime] issue 119 (nvn_vk_fsr.c fsr_run) */
-    {"frame_generation", "Frame generation", "Experimental. Doubles the on-screen frame rate (needs 2x display refresh, e.g. 60 Hz for 30 fps / 120 Hz for 60 fps, or vsync off). Motion Warp is built in (all platforms, any upscaler, 0 added latency). FSR and DLSS (Windows) need a temporal upscaler and their DLLs beside witch-time.exe.", "WT_FRAMEGEN", "off", A_LIVE, 0,
+    {"frame_generation", "Frame generation", "Experimental. Doubles the on-screen frame rate (needs 2x display refresh, e.g. 60 Hz for 30 fps / 120 Hz for 60 fps, or vsync off). Motion Warp is built in (all platforms, any upscaler, 0 added latency). FSR and DLSS (Windows) need a temporal upscaler (FSR 3, DLSS, FSR 4, XeSS or TAA) and their DLLs beside witch-time.exe.", "WT_FRAMEGEN", "off", A_LIVE, 0,
      {"off", "on"}, {"Off", "On"}},      /* [witchtime] issue 119 (nvn_vk_fg.c) */
     {"frame_generator", "Frame generation: type", "Motion Warp: built-in lightweight extrapolation (works on all GPUs/platforms with any upscaler, including FSR 1 and Off, no extra files). FSR / DLSS (Windows): vendor DLLs beside witch-time.exe.", NULL, "fsr", A_LIVE, 0,
      {"fsr", "dlss", "warp"}, {"FSR", "DLSS", "Motion Warp"}},

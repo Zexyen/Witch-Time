@@ -221,21 +221,25 @@ static const char *const k_default_ini =
 ";   temporal history or motion vectors. Works at any resolution: fsr1 sharpens and upscales a lower internal resolution\r\n"
 ";   (such as 450p, 540p, 720p or 900p) cleanly to the window size; fsr1_quality .. fsr1_ultra_performance also draw the\r\n"
 ";   scene smaller above 900p and upscale it before the HUD. No extra files needed.\r\n"
+"; upscaler = ... | taa | taa_quality | taa_balanced | taa_performance | taa_ultra_performance      (Vulkan)\r\n"
+";   Built-in lightweight single-pass temporal anti-aliasing (taa) and temporal upscaling (taa_quality ..\r\n"
+";   taa_ultra_performance): uses the runtime's jitter and camera/object motion vectors with lower GPU and VRAM cost than\r\n"
+";   FSR 3.1. No extra files needed. (The game's built-in FXAA already runs by default even with upscaler = off.)\r\n"
 ";   Applies when the PC settings panel closes.\r\n"
 "upscaler = off\r\n"
 "\r\n"
 "; sharpness = 0 .. 100      (with an upscaler mode above)\r\n"
-";   0: the picture as the upscaler gives it. Above 0 it is sharpened after the upscaler, FSR 1, FSR 3.1, DLSS, FSR 4 or\r\n"
-";   XeSS alike (AMD's RCAS filter): 100 is the strongest. High values can show bright outlines and more noise. Applies\r\n"
-";   while the game runs.\r\n"
+";   0: the picture as the upscaler gives it. Above 0 it is sharpened after the upscaler, FSR 1, FSR 3.1, DLSS, FSR 4,\r\n"
+";   XeSS or TAA alike (AMD's RCAS filter): 100 is the strongest. High values can show bright outlines and more noise.\r\n"
+";   Applies while the game runs.\r\n"
 "sharpness = 0\r\n"
 "\r\n"
 "; frame_generation = off | on      (Vulkan; experimental)\r\n"
 ";   A generated picture is shown for every real frame of the game, doubling the on-screen frame rate.\r\n"
 ";   Needs a display that shows twice the game's frame rate (e.g. 60 Hz for 30 fps, 120 Hz for 60 fps) or vsync = off.\r\n"
-";   fsr / dlss (Windows): require a temporal upscaler (FSR 3, DLSS, FSR 4 or XeSS) and vendor DLLs beside witch-time.exe,\r\n"
-";   and add about half a frame of delay. warp (Motion Warp): built in, works on all platforms/GPUs with any upscaler\r\n"
-";   (including off and FSR 1), needs no extra files, and adds zero input delay by extrapolating forward.\r\n"
+";   fsr / dlss (Windows): require a temporal upscaler (FSR 3, DLSS, FSR 4, XeSS or TAA) and vendor DLLs beside\r\n"
+";   witch-time.exe, and add about half a frame of delay. warp (Motion Warp): built in, works on all platforms/GPUs with\r\n"
+";   any upscaler (including off and FSR 1), needs no extra files, and adds zero input delay by extrapolating forward.\r\n"
 ";   Menus, movies and anything without a 3D scene are shown as they are. Where it cannot run the game is shown as before\r\n"
 ";   and the log says why. Applies while the game runs.\r\n"
 "frame_generation = off\r\n"
@@ -353,13 +357,14 @@ static void opt_path(char *out) {
     snprintf(tmp, sizeof tmp, "%s\\..\\config\\graphics.ini", exe);
     if (!_fullpath(out, tmp, MAX_PATH)) snprintf(out, MAX_PATH, "%s", tmp);
 }
-static const char *const k_upscaler[26] = {"off", "fsr3", "fsr3_quality", "fsr3_balanced", "fsr3_performance", "fsr3_ultra_performance",
+static const char *const k_upscaler[31] = {"off", "fsr3", "fsr3_quality", "fsr3_balanced", "fsr3_performance", "fsr3_ultra_performance",
                                            "dlaa", "dlss_quality", "dlss_balanced", "dlss_performance", "dlss_ultra_performance",      /* [witchtime] issue 190: 6 .. 10 (nvn_vk_dlss.c) */
                                            "fsr4", "fsr4_quality", "fsr4_balanced", "fsr4_performance", "fsr4_ultra_performance",      /* [witchtime] 11 .. 15 (nvn_vk_fsr4.c) */
                                            "xess", "xess_quality", "xess_balanced", "xess_performance", "xess_ultra_performance",      /* [witchtime] 16 .. 20 (nvn_vk_xess.c) */
-                                           "fsr1", "fsr1_quality", "fsr1_balanced", "fsr1_performance", "fsr1_ultra_performance"};     /* [witchtime] 21 .. 25 (nvn_vk_fsr.c FSR 1 EASU + RCAS) */
+                                           "fsr1", "fsr1_quality", "fsr1_balanced", "fsr1_performance", "fsr1_ultra_performance",      /* [witchtime] 21 .. 25 (nvn_vk_fsr.c FSR 1 EASU + RCAS) */
+                                           "taa", "taa_quality", "taa_balanced", "taa_performance", "taa_ultra_performance"};          /* [witchtime] issue 439: 26 .. 30 (nvn_vk_fsr.c built-in TAA / TAAU) */
 static int upscaler_of(const char *v) {      /* [witchtime] issue 118: GfxOptions.upscaler; an unknown value is off */
-    for (int i = 1; i < 26; i++) if (!_stricmp(v, k_upscaler[i])) return i;
+    for (int i = 1; i < 31; i++) if (!_stricmp(v, k_upscaler[i])) return i;
     return 0;
 }
 static int framegen_of(const char *v) { return !_stricmp(v, "fsr") ? 1 : !_stricmp(v, "dlss") ? 2 : !_stricmp(v, "warp") ? 3 : !_stricmp(v, "test") ? 4 : 0; }      /* (on: by frame_generator, below) */      /* [witchtime] GfxOptions.frame_gen (test: WT_FRAMEGEN only, the real frame twice) */

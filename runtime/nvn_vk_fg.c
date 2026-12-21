@@ -789,7 +789,7 @@ static VTex *fg_make(Tex *t, VTex *vt, LONG64 now) {
      * 120 Hz display frame generation stands aside as before (eva142's 60 exact steps a second, the 2-pass cadence). */
     int half = (int)(hz / 2.0 + 0.5);
     int need_up = mode != FG_TEST && mode != FG_WARP;
-    int fg_up = !need_up || (gfx_options()->upscaler >= 1 && gfx_options()->upscaler <= 20);      /* vendor FG needs temporal upscaler MVs; Motion Warp runs with any upscaler */
+    int fg_up = !need_up || (gfx_options()->upscaler >= 1 && (gfx_options()->upscaler <= 20 || (gfx_options()->upscaler >= 26 && gfx_options()->upscaler <= 30)));      /* vendor FG needs temporal upscaler MVs; Motion Warp runs with any upscaler */
     int cap = mode && fg_able(mode) && fifo && half >= 60 && fg_up ? half : 0, paced = display_fg_cap(cap);
     if (!mode) { if (G.out.vt) { fg_free(); G.w = 0; } if (FW.nearest.vt) fgw_free_imgs(); return NULL; }
     if (mode != FG_WARP && FW.nearest.vt) fgw_free_imgs();
@@ -815,7 +815,7 @@ static VTex *fg_make(Tex *t, VTex *vt, LONG64 now) {
         G.w = vt->w; G.h = vt->h; G.fmt = vt->fmt; G.last = 0;
         printf("nvn_vk_fg: frame generation (%s): pictures of %dx%d, Vulkan format %d, present mode %s\n", mode == FG_FSR ? "fsr" : mode == FG_DLSS ? "dlss" : mode == FG_WARP ? "warp" : "test", vt->w, vt->h, (int)vt->fmt, V.mode >= 0 && V.mode < 4 ? k_mode[V.mode] : "?");
     }
-    if (need_up && !fg_up) { fg_say(0, "it needs a temporal upscaler mode (FSR 3, DLSS, FSR 4 or XeSS — not off or FSR 1): the motion vectors come from there"); return NULL; }
+    if (need_up && !fg_up) { fg_say(0, "it needs a temporal upscaler mode (FSR 3, DLSS, FSR 4, XeSS or TAA — not off or FSR 1): the motion vectors come from there"); return NULL; }
     if (mode != FG_TEST && G.scene_frame != F.frame - 1) return NULL;      /* fsr_run did not run in this frame: a menu or a movie (F.frame was counted on by fsr_present) */
     {   /* two presents a game frame through a present mode that waits for the display: the display must show twice the game's
          * rate (under the cap above it does: the time between two frames is not checked then, its jitter would skip frames) */
