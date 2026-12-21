@@ -90,6 +90,7 @@ typedef struct { Window *win; int index; int shot_fight; } PresentJob;      /* s
 typedef struct { SyncObj *o; int flags; uint64_t timeout; int result; } SyncJob;
 typedef struct { Tex *tex; View view; int has_view; int region[6]; const void *data; int64_t row_stride; } WriteJob;
 typedef struct { Tex *tex; View view; int has_view, to_pool; int region[6]; void *out; int64_t row_stride, image_stride; } ReadJob;      /* to_pool: nvnTextureInvalidateTexels */
+typedef struct { uint64_t addr, size; } InvalJob;
 
 /* Seam step S2: what a render back end is. Every member runs on the render thread with the argument the entry point
  * built (the type is named beside it); the entry points call rb_run / rb_post (g_rb-><member>, argument). A member a
@@ -107,6 +108,7 @@ typedef struct RBackend {
     void (*finish)(void *);
     void (*write_texels)(void *);           /* WriteJob (nvn_gl.c) */
     void (*read_texels)(void *);            /* ReadJob (nvn_gl.c) */
+    void (*invalidate_range)(void *);       /* InvalJob (nvn_stub.c / nvn_vk_draw.c) */
     void (*housekeeping)(void *);           /* deferred deletion of what finalized objects held */
     void (*reset_status)(void *);           /* int * */
     void (*sample_grid)(void *);            /* int[2] */
