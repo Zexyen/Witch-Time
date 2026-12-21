@@ -7443,7 +7443,7 @@ int display_present_defer(void); int display_present_due(void); void display_pre
 static struct { int on, suboptimal, fight, gen; VkSwapchainKHR sc; uint32_t index; VkSemaphore rend; } g_pend[2];
 static int g_pend_recreate;
 static volatile LONG64 g_gap_prev, g_gap_max, g_wd_beat;
-static void fg_arm(void); static VTex *fg_make(Tex *t, VTex *vt, LONG64 now);      /* nvn_vk_fg.c */
+static void fg_arm(void); static VTex *fg_make(Tex *t, VTex *vt, LONG64 now); static int fg_extrapolate(void);      /* nvn_vk_fg.c */
 static void present_flush_one(int k) {
     if (!g_pend[k].on) return;
     g_pend[k].on = 0;
@@ -7737,11 +7737,14 @@ swap: ;
     if (want != V.format.format) { cmd_wait_all(); swapchain_destroy(); V.format.format = want; printf("nvn_vk: swapchain format %d (the window texture's colour class)\n", (int)want); }
     hdr_shot_write();                              /* TEST ONLY: WT_HDR_SHOT */
     if (V.swapchain && (hdr_mode_want() != V.hdr || swapchain_resized())) { cmd_wait_all(); swapchain_destroy(); InterlockedIncrement64(&g_vk_recreated); }      /* [Recomps#1] finding 147: Windows' HDR switch changed for this monitor; [witchtime] or the Wayland window's size (nvn_vk.c swapchain_resized) */
-    /* [witchtime] issue 119: with a generated picture (fg_make) the rest runs twice: first for that picture, presented as
-     * the frame was until now (at its tick), then for the frame itself, kept for half a frame later (g_pend[1]) */
+    /* [witchtime] issue 119: with a generated picture (fg_make) the rest runs twice: interpolated modes (FSR/DLSS) show
+     * the generated picture first and hold the real frame for half a frame later (g_pend[1]); Motion Warp extrapolates
+     * N+0.5 so the real frame shows first (0 added latency) and the warped picture follows half a frame later. */
     VTex *vt_real = vt, *gen = !progress && vt && vt->samples == 1 ? fg_make(t, vt, t_present) : NULL;
+    int fg_after = gen && fg_extrapolate();
     for (int fgp = gen ? 0 : 1; fgp < 2; fgp++) {
-    VTex *vt = fgp ? vt_real : gen;
+    int is_real = !gen || (fg_after ? fgp == 0 : fgp == 1);
+    VTex *vt = is_real ? vt_real : gen;
     uint32_t index = 0;
     VkResult r = VK_SUCCESS;
     /* one pair of semaphores per present, NSLOT in turn: a semaphore handed to vkAcquireNextImageKHR must not still be waited
@@ -7826,7 +7829,7 @@ swap: ;
             if (!fsr1_present(src, s4, tgt, &b, src == vt))
                 vkCmdBlitImage(R.cmd, src->img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, tgt, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &b, VK_FILTER_LINEAR);      /* PR #8: src = vt, or the last reduction step */
         } else { VkClearColorValue z; memset(&z, 0, sizeof z); z.float32[3] = 1.0f; vkCmdClearColorImage(R.cmd, tgt, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &z, 1, &sr); }
-        if (fgp) fl_capture(vt, fl_s4, frame, fl_layout);      /* session 13: 16x9 copy of what is presented, for the flash detector */
+        if (is_real) fl_capture(vt, fl_s4, frame, fl_layout);      /* session 13: 16x9 copy of what is presented, for the flash detector */
         overlay_draw(tgt);
         pcm_vk_draw(tgt);                             /* [witchtime] the PC menu's panel (nvn_vk_pcmenu.c); nothing while it is closed */
         if (g_present_pic) hdr_pass(index, tgt);      /* [Recomps#1] finding 147: leaves the swapchain image in PRESENT_SRC */

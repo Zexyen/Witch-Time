@@ -250,9 +250,11 @@ int main(int argc, char **argv) {
     change(10, 1, 0); assert(gfx_options()->frame_gen == 1 && !row_restart(10) && !strcmp(val_name(10), "On"));      /* on: the generator's row decides which (fsr when not in the file); applies while the game runs */
     assert(gfx_ini_get("frame_generation", buf, sizeof buf) && !strcmp(buf, "on"));
     change(11, 1, 0); assert(gfx_options()->frame_gen == 2 && !strcmp(val_name(11), "DLSS"));
-    change(10, -1, 0); assert(!gfx_options()->frame_gen && gfx_options()->frame_gen_kind == 2);      /* off keeps the choice */
-    change(10, 1, 0); assert(gfx_options()->frame_gen == 2);
-    change(10, -1, 0); change(11, -1, 0); assert(!gfx_options()->frame_gen);
+    change(11, 1, 0); assert(gfx_options()->frame_gen == 3 && !strcmp(val_name(11), "Motion Warp"));
+    assert(gfx_ini_get("frame_generator", buf, sizeof buf) && !strcmp(buf, "warp"));
+    change(10, -1, 0); assert(!gfx_options()->frame_gen && gfx_options()->frame_gen_kind == 3);      /* off keeps the choice */
+    change(10, 1, 0); assert(gfx_options()->frame_gen == 3);
+    change(10, -1, 0); change(11, -1, 0); change(11, -1, 0); assert(!gfx_options()->frame_gen);
     change(2, 1, 0); assert(gfx_options()->present == 4 && g_vsync_applied == 1 && (g_work & 2));      /* auto -> display */
     assert(!strcmp(val_name(3), "60 fps") && !row_restart(3));
     change(3, -1, 0); assert(!strcmp(val_name(3), "40 fps") && row_restart(3));
