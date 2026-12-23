@@ -157,6 +157,8 @@ private:
 	void log_line(const char* fmt, ...);
 	void fail(const std::string& message);
 	bool create_window();
+	std::string icon_file() const;
+	void use_icon();
 	bool create_ui();
 	void bind_model();
 	void handle(SDL_Event& ev);

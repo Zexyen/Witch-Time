@@ -171,9 +171,10 @@ void ChildProcess::stop()
 		TerminateProcess(process, 1);
 }
 
-bool create_shortcut(const std::string& desktop, const std::string& program, const std::string&, std::string* said)
+bool create_shortcut(const std::string& desktop, const std::string& program, const std::string& icon, std::string* said)
 {
-	std::wstring exe = widen(program), lnk = widen(desktop + "Witch Time.lnk");
+	std::wstring exe = widen(program), lnk = widen(desktop + "Witch Time.lnk"), ico = widen(icon.substr(0, icon.rfind('.')) + ".ico");
+	std::replace(ico.begin(), ico.end(), L'/', L'\\');
 	std::replace(exe.begin(), exe.end(), L'/', L'\\');
 	std::replace(lnk.begin(), lnk.end(), L'/', L'\\');
 	HRESULT com = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);    // S_FALSE where SDL already did; both are undone below
@@ -186,6 +187,8 @@ bool create_shortcut(const std::string& desktop, const std::string& program, con
 		link->SetArguments(L"--play");
 		link->SetWorkingDirectory(exe.substr(0, exe.find_last_of(L'\\')).c_str());
 		link->SetDescription(L"Starts the game without the launcher's screens");
+		if (GetFileAttributesW(ico.c_str()) != INVALID_FILE_ATTRIBUTES)
+			link->SetIconLocation(ico.c_str(), 0);
 		hr = link->QueryInterface(IID_IPersistFile, (void**)&file);
 	}
 	if (SUCCEEDED(hr))

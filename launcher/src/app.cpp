@@ -140,6 +140,7 @@ const std::vector<SettingDef>& setting_defs()
 			{{"0", "Muted"}, {"25", "25 %"}, {"50", "50 %"}, {"75", "75 %"}, {"100", "100 %"}, {"125", "125 %"}, {"150", "150 %"}, {"175", "175 %"}, {"200", "200 %"}}, 4, "100"},
 		// the launcher's own (config/launcher.ini; the game never reads it): App::sound
 		{"sounds", "Launcher sounds", "Soft ticks as you move through these screens", {{"on", "On"}, {"off", "Off"}}, 4, nullptr, "/launcher.ini"},
+		{"icon", "Launcher icon", "The window's, and a new desktop shortcut's", {{"standard", "Standard"}, {"ornate", "Ornate dial"}}, 4, nullptr, "/launcher.ini"},   // App::use_icon
 	};
 	return d;
 }
@@ -458,6 +459,10 @@ bool App::create_window()
 		return false;
 	}
 	SDL_SetWindowMinimumSize(window, 640, 400);
+#ifdef _WIN32
+	if (icon_file() != paths.ui + "/img/icon.png")   // the standard one: the program's own, which has a drawing for each size
+#endif
+		use_icon();
 	gpu = SDL_CreateGPUDevice(shaders, false, nullptr);
 	if (!gpu)
 	{
@@ -481,6 +486,24 @@ bool App::create_window()
 		SDL_SetGPUSwapchainParameters(gpu, window, SDL_GPU_SWAPCHAINCOMPOSITION_SDR, SDL_GPU_PRESENTMODE_MAILBOX);
 	log_line("witch-time: present mode=%s", mailbox ? "mailbox" : "vsync");
 	return true;
+}
+
+// the icon chosen in Settings (config/launcher.ini)
+std::string App::icon_file() const
+{
+	const bool ornate = ini_get(paths.config + "/launcher.ini", "", "icon", "standard") == "ornate";
+	return paths.ui + (ornate ? "/img/icon-ornate.png" : "/img/icon.png");
+}
+
+void App::use_icon()
+{
+#if SDL_VERSION_ATLEAST(3, 4, 0)
+	if (SDL_Surface* icon = SDL_LoadPNG(icon_file().c_str()))
+	{
+		SDL_SetWindowIcon(window, icon);
+		SDL_DestroySurface(icon);
+	}
+#endif
 }
 
 bool App::create_ui()
@@ -691,7 +714,7 @@ void App::bind_model()
 		// the release's own witch-time(.exe) at the top, which an update keeps in place; a checkout without one: this program
 		std::string top = paths.repo + "/witch-time" WT_EXE, said;
 		const char* desktop = SDL_GetUserFolder(SDL_FOLDER_DESKTOP);
-		create_shortcut(desktop ? desktop : "", is_program(top) ? top : paths.self, paths.ui + "/img/icon.png", &said);
+		create_shortcut(desktop ? desktop : "", is_program(top) ? top : paths.self, icon_file(), &said);
 		shortcut_note = said;
 		model.DirtyVariable("shortcut_note");
 	});
@@ -1576,6 +1599,8 @@ void App::step_setting(int index, int dir)
 		bump_count[index] = (std::abs(bump_count[index]) + 1) * (dir < 0 ? -1 : 1);
 	refresh_settings(index);
 	prompts_read();
+	if (!std::strcmp(d.key, "icon"))
+		use_icon();
 	sound(0);                              // (after the write: switching the sounds on ticks, off does not)
 }
 
