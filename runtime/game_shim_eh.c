@@ -1727,12 +1727,19 @@ void h_options_list(Ctx *c) {
 }
 /* f_710009fe38(object x0) -> does it stand on something? In a few states a ray from 5 above to 0.5 below answers too. The ridden
  * Phantasmaraneae's jump (state 264, f_7100191818) asks from its first frame in the air (step 3) on: above about 70 fps it had
- * not risen 0.5 by then, landed at once and never got off the ground (#453; scene_step.h jump_may_land). Its two calls only. */
+ * not risen 0.5 by then, landed at once and never got off the ground (#453; scene_step.h jump_may_land). The two calls of that
+ * jump and of the jump off a wall (state 268, f_7100198298) only. */
 B3_FN void f_710009fe38(Ctx *c);
 void h_on_ground(Ctx *c) {
     static float air; static unsigned long long last;
     uint64_t lr = c->x[30];
     float step; memcpy(&step, (void *)(uintptr_t)(c->x[0] + 0x160d0), 4);      /* the object's own: slow motion counts */
-    if ((lr == 0x7100191d00ull || lr == 0x7100192394ull) && !jump_may_land(&air, &last, g_upd, step)) { c->x[0] = 0; return; }
+    if ((lr == 0x7100191d00ull || lr == 0x7100192394ull || lr == 0x71001986b0ull || lr == 0x7100198f4cull) && !jump_may_land(&air, &last, g_upd, step)) { c->x[0] = 0; return; }
     f_710009fe38(c);
+}
+/* The jump off a wall (state 268) falls (267) when its ray finds no wall (w[r] = 0) and it is not rising. The climbable building
+ * (f_71003b5794) switches its collision off a fixed time after the jump began: at 60 fps in the frame the spider leaves, above
+ * it an update or two earlier, and the jump was dropped on the wall (#453). Step 3 is the flight: before it the wall counts. */
+void wall_held(Ctx *c, int r) {
+    if (!(uint32_t)c->x[r] && rd32(c->x[19] + 0x145c) < 3) c->x[r] = 1;
 }

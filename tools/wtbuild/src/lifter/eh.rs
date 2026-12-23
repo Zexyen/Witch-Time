@@ -125,6 +125,8 @@ const UI_MARK_SITES: &[(i64, u32, u32, &str)] = &[(0x71009a83e8, 1, 0, "&c->v[1]
 /// And issue 404, the mouse camera: 0x710063c148 turns the gameplay camera by the right stick (docs/RE_NOTES.md section 9).
 /// 0x710063c4bc: the stick just loaded (s1 x, s0 y), where a moving mouse counts as a stick in use; 0x710063c7c4: the
 /// frame's pitch (s9) and yaw (s0) from the stick, where the mouse's angle is added (game_shim_eh.c mouse_cam).
+/// And issue 453: 0x7100199128, the ridden spider's jump off a wall, where its ray for the wall has just answered in w0
+/// (game_shim_eh.c wall_held).
 const FPS_EASE_SITES: &[(i64, &str, i32, &str)] = &[
     (0x710091f1c8, "fps_ease", 1, "&c->v[1], 0, F_MLA"),
     (0x710091dba8, "fps_ease_map", -1, "c->x[31] +="),
@@ -132,6 +134,7 @@ const FPS_EASE_SITES: &[(i64, &str, i32, &str)] = &[
     (0x710082064c, "lod_cut", 11, "wr32(a, (uint32_t)c->x[11]);"),
     (0x710063c4bc, "mouse_cam", 0, "fcmp_f(&fl, (double)c->v[0].f[0], (double)c->v[11].f[0]);"),
     (0x710063c7c4, "mouse_cam", 1, "adds32_f(&fl, (uint32_t)c->x[21]"),
+    (0x7100199128, "wall_held", 0, "c->x[25] = (uint32_t)(0U | (uint32_t)c->x[0]);"),
 ];
 
 /// [witchtime] B3's two attachment-effect updates blend neighbouring transforms.
