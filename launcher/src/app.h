@@ -141,6 +141,7 @@ private:
 	bool play_after_stop = false;      // Play during the texture conversion: it is stopped, and the game starts when it has
 	bool typed = false;                // the dump folder's box was typed or clicked in since the screen opened
 	int returned_code = -1;            // --returned <code>: the game just ended
+	bool intro = false;                // the title's logo breaks (witch.rcss): once a start, not after a game or with --play
 	std::mutex picked_mutex;
 	std::string picked_folder;         // from the file/folder dialog (another thread)
 	int picked_target = 0;             // 0 = dump, 1 = update_pkg, 2 = prod_keys

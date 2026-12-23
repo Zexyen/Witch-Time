@@ -392,6 +392,7 @@ bool App::init(int argc, char** argv)
 		if (p >= 0)
 			program = p, after_switch = want_play = true;
 	}
+	intro = returned_code < 0 && !want_play;
 	SDL_SetAppMetadata("Witch Time", nullptr, "witchtime");
 	if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD | SDL_INIT_EVENTS))
 	{
@@ -611,6 +612,7 @@ void App::bind_model()
 	c.RegisterArray<std::vector<MenuRow>>();
 	c.RegisterArray<std::vector<Rml::String>>();
 	c.Bind("screen", &screen);
+	c.Bind("intro", &intro);
 	c.Bind("built", &built);
 	c.Bind("menu", &menu);
 	c.Bind("version", &version);
@@ -1175,6 +1177,8 @@ void App::go_now(const Rml::String& to)
 	typed = false;
 	model.DirtyVariable("leaving");
 	screen = to;
+	if (to != "title" && intro)
+		intro = false, model.DirtyVariable("intro");
 	if (to == "title")
 		refresh_title();
 	else if (to == "mods")
