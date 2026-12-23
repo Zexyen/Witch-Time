@@ -68,6 +68,7 @@ static struct {
     int cb_ubo;                                    /* [witchtime] MxIn.cb_ubo: the graphics stages' constant buffers as uniform buffers (Adreno; WT_VK_CBUBO=0/1 forces it) */
 #define CB_DT (D.cb_ubo ? VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER : VK_DESCRIPTOR_TYPE_STORAGE_BUFFER)
     int no_fc;                                     /* [witchtime] MxIn.no_fc: the driver has no shaderSignedZeroInfNanPreserveFloat32 (WT_VK_NOFC=0/1 forces it) */
+    int gpl_opt;                                   /* [issue 444] link pipelines again with link-time optimisation: AMD's LLPC driver on Windows (WT_VK_GPL_OPT=0/1 forces it) */
     int nan_exact;                                 /* [witchtime] MxIn.nan_exact: not AMD / NVIDIA / Intel (WT_VK_NANEXACT=0/1 forces it) */
     VkPhysicalDeviceMemoryProperties mp;
 } D;
@@ -223,6 +224,11 @@ static void vkd_device_info(VkDeviceCreateInfo *di, const VkExtensionProperties 
     int amd_frozen = D.drv.driverID == VK_DRIVER_ID_AMD_PROPRIETARY && V.props.vendorID == 0x1002 && V.props.driverVersion == 0x00800117;
     D.seq_all = getenv("WT_VK_SEQALL") ? atoi(getenv("WT_VK_SEQALL")) : strstr(V.props.deviceName, "Turnip") != NULL || amd_frozen;
     if (amd_frozen && D.seq_all) printf("nvn_vk: fragment stages with forward jumps only run in order (no wave loop): %s\n", getenv("WT_VK_SEQALL") ? "WT_VK_SEQALL" : "AMD's Polaris / Vega Windows driver 2.0.279 (issue 161; WT_VK_SEQALL=0 = the usual way)");
+    /* [issue 444] AMD's LLPC driver on Windows: a pipeline linked from libraries without link-time optimisation writes the colour of
+     * demoted pixels when the stage uses derivatives (GPUOpen-Drivers/AMD-Gfx-Drivers#126): neon blocks along edges on an RX 7900 XTX. */
+    int amd_llpc = D.drv.driverID == VK_DRIVER_ID_AMD_PROPRIETARY && strstr(D.drv.driverInfo, "LLPC") != NULL;
+    D.gpl_opt = D.has_gpl && (getenv("WT_VK_GPL_OPT") ? atoi(getenv("WT_VK_GPL_OPT")) != 0 : amd_llpc);
+    if (D.gpl_opt) printf("nvn_vk: linked pipelines are linked again with optimisation: %s\n", getenv("WT_VK_GPL_OPT") ? "WT_VK_GPL_OPT" : "AMD's LLPC driver draws discarded pixels otherwise (issue 444; WT_VK_GPL_OPT=0 = off)");
     D.fs_test = getenv("WT_VK_FSTEST") ? atoi(getenv("WT_VK_FSTEST")) : 0;
     D.no_wave = getenv("WT_VK_NOWAVE") && atoi(getenv("WT_VK_NOWAVE"));
     if (V.props.limits.maxUniformBufferRange < 65536 || 256 /* RING_ALIGN */ % (V.props.limits.minUniformBufferOffsetAlignment ? V.props.limits.minUniformBufferOffsetAlignment : 1)) D.cb_ubo = 0;
