@@ -80,5 +80,6 @@ the build tool only ("Build (macOS)").
   left and right change a setting).
 
 Fonts in `ui/fonts` (Marcellus, Source Sans 3) are under the SIL Open Font License (the `OFL-*.txt` files next to
-them). The pictures in `ui/img` (the clockwork wheel, its hands, the runic stripe, the logo) are the project's own, made
-from the design page in the project files; `src/ui_render.cpp` says how they are stored.
+them). The pictures in `ui/img` (the clockwork wheel, its hands, the runic stripe) are the project's own, made from the
+design page in the project files. The logo is `docs/images/witch-time-logo-dark.svg` at 832 px wide, twice its size on
+the title screen. `src/ui_render.cpp` says how they are stored.

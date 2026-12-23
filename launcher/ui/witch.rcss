@@ -149,7 +149,7 @@ body {
 .mi.fail .num, .mi.fail .sub { color: #ffb3bd; }
 
 /* ---- the title ---- */
-.logo { left: 40dp; top: 60dp; width: 380dp; height: 157dp; }
+.logo { left: 30dp; top: 84dp; width: 416dp; height: 103.5dp; }
 .title .wheel { left: 600dp; top: 40dp; }
 
 /* ---- the build screen ---- */
