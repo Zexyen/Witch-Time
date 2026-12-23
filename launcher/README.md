@@ -76,6 +76,10 @@ the build tool only ("Build (macOS)").
   (`create_shortcut` in `src/platform.cpp`): `Witch Time.lnk` on the Windows desktop, `witchtime.desktop` in the Linux
   application menu and on the desktop. Its icon (`win32/witch-time.ico`, `ui/img/icon.png`) is the wheel's dark layers
   inside the lettered ring, with the hands, on the indigo ground.
+- **Icon.** Settings, General, Launcher icon switches the window's icon between `ui/img/icon.png` and `icon-ornate.png`
+  (`App::use_icon`, `icon` in `config/launcher.ini`), drawn in `docs/images/witch-time-icon-ornate.svg` (`-small` for
+  48 px and under). A Windows or Linux shortcut created afterwards uses it too (on Windows from `icon-ornate.ico`); the
+  program file keeps its own.
 - **Input.** Mouse, keyboard (arrows, Enter, Escape) and controllers (d-pad or stick, A/Cross select, B/Circle back;
   left and right change a setting).
 

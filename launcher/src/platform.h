@@ -31,7 +31,7 @@ bool is_program(const std::string& path);
 // A shortcut that starts `program --play` (#143): on Windows "Witch Time.lnk" in `desktop`; on Linux witchtime.desktop
 // in the application menu and, when there is one, in `desktop` (a folder ending in a separator, or empty); on macOS
 // "Witch Time.command" in `desktop`, a script Finder starts with a double click. `icon` is
-// the Linux entry's picture; the Windows one shows the program's own. Made again, it replaces the old one. *said: where
+// the Linux entry's picture (a .png); the Windows one shows the .ico beside it, else the program's own. Made again, it replaces the old one. *said: where
 // it is now, or why not.
 bool create_shortcut(const std::string& desktop, const std::string& program, const std::string& icon, std::string* said);
 
