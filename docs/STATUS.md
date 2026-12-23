@@ -1345,8 +1345,15 @@ not changed; it is to be retired).
   state a ray from 5 above to 0.5 below also says yes. A 60 fps frame has carried it 0.60 up by then, a 144 fps one 0.26, so
   it landed at once (above about 70 fps). `h_on_ground` lets that jump land only after one 60 Hz frame of flight (`jump_may_land`,
   `scene_step.h`); every other call is the game's. Measured from `phase p140_StartRead`, B pressed standing: 7.2 .. 7.6 up at 60, 72, 90, 120, 144 and
-  240 fps, 2.6 at 144 before. Not done: states 199, 236, 265, 267 and 268 use the same ray and were not tested; with the
-  stick held, two easings a frame (`7100193180`, `7100193204`) still make the jump faster forward and a little lower above 60.
+  240 fps, 2.6 at 144 before.
+  The jump off the side of a building is another state (268, `7100198298`): it drops to the fall (267) when its ray finds no
+  wall while it is not rising, and the building (`71003b5794`) switches its own collision off a fixed time after the jump
+  began. At 60 that is the frame the spider leaves, at 144 an update or two earlier, so it stayed on the wall. `wall_held`
+  (site `7100199128`) counts the wall as there until the flight (step 3); its landing calls wait like the jump's above. Checked
+  from the same phase, forward held 4.4 .. 5.0 s, then B: off the wall in all 24 runs at 60, 72, 90, 120, 144 and 240.
+  Not done: with the stick held, easings a frame (`7100193180`, `7100193204`, `710019a368`) carry both jumps farther above 60
+  (off the wall 10 .. 16 in the first second at 60, 21 .. 23 at 144 and 240). States 199, 236, 265 and 267 use the 0.5 ray
+  too and were not tested.
 - **The chapter select's ring and map (2026-11-16)**: "the pointer moves too fast above 60". The aim itself (`7100920570`,
   aim + 16) takes the step already: 1.80 map units a second at 60 and at 120. Two smoothings x += k (T - x) a frame did
   not: the ring drawn (aim + 80, `710091f1c8`) eases to the aim at 0.3 while the stick moves it and 0.05 .. 0.15 after a
