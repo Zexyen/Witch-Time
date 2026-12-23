@@ -1335,6 +1335,13 @@ not changed; it is to be retired).
   0.233 s at 60, 0.084 / 0.145 s stock, 0.165 / 0.232 s patched. A 2-frame freeze ends about 4 ms early (the first
   visit moves 1). The other frame-locked event counters of that census are load waits, handle counts, a dead BGM
   countdown and cosmetic fades (a lighting crossfade `71007f2f30`, model fades `71007f0984`); not listed.
+- **The ridden spider's jump (issue 453, 2026-12-23)**: at 144 fps Phantasmaraneae could not jump on the chapter 2 ride.
+  Its jump (state 264, `7100191818`) asks "is it on the ground?" (`710009fe38`) from its first frame in the air, and in that
+  state a ray from 5 above to 0.5 below also says yes. A 60 fps frame has carried it 0.60 up by then, a 144 fps one 0.26, so
+  it landed at once (above about 70 fps). `h_on_ground` lets that jump land only after one 60 Hz frame of flight (`jump_may_land`,
+  `scene_step.h`); every other call is the game's. Measured from `phase p140_StartRead`, B pressed standing: 7.2 .. 7.6 up at 60, 72, 90, 120, 144 and
+  240 fps, 2.6 at 144 before. Not done: states 199, 236, 265, 267 and 268 use the same ray and were not tested; with the
+  stick held, two easings a frame (`7100193180`, `7100193204`) still make the jump faster forward and a little lower above 60.
 - **The chapter select's ring and map (2026-11-16)**: "the pointer moves too fast above 60". The aim itself (`7100920570`,
   aim + 16) takes the step already: 1.80 map units a second at 60 and at 120. Two smoothings x += k (T - x) a frame did
   not: the ring drawn (aim + 80, `710091f1c8`) eases to the aim at 0.3 while the stick moves it and 0.05 .. 0.15 after a

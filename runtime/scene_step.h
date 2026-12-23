@@ -57,4 +57,12 @@ static int scene_second(int *half, int one) {
 static int movie_flag_lost(unsigned flags, int movie, int fps, int base) {
     return movie && base && fps / base == 2 && (flags & 0x50000000u) == 0x40000000u;
 }
+/* May a jump that has just left the ground land (#453)? The ridden spider's first landing test reaches 0.5 below it; the console's
+ * first frame in the air has carried it 0.6 up by then, a 144 fps one 0.26. So not before one 60 Hz frame of flight. *air: that
+ * flight so far, *last: the update of the last call, step: this update's. 0.95: a late limiter tick (at 120 two halves of
+ * 0.497) must not cost a frame, and 0.95 of the first frame still clears 0.5. */
+static int jump_may_land(float *air, unsigned long long *last, unsigned long long now, float step) {
+    if (now != *last) { *air = now == *last + 1 ? *air + step : step; *last = now; }
+    return *air >= 0.95f;
+}
 #endif

@@ -214,6 +214,14 @@ int main(void) {
         check("after a pause: within an even step of the sound at once", paused <= slow[i].even * 1.01f);
         check("back on time: never ahead of the sound", ahead <= slow[i].even * 0.01f);
     }
+    /* #453: the ridden spider's jump (0.63 a frame up, 0.034 a frame less each) clears its 0.5 landing ray before it may land */
+    for (int hz = 60; hz <= 480; hz += 12) {
+        float air = 0, step = 60.0f / (float)hz, y = 0, v = 0.63f; unsigned long long last = 0; int n = 0;
+        do { v -= 0.034f * step; y += v * step; n++; } while (!jump_may_land(&air, &last, 100u + (unsigned)n, step));
+        check("a jump clears the ground before it may land", y > 0.5f && (hz > 60 || n == 1));
+        check("the same update answers the same", jump_may_land(&air, &last, 100u + (unsigned)n, step));
+        check("the next jump starts anew", hz == 60 || !jump_may_land(&air, &last, 200u + (unsigned)n, step));
+    }
     if (!bad) printf("scene_step: ok\n");
     return bad;
 }
