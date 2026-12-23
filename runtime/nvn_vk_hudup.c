@@ -452,6 +452,7 @@ static int hud_up_dispatch(VkPipeline pipe, VkImageView src_view, VkImageView ds
         vkCmdBindDescriptorSets(R.cmd, VK_PIPELINE_BIND_POINT_COMPUTE, g_hudup.pl, 0, 1, &ds, 0, NULL);
     }
     vkCmdPushConstants(R.cmd, g_hudup.pl, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof *pc, pc);
+    g_dsh_pc_ok = 0;                               /* [issue 450] the draws' push constants share these bytes: the next draw sends its own again */
     vkCmdDispatch(R.cmd, (pc->dst_w + 7u) / 8u, (pc->dst_h + 7u) / 8u, 1u);
     return 1;
 }
