@@ -1,5 +1,8 @@
 <p align="center">
-  <img src="docs/images/witch-time-logo.svg" alt="Witch Time" width="720">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/witch-time-logo-dark.svg">
+    <img src="docs/images/witch-time-logo-light.svg" alt="Witch Time" width="560">
+  </picture>
 </p>
 
 <p align="center">
@@ -162,4 +165,3 @@ The `link` step builds `libwitchtime.dylib`, `witch-time-game`, `libwt_glslang.d
 
 The lifter, runtime, and build system originate from **B2recomp** (K0NL), building on [ssbu-recomp](https://github.com/Denkishi/ssbu-recomp) (Denkishi). Licensed under **GPL-3.0**—see [`NOTICE.md`](NOTICE.md) and [`LICENSE`](LICENSE).
 
-The logo lettering is set in [Cinzel Decorative](https://fonts.google.com/specimen/Cinzel+Decorative) by Natanael Gama (SIL Open Font License 1.1), converted to outlines; the font file itself is not included.
