@@ -1,7 +1,7 @@
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/images/witch-time-logo-dark.svg">
-    <img src="docs/images/witch-time-logo-light.svg" alt="Witch Time" width="640">
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/witch-time-logo-dark-animated.svg">
+    <img src="docs/images/witch-time-logo-light-animated.svg" alt="Witch Time" width="640">
   </picture>
 </p>
 
