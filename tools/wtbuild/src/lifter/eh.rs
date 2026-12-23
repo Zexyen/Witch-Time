@@ -28,6 +28,7 @@ pub const HOST_OVERRIDES: &[(i64, &str)] = &[
     (0x71007e1fe4, "quad_walk"),
     (0x7100b20a20, "main_pass"),
     (0x710067037c, "step_kind"),
+    (0x710009fe38, "on_ground"),
     (0x7100983610, "rebind_pads"),
     (0x710095f464, "rebind_menu_pads"),
     (0x7100b22cc0, "prompt_number"),

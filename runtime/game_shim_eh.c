@@ -1725,3 +1725,14 @@ void h_options_list(Ctx *c) {
     }
     f_7100a32390(c);
 }
+/* f_710009fe38(object x0) -> does it stand on something? In a few states a ray from 5 above to 0.5 below answers too. The ridden
+ * Phantasmaraneae's jump (state 264, f_7100191818) asks from its first frame in the air (step 3) on: above about 70 fps it had
+ * not risen 0.5 by then, landed at once and never got off the ground (#453; scene_step.h jump_may_land). Its two calls only. */
+B3_FN void f_710009fe38(Ctx *c);
+void h_on_ground(Ctx *c) {
+    static float air; static unsigned long long last;
+    uint64_t lr = c->x[30];
+    float step; memcpy(&step, (void *)(uintptr_t)(c->x[0] + 0x160d0), 4);      /* the object's own: slow motion counts */
+    if ((lr == 0x7100191d00ull || lr == 0x7100192394ull) && !jump_may_land(&air, &last, g_upd, step)) { c->x[0] = 0; return; }
+    f_710009fe38(c);
+}
