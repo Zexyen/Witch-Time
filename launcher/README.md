@@ -74,11 +74,14 @@ the build tool only ("Build (macOS)").
   build screen). On Windows the top-level `witch-time.exe` waits for `build\witch-time.exe` and ends with it, so those
   launchers see the game running (#143). Settings, Display, Desktop shortcut writes a shortcut that does this
   (`create_shortcut` in `src/platform.cpp`): `Witch Time.lnk` on the Windows desktop, `witchtime.desktop` in the Linux
-  application menu and on the desktop. Its icon (`win32/witch-time.ico`, `ui/img/icon.png`) is the wheel's dark layers
-  inside the lettered ring, with the hands, on the indigo ground.
+  application menu and on the desktop. Its icon (`win32/witch-time.ico`, `ui/img/icon.png`) is a witch's hat on a
+  breaking clock, drawn in `docs/images/witch-time-icon.svg` (`-small` for 48 and 32 px, `-16` for 24 and 16).
 - **Input.** Mouse, keyboard (arrows, Enter, Escape) and controllers (d-pad or stick, A/Cross select, B/Circle back;
   left and right change a setting).
 
 Fonts in `ui/fonts` (Marcellus, Source Sans 3) are under the SIL Open Font License (the `OFL-*.txt` files next to
-them). The pictures in `ui/img` (the clockwork wheel, its hands, the runic stripe, the logo) are the project's own, made
-from the design page in the project files; `src/ui_render.cpp` says how they are stored.
+them). The pictures in `ui/img` (the clockwork wheel, its hands, the runic stripe) are the project's own, made from the
+design page in the project files. The logo (`logo.bmp`) is `docs/images/witch-time-logo-dark.svg` in parts, at twice their
+size on the title screen: the word on top, and under it the hat, the clock hands, the broken pieces and the letters in
+pink. `ui/launcher.rml` puts them together, and `ui/witch.rcss` breaks the C once at start (not after a game or with
+`--play`). `src/ui_render.cpp` says how the pictures are stored.

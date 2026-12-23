@@ -23,7 +23,26 @@
 	<div class="wedge"></div>
 	<div class="stripe"><img src="img/stripe.bmp"/></div>
 	<div class="rule r1"></div><div class="rule r2"></div>
-	<img class="logo" src="img/logo.bmp"/>
+	<div class="logo" data-class-intro="intro">
+		<img class="hatglow" src="img/logo.bmp" rect="172 210 98 108"/>
+		<img class="word" src="img/logo.bmp" rect="0 0 832 206"/>
+		<img class="w lit lit3" src="img/logo.bmp" rect="368 210 136 102"/>
+		<img class="i1 lit lit2" src="img/logo.bmp" rect="508 210 36 96"/>
+		<img class="t1 lit lit1" src="img/logo.bmp" rect="548 210 72 96"/>
+		<img class="h lit lit1" src="img/logo.bmp" rect="624 210 88 96"/>
+		<img class="t2 lit lit2" src="img/logo.bmp" rect="716 210 70 96"/>
+		<img class="i2 lit lit3" src="img/logo.bmp" rect="790 210 34 96"/>
+		<img class="m lit lit4" src="img/logo.bmp" rect="0 322 114 102"/>
+		<img class="e lit lit5" src="img/logo.bmp" rect="118 322 68 96"/>
+		<img class="whole" src="img/logo.bmp" rect="0 210 24 66"/>
+		<img class="s1" src="img/logo.bmp" rect="28 210 22 24"/>
+		<img class="s2" src="img/logo.bmp" rect="54 210 26 22"/>
+		<img class="s3" src="img/logo.bmp" rect="84 210 22 20"/>
+		<img class="minute" src="img/logo.bmp" rect="110 210 14 36"/>
+		<img class="hour" src="img/logo.bmp" rect="128 210 26 20"/>
+		<img class="hub" src="img/logo.bmp" rect="158 210 10 8"/>
+		<img class="hat" src="img/logo.bmp" rect="274 210 90 90"/>
+	</div>
 	<div data-for="m, i : menu" class="mi autofocus" data-class-dim="m.dim" data-style-left="(70 + 26 * i) + 'dp'" data-style-top="(330 + 50 * i) + 'dp'" data-style-animation="leaving ? '0.22s cubic-in stair-out' : (0.35 + 0.08 * i) + 's cubic-out stair-in'" data-event-click="menu(i)">
 		<div class="halo"></div><div class="fill"></div><div class="chev">»</div>
 		<span>{{ m.label }}</span><span class="tag" data-if="m.tag != ''">{{ m.tag }}</span>
