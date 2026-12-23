@@ -97,6 +97,7 @@ const std::vector<SettingDef>& setting_defs()
 		{"model_lod", "Model detail", "Highest keeps the finest detail at any distance", {{"game", "Game"}, {"highest", "Highest"}}, 1},
 		{"film_grain", "Film grain", "The game's moving noise; the vignette stays", {{"on", "On"}, {"off", "Off"}}, 1},
 		{"deband", "Debanding", "Smooths the color bands of dark skies and fog", {{"on", "On"}, {"off", "Off"}}, 1},
+		{"color_depth", "Color depth", "Finer color steps in fog, glows and dark skies", {{"8", "8-bit (Game)"}, {"16", "16-bit"}}, 1},
 		{"effects", "Effects", "Reduced hides player and weapon trails", {{"game", "Game"}, {"reduced", "Reduced"}}, 1},
 		{"hdr", "HDR", "Auto follows the desktop's HDR", {{"auto", "Auto"}, {"off", "Off"}, {"on", "On"}}, 1},
 		{"hdr_paper_white", "HDR white", "White with HDR on; Auto is the desktop's",

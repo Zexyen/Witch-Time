@@ -184,6 +184,13 @@ static const char *const k_default_ini =
 "deband = on\r\n"
 #endif
 "\r\n"
+"; color_depth = 8 | 16      (Vulkan)\r\n"
+";   16: the window picture the game draws its scene and HUD into (and its two smaller 8-bit pictures) keeps 16 bits a\r\n"
+";   colour instead of 8, so fog, glows and dark skies keep their fine steps; the picture is dithered once at the present\r\n"
+";   (10 bits in HDR10). Costs some GPU time and memory. Works with every upscaler and frame generation.\r\n"
+";   8: as the game draws it. Applies at the next start.\r\n"
+"color_depth = 8\r\n"
+"\r\n"
 "; effects = game | reduced\r\n"
 ";   game: every effect and particle as on the console. reduced: hides the player's and weapons' own trails, sparkles\r\n"
 ";   and shards in fights while keeping enemy attacks, hit flashes, blood and tracers. Applies while the game runs.\r\n"
@@ -421,6 +428,7 @@ static BOOL CALLBACK opt_load(PINIT_ONCE once, PVOID arg, PVOID *ctx) {
         else if (!_stricmp(key, "model_lod")) o->model_lod_high = !_stricmp(val, "highest");      /* [witchtime] issue 86 */
         else if (!_stricmp(key, "film_grain")) o->no_film_grain = !_stricmp(val, "off");      /* [witchtime] issue 86 */
         else if (!_stricmp(key, "deband")) o->no_deband = !_stricmp(val, "off");      /* [witchtime] from Moon River #75 */
+        else if (!_stricmp(key, "color_depth")) o->color_depth16 = atoi(val) == 16;      /* [witchtime] from Moon River #152 */
         else if (!_stricmp(key, "effects")) o->effects_reduced = !_stricmp(val, "reduced");      /* [witchtime] issue 434 */
         else if (!_stricmp(key, "upscaler")) o->upscaler = upscaler_of(val);      /* [witchtime] issue 118 */
         else if (!_stricmp(key, "sharpness")) { float v = (float)atof(val) / 100.0f; o->sharpness = v < 0.0f ? 0.0f : v > 1.0f ? 1.0f : v; }      /* [witchtime] issue 119 */
@@ -452,6 +460,7 @@ static BOOL CALLBACK opt_load(PINIT_ONCE once, PVOID arg, PVOID *ctx) {
     o->aspect_ratio = -1.0f; o->aspect_stretch = 0;      /* [witchtime] Android: always unlocked, the game's screen takes the phone's shape (gfx_aspect_window; no rows, the keys are not read) */
 #endif
     if (getenv("WT_UPSCALER")) o->upscaler = upscaler_of(getenv("WT_UPSCALER"));      /* [witchtime] issue 118 */
+    if (getenv("WT_COLOR_DEPTH")) o->color_depth16 = atoi(getenv("WT_COLOR_DEPTH")) == 16 || !strcmp(getenv("WT_COLOR_DEPTH"), "alt");      /* [witchtime] from Moon River #152 (alt: TEST, nvn_vk_draw.c rt16_alt) */
     if (getenv("WT_SHARPNESS")) { float v = (float)atof(getenv("WT_SHARPNESS")) / 100.0f; o->sharpness = v < 0.0f ? 0.0f : v > 1.0f ? 1.0f : v; }
     {   const char *e = getenv("WT_FRAMEGEN");      /* [witchtime] issue 119 */
         int kind = o->frame_gen_kind ? o->frame_gen_kind : 1;
@@ -521,9 +530,9 @@ static BOOL CALLBACK opt_load(PINIT_ONCE once, PVOID arg, PVOID *ctx) {
         if (o->hdr_paper_white > 0) snprintf(pw, sizeof pw, "%.0f", o->hdr_paper_white); else snprintf(pw, sizeof pw, "auto");
         printf("graphics options: hdr=%s hdr_format=%s hdr_paper_white=%s hdr_gamma=%s hdr_peak=%.0f (0 = auto)\n", k_hdr[o->hdr], o->hdr_scrgb ? "scrgb" : "hdr10", pw, o->hdr_srgb ? "srgb" : "2.2", o->hdr_peak); }
     {   static const char *const k_fg[5] = {"off", "fsr", "dlss", "warp", "test"};      /* (Moon River issue 42) a log without them could not say what was set */
-        printf("graphics options: upscaler=%s sharpness=%.0f frame_generation=%s frame_generator=%s frame_generation_hud=%s hud_upscale=%s\n", k_upscaler[o->upscaler], o->sharpness * 100.0f,
+        printf("graphics options: upscaler=%s sharpness=%.0f frame_generation=%s frame_generator=%s frame_generation_hud=%s hud_upscale=%s color_depth=%d\n", k_upscaler[o->upscaler], o->sharpness * 100.0f,
                o->frame_gen ? "on" : "off", k_fg[o->frame_gen ? o->frame_gen : o->frame_gen_kind ? o->frame_gen_kind : 1], o->frame_gen_no_hud ? "off" : "on",
-               o->hud_upscale == 4 ? "4x" : o->hud_upscale == 2 ? "2x" : "off"); }
+               o->hud_upscale == 4 ? "4x" : o->hud_upscale == 2 ? "2x" : "off", o->color_depth16 ? 16 : 8); }
     if (o->scale != 1.0f && o->renderer) printf("graphics options: resolution_scale=%.2f is ignored by the OpenGL renderer (Vulkan only)\n", o->scale);
     if (o->scale != 1.0f && (o->scale < 0.25f || o->scale > 3.0f)) printf("graphics options: resolution_scale=%.2f is outside 0.25 .. 3.0: the nearest of the two is used\n", o->scale);      /* PR #8 (stephenjayakar): above 1.0 allowed (nvn_vk_draw.c RS_MAX = 2.0) */
     fflush(stdout);

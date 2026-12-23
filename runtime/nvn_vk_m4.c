@@ -1396,7 +1396,7 @@ static void piperec_append(const PKey *k, VStage *vs, VStage *fs, int compute) {
     memset(&r, 0, sizeof r);
     r.magic = piperec_magic((uint32_t)compute); r.compute = (uint32_t)compute; r.vs_h = vs->h; r.fs_h = fs ? fs->h : 0;
     if (k) { r.k = *k; r.k.vs = r.k.fs = 0; }
-    FILE *fp = fopen(vkc_file("pipes.bin"), "ab");
+    FILE *fp = fopen(vkc_file(rt16_on() ? "pipes16.bin" : "pipes.bin"), "ab");      /* [witchtime] from Moon River #152: the 16-bit targets' keys of their own (color_depth = 16) */
     if (fp) { fwrite(&r, 1, sizeof r, fp); fclose(fp); }
 }
 
@@ -2503,7 +2503,7 @@ static void prewarm_start(void) {
     if (getenv("WT_VK_CSCAN_REACH") && atoi(getenv("WT_VK_CSCAN_REACH")) > 0) g_cscan_reach = (uint64_t)atoi(getenv("WT_VK_CSCAN_REACH"));
     if (!D.has_vids) vlay_load();                  /* finding 116: the layout numbers pipes.bin's keys hold */
     int ahead = !(getenv("WT_VK_PREWARM") && !atoi(getenv("WT_VK_PREWARM")));
-    FILE *fp = ahead ? fopen(vkc_file("pipes.bin"), "rb") : NULL;
+    FILE *fp = ahead ? fopen(vkc_file(rt16_on() ? "pipes16.bin" : "pipes.bin"), "rb") : NULL;
     if (fp) {
         fseek(fp, 0, SEEK_END); long n = ftell(fp); fseek(fp, 0, SEEK_SET);
         g_pw_rec = malloc((size_t)n + 1);
