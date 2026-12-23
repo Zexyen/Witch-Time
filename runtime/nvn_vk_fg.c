@@ -28,7 +28,9 @@
  * window texture is copied to G.hud. Both generators take it: they work out the in-between picture from it and put the
  * HUD of the real frame on top, so the HUD does not move or smear. A scene frame where no second draw came (no HUD on
  * screen) gives the finished picture as its own HUD-less one. frame_generation_hud = off (WT_FG_HUD=0): not handed over.
- * Not done: HDR output takes the 8-bit picture. */
+ * Not done: HDR output takes the 8-bit picture.
+ * [witchtime] from Moon River #152, color_depth = 16 (a 16-bit UNORM window texture, which AMD's interface has no name for): the
+ * pictures here are RGBA16F and the frame goes in as a copy (G.bb); fg_copy converts. Not run with either DLL. */
 enum { FG_OFF, FG_FSR, FG_DLSS, FG_WARP, FG_TEST };
 void nvn_front_post_fg_flush(void);                /* nvn_gl.c */
 double display_refresh_hz(void);                   /* display.c */
@@ -36,7 +38,7 @@ int display_fg_cap(int hz);                        /* display.c: the game's rate
 void display_fg_picture(void);                     /* display.c: one generated picture sent to the window (the overlay) */
 static struct {
     FImg out, hud; int w, h; VkFormat fmt;         /* the generated picture, and the frame without its HUD (fg_draw): the window texture's size and format */
-    FImg bb; VkImageView out_u, hud_u, bb_u; VkFormat ufmt;      /* an sRGB window texture (no storage): bb its copy, and the UNORM views DLSS frame generation reads and writes (ufmt; 0: none needed) */
+    FImg bb; VkImageView out_u, hud_u, bb_u; VkFormat ufmt;      /* an sRGB window texture (no storage): bb its copy, and the UNORM views DLSS frame generation reads and writes (ufmt; 0: none needed); from Moon River #152: bb, the 16-bit frame as RGBA16F */
     FImg lin;                                      /* an sRGB window texture: AMD's picture in linear values, an image made UNORM, blitted into `out` (fga_run) */
     Tex *win; LONG64 win_frame, hud_frame; int win_draws;      /* the window texture drawn into in F.frame = win_frame, the draws into it so far; hud_frame: G.hud is of that frame */
     int said;                                      /* bit per reason: said once */
@@ -50,15 +52,6 @@ static struct {
 static int fg_mode(void) { return gfx_options()->frame_gen; }
 static int fg_extrapolate(void) { return fg_mode() == FG_WARP; }      /* Motion Warp extrapolates N+0.5: real frame presents first (0 added latency) */
 static int fg_hud_on(void) { static int e = -2; if (e == -2) { const char *s = getenv("WT_FG_HUD"); e = s ? atoi(s) != 0 : -1; } return e >= 0 ? e : !gfx_options()->frame_gen_no_hud; }
-static void fg_copy(VTex *from, VTex *to) {        /* the whole image; both are left in their transfer layouts */
-    VkImageCopy c; memset(&c, 0, sizeof c);
-    c.srcSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT; c.srcSubresource.layerCount = 1; c.dstSubresource = c.srcSubresource;
-    c.extent.width = (uint32_t)from->w; c.extent.height = (uint32_t)from->h; c.extent.depth = 1;
-    pass_end();
-    vt_layout(from, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL); vt_layout(to, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
-    cmd_begin();
-    vkCmdCopyImage(R.cmd, from->img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, to->img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &c);
-}
 static void fg_blit(VTex *from, VTex *to) {        /* the same size, formats converted (e.g. linear RGBA16F/UNORM into sRGB); both left in transfer layouts */
     VkImageBlit b; memset(&b, 0, sizeof b);
     b.srcSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT; b.srcSubresource.layerCount = 1; b.dstSubresource = b.srcSubresource;
@@ -67,6 +60,16 @@ static void fg_blit(VTex *from, VTex *to) {        /* the same size, formats con
     vt_layout(from, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL); vt_layout(to, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
     cmd_begin();
     vkCmdBlitImage(R.cmd, from->img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, to->img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &b, VK_FILTER_NEAREST);
+}
+static void fg_copy(VTex *from, VTex *to) {        /* the whole image, another format converted (a blit: from Moon River #152); both are left in their transfer layouts */
+    if (from->fmt != to->fmt) { fg_blit(from, to); return; }
+    VkImageCopy c; memset(&c, 0, sizeof c);
+    c.srcSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT; c.srcSubresource.layerCount = 1; c.dstSubresource = c.srcSubresource;
+    c.extent.width = (uint32_t)from->w; c.extent.height = (uint32_t)from->h; c.extent.depth = 1;
+    pass_end();
+    vt_layout(from, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL); vt_layout(to, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+    cmd_begin();
+    vkCmdCopyImage(R.cmd, from->img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, to->img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &c);
 }
 /* nvn_vk_draw.c, before every draw (render thread): the window texture without the HUD, see the top */
 static void fg_draw(VStage *fs) {
@@ -143,7 +146,7 @@ static int fga_context(int rw, int rh) {
         if (!fsr4_file(A4.dir, L"amd_fidelityfx_framegeneration_vk.dll")) { fga_off("amd_fidelityfx_framegeneration_vk.dll is not beside amd_fidelityfx_loader_vk.dll", 0); return 0; }
     }
     if (GA.c) { vkDeviceWaitIdle(V.device); A4.destroy(&GA.c, NULL); GA.c = NULL; }
-    struct FfxApiResource probe; int bad = 0; VTex pv; memset(&pv, 0, sizeof pv); pv.fmt = G.fmt; probe = fsr4_res(&pv, 0, &bad);
+    struct FfxApiResource probe; int bad = 0; VTex pv; memset(&pv, 0, sizeof pv); pv.fmt = G.out.vt ? G.out.vt->fmt : G.fmt; probe = fsr4_res(&pv, 0, &bad);      /* (the pictures': RGBA16F for a 16-bit window texture, from Moon River #152) */
     if (bad) { fga_off("the window picture's format has no name in AMD's interface", (unsigned)bad); return 0; }
     memset(&GA.cd, 0, sizeof GA.cd); memset(&GA.ver, 0, sizeof GA.ver); memset(&GA.vk, 0, sizeof GA.vk);
     GA.cd.header.type = FFX_API_CREATE_CONTEXT_DESC_TYPE_FRAMEGENERATION; GA.cd.header.pNext = &GA.ver.header;
@@ -193,7 +196,7 @@ static void fga_prepare(VTex *vd, int w, int h, int reset) {
     cf.header.type = FFX_API_CONFIGURE_DESC_TYPE_FRAMEGENERATION; cf.frameGenerationEnabled = true;      /* no swapchain, no callbacks: the dispatch below is ours */
     cf.flags = FFX_FRAMEGENERATION_FLAG_NO_SWAPCHAIN_CONTEXT_NOTIFY;      /* (without it AMD's 3.1.6 refuses the setup with result 3: it looks for its swapchain context) */
     cf.generationRect.width = GA.dw; cf.generationRect.height = GA.dh; cf.frameID = G.id;
-    if (fg_hud_on() && G.hud.vt && G.hud.vt->fmt == GA.fmt) { cf.HUDLessColor = fsr4_res(G.hud.vt, FFX_API_RESOURCE_STATE_COMPUTE_READ, &bad); cf.HUDLessColor.description.usage &= ~(uint32_t)FFX_API_RESOURCE_USAGE_UAV; }      /* the image is ours for good; its picture of this frame is copied before AMD's pass reads it (fg_draw, fg_make) */
+    if (fg_hud_on() && G.hud.vt && G.fmt == GA.fmt) { cf.HUDLessColor = fsr4_res(G.hud.vt, FFX_API_RESOURCE_STATE_COMPUTE_READ, &bad); cf.HUDLessColor.description.usage &= ~(uint32_t)FFX_API_RESOURCE_USAGE_UAV; }      /* the image is ours for good; its picture of this frame is copied before AMD's pass reads it (fg_draw, fg_make) */
     ffxReturnCode_t r = A4.configure(&GA.c, &cf.header);
     if (r != FFX_API_RETURN_OK) { fga_off("AMD's frame generation took no setup without its swapchain", r); return; }
     struct ffxDispatchDescFrameGenerationPrepareV2 p; memset(&p, 0, sizeof p);
@@ -226,8 +229,10 @@ static int fga_run(VTex *vt, VTex *out, int reset) {
      * values, not encoded (far too dark on an Intel Arc in Hotel Luigi). So it writes into G.lin, an image made UNORM, and a
      * blit from there into the sRGB `out` encodes them. */
     VTex *dst = G.lin.vt ? G.lin.vt : out;
-    vt_layout(vt, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL); vt_layout(dst, VK_IMAGE_LAYOUT_GENERAL); vt_layout(G.hud.vt, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-    d.presentColor = fsr4_res(vt, FFX_API_RESOURCE_STATE_COMPUTE_READ, &bad); d.presentColor.description.usage &= ~(uint32_t)FFX_API_RESOURCE_USAGE_UAV;
+    VTex *src = vt->gfmt && G.bb.vt ? G.bb.vt : vt;      /* [witchtime] from Moon River #152: a 16-bit frame as its RGBA16F copy */
+    if (src != vt) fg_copy(vt, src);
+    vt_layout(src, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL); vt_layout(dst, VK_IMAGE_LAYOUT_GENERAL); vt_layout(G.hud.vt, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    d.presentColor = fsr4_res(src, FFX_API_RESOURCE_STATE_COMPUTE_READ, &bad); d.presentColor.description.usage &= ~(uint32_t)FFX_API_RESOURCE_USAGE_UAV;
     d.outputs[0] = fsr4_res(dst, FFX_API_RESOURCE_STATE_UNORDERED_ACCESS, &bad); d.outputs[0].description.usage |= FFX_API_RESOURCE_USAGE_RENDERTARGET;
     d.numGeneratedFrames = 1; d.reset = reset != 0; d.backbufferTransferFunction = FFX_API_BACKBUFFER_TRANSFER_FUNCTION_SRGB; d.minMaxLuminance[1] = 200.0f;
     d.generationRect.width = vt->w; d.generationRect.height = vt->h; d.frameID = G.id;
@@ -290,18 +295,19 @@ static int fgd_run(Tex *t, VTex *vt, VTex *out, int reset) {
         ngx_set_u(GD.par, "CreationNodeMask", 1); ngx_set_u(GD.par, "VisibilityNodeMask", 1);
         ngx_set_u(GD.par, "Width", (unsigned)vt->w); ngx_set_u(GD.par, "Height", (unsigned)vt->h);
         ngx_set_u(GD.par, "DLSSG.Width", (unsigned)vt->w); ngx_set_u(GD.par, "DLSSG.Height", (unsigned)vt->h);
-        ngx_set_u(GD.par, "DLSSG.BackbufferFormat", (unsigned)(G.ufmt ? G.ufmt : vt->fmt));      /* (the UNORM views of fg_make's images for an sRGB window texture) */
+        ngx_set_u(GD.par, "DLSSG.BackbufferFormat", (unsigned)(G.ufmt ? G.ufmt : out->fmt));      /* (the UNORM views of fg_make's images for an sRGB window texture; from Moon River #152: RGBA16F for a 16-bit one) */
         rc_flush();
         NgxResult r = DL.create1(V.device, R.cmd, 11, GD.par, &GD.h);      /* feature 11: frame generation */
         if (r != 1 || !GD.h) { GD.h = NULL; fgd_off("the frame generation feature was not created (RTX 40 or newer, and a driver that has it)", r); return 0; }
         GD.w = vt->w; GD.h_ = vt->h; GD.fmt = vt->fmt; reset = 1;
         printf("nvn_vk_fg: DLSS frame generation feature made for %dx%d (Vulkan format %d)\n", vt->w, vt->h, (int)vt->fmt);
     }
-    if (G.ufmt) fg_copy(vt, G.bb.vt);              /* the frame as an image with a UNORM view (fg_make) */
+    int bb = G.ufmt || (vt->gfmt && G.bb.vt);      /* [witchtime] from Moon River #152: a 16-bit frame as its RGBA16F copy */
+    if (bb) fg_copy(vt, G.bb.vt);                  /* the frame as an image with a UNORM view (fg_make) */
     EView e;
     eview_of(t, vt, NULL, &e); e.lvl0 = 0; e.nlvl = 1; e.dsmode = 0; e.swz[0] = 2; e.swz[1] = 3; e.swz[2] = 4; e.swz[3] = 5;
     VkImageView bview = vt_view(vt, &e, DIM_2D, 0);
-    vt_layout(G.ufmt ? G.bb.vt : vt, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL); vt_layout(vd, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    vt_layout(bb ? G.bb.vt : vt, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL); vt_layout(vd, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     vt_layout(mv, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL); vt_layout(out, VK_IMAGE_LAYOUT_GENERAL);
     NgxRes rb, rd, rm, ro, rh;
     memset(&rb, 0, sizeof rb);
@@ -309,7 +315,7 @@ static int fgd_run(Tex *t, VTex *vt, VTex *out, int reset) {
     rd = rm = ro = rh = rb;
     vt_layout(G.hud.vt, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     rh.view = G.ufmt ? G.hud_u : G.hud.lvl[0]; rh.image = G.hud.vt->img; rh.format = G.ufmt ? G.ufmt : G.hud.vt->fmt; rh.width = (unsigned)G.hud.vt->w; rh.height = (unsigned)G.hud.vt->h;
-    if (G.ufmt) { rb.view = G.bb_u; rb.image = G.bb.vt->img; rb.format = G.ufmt; } else { rb.view = bview; rb.image = vt->img; rb.format = vt->fmt; } rb.width = (unsigned)vt->w; rb.height = (unsigned)vt->h;
+    if (bb) { rb.view = G.ufmt ? G.bb_u : G.bb.lvl[0]; rb.image = G.bb.vt->img; rb.format = G.ufmt ? G.ufmt : G.bb.vt->fmt; } else { rb.view = bview; rb.image = vt->img; rb.format = vt->fmt; } rb.width = (unsigned)vt->w; rb.height = (unsigned)vt->h;
     rd.view = F.depth_view; rd.image = vd->img; rd.format = vd->fmt; rd.width = (unsigned)vd->w; rd.height = (unsigned)vd->h; rd.range.aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT;
     rm.view = F.img[FI_MV].lvl[0]; rm.image = mv->img; rm.format = mv->fmt; rm.width = (unsigned)mv->w; rm.height = (unsigned)mv->h;
     ro.view = G.ufmt ? G.out_u : G.out.lvl[0]; ro.image = out->img; ro.format = G.ufmt ? G.ufmt : out->fmt; ro.width = (unsigned)out->w; ro.height = (unsigned)out->h; ro.rw = 1;
@@ -800,11 +806,12 @@ static VTex *fg_make(Tex *t, VTex *vt, LONG64 now) {
          * pass: into an image without storage it wrote nothing (black pictures, RTX 5070 Ti in Hotel Luigi). So with such a
          * format the pictures it reads and writes are images of ours that also have UNORM storage views (the same bits: it
          * works on the encoded values, as on a game's UNORM swapchain), and the frame itself goes in as a copy (bb). */
-        VkFormat uf = fsr_unorm_of(vt->fmt);
+        VkFormat uf = fsr_unorm_of(vt->fmt), pf = vt->gfmt ? VK_FORMAT_R16G16B16A16_SFLOAT : vt->fmt;      /* pf: the pictures' ([witchtime] from Moon River #152: RGBA16F for a 16-bit window texture) */
         int ustore = uf && fmt_supported(uf, VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT), mut = !fmt_supported(vt->fmt, VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT) && ustore ? 4 : 0;
-        fsr_img(&G.hud, vt->fmt, vt->w, vt->h, 1, mut); G.hud.vt->layout = VK_IMAGE_LAYOUT_GENERAL; G.hud_frame = 0;
-        fsr_img(&G.out, vt->fmt, vt->w, vt->h, 1, 2 | mut | (fmt_supported(vt->fmt, VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT) ? 1 : 0));
+        fsr_img(&G.hud, pf, vt->w, vt->h, 1, mut); G.hud.vt->layout = VK_IMAGE_LAYOUT_GENERAL; G.hud_frame = 0;
+        fsr_img(&G.out, pf, vt->w, vt->h, 1, 2 | mut | (fmt_supported(pf, VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT) ? 1 : 0));
         G.out.vt->layout = VK_IMAGE_LAYOUT_GENERAL;
+        if (pf != vt->fmt) { fsr_img(&G.bb, pf, vt->w, vt->h, 1, 0); G.bb.vt->layout = VK_IMAGE_LAYOUT_GENERAL; }
         if (mut) {
             fsr_img(&G.bb, vt->fmt, vt->w, vt->h, 1, mut); G.bb.vt->layout = VK_IMAGE_LAYOUT_GENERAL;
             G.out_u = fsr_unorm_view(G.out.vt); G.hud_u = fsr_unorm_view(G.hud.vt); G.bb_u = fsr_unorm_view(G.bb.vt); G.ufmt = uf;
@@ -813,7 +820,7 @@ static VTex *fg_make(Tex *t, VTex *vt, LONG64 now) {
         G.out.vt->storage &= 1;                     /* (VTex.storage as fsr4_res reads it: made with storage usage) */
         if (ustore) { fsr_img(&G.lin, uf, vt->w, vt->h, 1, 3); G.lin.vt->layout = VK_IMAGE_LAYOUT_GENERAL; G.lin.vt->storage &= 1; }      /* fga_run */
         G.w = vt->w; G.h = vt->h; G.fmt = vt->fmt; G.last = 0;
-        printf("nvn_vk_fg: frame generation (%s): pictures of %dx%d, Vulkan format %d, present mode %s\n", mode == FG_FSR ? "fsr" : mode == FG_DLSS ? "dlss" : mode == FG_WARP ? "warp" : "test", vt->w, vt->h, (int)vt->fmt, V.mode >= 0 && V.mode < 4 ? k_mode[V.mode] : "?");
+        printf("nvn_vk_fg: frame generation (%s): pictures of %dx%d, Vulkan format %d, present mode %s\n", mode == FG_FSR ? "fsr" : mode == FG_DLSS ? "dlss" : mode == FG_WARP ? "warp" : "test", vt->w, vt->h, (int)pf, V.mode >= 0 && V.mode < 4 ? k_mode[V.mode] : "?");
     }
     if (need_up && !fg_up) { fg_say(0, "it needs a temporal upscaler mode (FSR 3, DLSS, FSR 4, XeSS or TAA — not off or FSR 1): the motion vectors come from there"); return NULL; }
     if (mode != FG_TEST && G.scene_frame != F.frame - 1) return NULL;      /* fsr_run did not run in this frame: a menu or a movie (F.frame was counted on by fsr_present) */

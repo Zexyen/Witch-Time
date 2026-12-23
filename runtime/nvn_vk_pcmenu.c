@@ -267,6 +267,18 @@ static void pcm_tex_upload(PcmTex *t, VkBuffer buf, uint64_t off) {      /* the 
     }
     t->ready = 1;
 }
+/* [witchtime] from Moon River #152: the picture is 16 bits (color_depth = 16): the 8-bit canvas and staging go over it and back by
+ * blits (a copy needs texels of one size) */
+static int pcm_tgt16(VkImage tgt) { return tgt == g_hdr.img && g_hdr.fmt == VK_FORMAT_R16G16B16A16_UNORM; }
+static void pcm_copy(VkImage src, VkImage dst, const VkImageCopy *ic, int blit) {      /* both in TRANSFER_SRC / TRANSFER_DST */
+    if (!blit) { vkCmdCopyImage(R.cmd, src, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, ic); return; }
+    VkImageBlit b;
+    memset(&b, 0, sizeof b);
+    b.srcSubresource = ic->srcSubresource; b.dstSubresource = ic->dstSubresource;
+    b.srcOffsets[0] = ic->srcOffset; b.srcOffsets[1].x = ic->srcOffset.x + (int32_t)ic->extent.width; b.srcOffsets[1].y = ic->srcOffset.y + (int32_t)ic->extent.height; b.srcOffsets[1].z = 1;
+    b.dstOffsets[0] = ic->dstOffset; b.dstOffsets[1].x = ic->dstOffset.x + (int32_t)ic->extent.width; b.dstOffsets[1].y = ic->dstOffset.y + (int32_t)ic->extent.height; b.dstOffsets[1].z = 1;
+    vkCmdBlitImage(R.cmd, src, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &b, VK_FILTER_NEAREST);
+}
 /* the panel composed on the canvas and copied over the picture at r (in the present's commands, tgt in TRANSFER_DST) */
 static void pcm_gpu_draw(VkImage tgt, const int r[4]) {
     PcmStg *st = &g_pcm.stg[g_pcm.cur];
@@ -293,7 +305,7 @@ static void pcm_gpu_draw(VkImage tgt, const int r[4]) {
         xfer_wait();                               /* after the blit of the game's picture */
         image_barrier(tgt, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
         ic.srcOffset.x = r[0]; ic.srcOffset.y = r[1];
-        vkCmdCopyImage(R.cmd, tgt, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, g_gpu.canvas, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &ic);
+        pcm_copy(tgt, g_gpu.canvas, &ic, pcm_tgt16(tgt));
         image_barrier(tgt, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
         ic.srcOffset.x = ic.srcOffset.y = 0;
     } else vkCmdCopyBufferToImage(R.cmd, st->buf, g_gpu.canvas, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &c);      /* the ground */
@@ -337,7 +349,7 @@ static void pcm_gpu_draw(VkImage tgt, const int r[4]) {
     image_barrier(g_gpu.canvas, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
     ic.dstOffset.x = r[0]; ic.dstOffset.y = r[1];
     xfer_wait();                                   /* over the blit of the game's picture */
-    vkCmdCopyImage(R.cmd, g_gpu.canvas, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, tgt, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &ic);
+    pcm_copy(g_gpu.canvas, tgt, &ic, pcm_tgt16(tgt));
 }
 static void pcm_shot_write(void) {                 /* the picture copied by the last present (the GPU has finished: cmd_wait_all) */
     if (g_pcm_shot.pending != 1) return;           /* (-1: a picture asked for, not yet copied by a present) */
@@ -422,12 +434,23 @@ static void pcm_vk_draw(VkImage tgt) {
     else {
         PcmStg *st = &g_pcm.stg[g_pcm.cur];
         xfer_wait();                               /* over the blit of the game's picture */
-        vkCmdCopyBufferToImage(R.cmd, st->buf, tgt, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &c);
+        if (pcm_tgt16(tgt)) {                      /* [witchtime] from Moon River #152: through an 8-bit image of the panel's size; shortcut: one a frame (the perf overlay), keep one if it shows in a profile */
+            VTex *tmp = tmp_color_image(VK_FORMAT_B8G8R8A8_UNORM, 4, r[2], r[3]);
+            VkImageCopy ic;
+            memset(&ic, 0, sizeof ic);
+            ic.srcSubresource = c.imageSubresource; ic.dstSubresource = c.imageSubresource; ic.dstOffset = c.imageOffset; ic.extent = c.imageExtent;
+            c.imageOffset.x = c.imageOffset.y = 0;
+            vt_layout(tmp, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+            vkCmdCopyBufferToImage(R.cmd, st->buf, tmp->img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &c);
+            vt_layout(tmp, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+            pcm_copy(tmp->img, tgt, &ic, 1);
+            c.imageOffset = ic.dstOffset;
+        } else vkCmdCopyBufferToImage(R.cmd, st->buf, tgt, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &c);
         st->serial = pcm_cmd_serial();
     }
     if (g_pcm_shot.pending == -1 && pcmenu_settled()) {      /* (the menu: once it has opened, not its slide's first frame) */
         g_pcm_shot.pending = 0;
-        if (V.hdr || !g_sc_src) { if (!g_pcm_shot.said++) printf("pcmenu: WT_PCMENU_SHOT: the swapchain images cannot be read (no TRANSFER_SRC, or HDR): no picture\n"); return; }
+        if (V.hdr || !g_sc_src || pcm_tgt16(tgt)) { if (!g_pcm_shot.said++) printf("pcmenu: WT_PCMENU_SHOT: the swapchain images cannot be read (no TRANSFER_SRC, HDR or a 16-bit picture): no picture\n"); return; }
         uint64_t need = (uint64_t)W * H * 4;
         if (need > g_pcm_shot.size) {
             if (g_pcm_shot.buf) { vkDestroyBuffer(V.device, g_pcm_shot.buf, NULL); vmem_free(g_pcm_shot.mem); }
