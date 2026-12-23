@@ -866,7 +866,8 @@ static void keep_movie_flag(Ctx *c) {
 }
 /* [witchtime] issue 86: model_lod = highest. 7100bd563c picks a mesh's level into *x1 (-2 none, -1 hidden, 0 finest): every
  * multi-level mesh stays at 0, also past its last distance, so the far ones stay drawn. Meshes with one level keep their
- * distance cut, as with the Switch "Increased LOD" mod (mov w8, #0 at 7100bd5b2c), which runs after that cut. */
+ * distance cut, as with the Switch "Increased LOD" mod (mov w8, #0 at 7100bd5b2c), which runs after that cut. In cutscenes
+ * the game picks LODE (level 5, *(x0 + 0x1c); 0 = none), the finest of all, where a mesh has it: that one stays (issue 443). */
 __declspec(dllexport) volatile int game_model_lod;         /* 0 = not read yet, 1 the game's, 2 highest; the PC menu (pcmenu.c) changes it */
 B3_FN void f_7100bd563c(Ctx *c);
 static int model_lod_highest(void) {
@@ -874,11 +875,12 @@ static int model_lod_highest(void) {
     return game_model_lod == 2;
 }
 void h_model_lod(Ctx *c) {
-    int32_t last, *out = (int32_t *)(uintptr_t)c->x[1];
+    int32_t last, lode, *out = (int32_t *)(uintptr_t)c->x[1];
     memcpy(&last, (void *)(uintptr_t)(c->x[0] + 0x14), 4);
+    memcpy(&lode, (void *)(uintptr_t)(c->x[0] + 0x1c), 4);
     int levels = (int32_t)c->x[2] < last ? (int32_t)c->x[2] : last;      /* the last level this call may pick */
     f_7100bd563c(c);
-    if (model_lod_highest() && (*out > 0 || (*out == -1 && levels > 0))) *out = 0;
+    if (model_lod_highest() && ((*out > 0 && *out != lode) || (*out == -1 && levels > 0))) *out = 0;
 }
 /* [witchtime] issue 434: effects = reduced. Every effect start comes through 7100b90780 (x0 {u32 kind, u32 object},
  * w1 number; 0 back = no such effect, which callers take): kind 1 is the common file, kind 2 an object's, the object's
