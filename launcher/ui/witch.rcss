@@ -149,7 +149,56 @@ body {
 .mi.fail .num, .mi.fail .sub { color: #ffb3bd; }
 
 /* ---- the title ---- */
-.logo { left: 30dp; top: 84dp; width: 416dp; height: 103.5dp; }
+/* The logo in parts, all from logo.bmp: the word (docs/images/witch-time-logo-dark.svg) without its hat, clock hands and
+ * broken pieces on top, those and the letters in pink under it. At rest they make the finished logo. Once a start (.intro,
+ * App::intro) the C is whole, breaks at 27 %, and its pieces, the hat, the clock and a pink wave through the letters slow to
+ * a stop: Witch Time. */
+.logo { left: 30dp; top: 84dp; width: 416dp; height: 103dp; }
+.logo img { position: absolute; }
+.logo .word { left: 0; top: 0; width: 416dp; height: 103dp; }
+.logo .hatglow { left: 135dp; top: 4dp; width: 49dp; height: 54dp; transform-origin: 23.7dp 40.9dp; }
+.logo .w { left: 9dp; top: 43dp; width: 68dp; height: 51dp; }
+.logo .i1 { left: 79dp; top: 43dp; width: 18dp; height: 48dp; }
+.logo .t1 { left: 100dp; top: 43dp; width: 36dp; height: 48dp; }
+.logo .h { left: 195dp; top: 43dp; width: 44dp; height: 48dp; }
+.logo .t2 { left: 253dp; top: 43dp; width: 35dp; height: 48dp; }
+.logo .i2 { left: 292dp; top: 43dp; width: 17dp; height: 48dp; }
+.logo .m { left: 312dp; top: 43dp; width: 57dp; height: 51dp; }
+.logo .e { left: 373dp; top: 43dp; width: 34dp; height: 48dp; }
+.logo .whole { left: 178dp; top: 42dp; width: 12dp; height: 33dp; }
+.logo .s1 { left: 177dp; top: 46dp; width: 11dp; height: 12dp; transform-origin: 5.6dp 5.4dp; }
+.logo .s2 { left: 181dp; top: 53dp; width: 13dp; height: 11dp; transform-origin: 8.6dp 5.6dp; }
+.logo .s3 { left: 182dp; top: 63dp; width: 11dp; height: 10dp; transform-origin: 7.1dp 5.2dp; }
+.logo .minute { left: 161dp; top: 52dp; width: 7dp; height: 18dp; transform-origin: 3.3dp 15.1dp; }
+.logo .hour { left: 161dp; top: 64dp; width: 13dp; height: 10dp; transform-origin: 3.3dp 3.1dp; }
+.logo .hub { left: 162dp; top: 65dp; width: 5dp; height: 4dp; }
+.logo .hat { left: 137dp; top: 9dp; width: 45dp; height: 45dp; transform-origin: 21.7dp 35.9dp; }
+.logo .lit { opacity: 0; }
+.logo .whole { visibility: hidden; }
+@keyframes logo-whole { 0% { visibility: visible; } 27% { visibility: visible; } 27.1% { visibility: hidden; } 100% { visibility: hidden; } }
+@keyframes logo-s1 { 0% { visibility: hidden; transform: translate(-0.9dp, 1.9dp) rotate(8deg) scale(1.163); } 27% { visibility: hidden; transform: translate(-0.9dp, 1.9dp) rotate(8deg) scale(1.163); } 100% { visibility: visible; transform: translate(0dp, 0dp) rotate(0deg) scale(1); } }
+@keyframes logo-s2 { 0% { visibility: hidden; transform: translate(-4.6dp, 1.6dp) rotate(-12deg) scale(1.042); } 27% { visibility: hidden; transform: translate(-4.6dp, 1.6dp) rotate(-12deg) scale(1.042); } 100% { visibility: visible; transform: translate(0dp, 0dp) rotate(0deg) scale(1); } }
+@keyframes logo-s3 { 0% { visibility: hidden; transform: translate(-2.5dp, -0.5dp) rotate(8deg) scale(1.053); } 27% { visibility: hidden; transform: translate(-2.5dp, -0.5dp) rotate(8deg) scale(1.053); } 100% { visibility: visible; transform: translate(0dp, 0dp) rotate(0deg) scale(1); } }
+@keyframes logo-minute { 0% { transform: rotate(-300deg); } 27% { transform: rotate(-60deg); } 33% { transform: rotate(-28deg); } 41% { transform: rotate(-11deg); } 51% { transform: rotate(-3deg); } 62% { transform: rotate(0deg); } 100% { transform: rotate(0deg); } }
+@keyframes logo-hour { 0% { transform: rotate(-25deg); } 27% { transform: rotate(-5deg); } 33% { transform: rotate(-2.33333deg); } 41% { transform: rotate(-0.916667deg); } 51% { transform: rotate(-0.25deg); } 62% { transform: rotate(0deg); } 100% { transform: rotate(0deg); } }
+@keyframes logo-hat { 0% { transform: translate(0dp, 0dp) rotate(0deg); } 27% { transform: translate(0dp, 0dp) rotate(0deg); } 35% { transform: translate(-1.5dp, -9dp) rotate(-7deg); } 92% { transform: translate(0dp, 0dp) rotate(0deg); } 100% { transform: translate(0dp, 0dp) rotate(0deg); } }
+@keyframes logo-lit1 { 0% { opacity: 0; } 27% { opacity: 0; } 30% { opacity: 1; } 42% { opacity: 0; } 100% { opacity: 0; } }
+@keyframes logo-lit2 { 0% { opacity: 0; } 28.5% { opacity: 0; } 33% { opacity: 1; } 48% { opacity: 0; } 100% { opacity: 0; } }
+@keyframes logo-lit3 { 0% { opacity: 0; } 31% { opacity: 0; } 37% { opacity: 1; } 56% { opacity: 0; } 100% { opacity: 0; } }
+@keyframes logo-lit4 { 0% { opacity: 0; } 35% { opacity: 0; } 43% { opacity: 1; } 66% { opacity: 0; } 100% { opacity: 0; } }
+@keyframes logo-lit5 { 0% { opacity: 0; } 41% { opacity: 0; } 51% { opacity: 1; } 78% { opacity: 0; } 100% { opacity: 0; } }
+.logo.intro .whole { animation: 3.4s logo-whole; }
+.logo.intro .s1 { animation: 3.4s exponential-out logo-s1; }
+.logo.intro .s2 { animation: 3.4s exponential-out logo-s2; }
+.logo.intro .s3 { animation: 3.4s exponential-out logo-s3; }
+.logo.intro .minute { animation: 3.4s logo-minute; }
+.logo.intro .hour { animation: 3.4s logo-hour; }
+.logo.intro .hat, .logo.intro .hatglow { animation: 3.4s quadratic-in-out logo-hat; }
+.logo.intro .lit1 { animation: 3.4s logo-lit1; }
+.logo.intro .lit2 { animation: 3.4s logo-lit2; }
+.logo.intro .lit3 { animation: 3.4s logo-lit3; }
+.logo.intro .lit4 { animation: 3.4s logo-lit4; }
+.logo.intro .lit5 { animation: 3.4s logo-lit5; }
 .title .wheel { left: 600dp; top: 40dp; }
 
 /* ---- the build screen ---- */
