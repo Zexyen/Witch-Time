@@ -1168,11 +1168,11 @@ static void gpl_destroy(void) {
 static void gpl_opt_push(struct Pipe *p);          /* g_sh_lock held (defined after the job queue) */
 static LONG64 g_gpl_opt_q, g_gpl_opt_n, g_gpl_opt_tk;
 static int g_m4_quit;
-/* MEASURED (runs s9g3n1 / s9g3i1 against s9g2n1 / s9g2i1, first runs): OFF by default. It cost 195 s (NVIDIA) and 304 s
+/* MEASURED (runs s9g3n1 / s9g3i1 against s9g2n1 / s9g2i1, first runs): OFF by default, except on AMD's LLPC driver (issue 444). It cost 195 s (NVIDIA) and 304 s
  * (Intel) of worker time in one run, the GPU time per fight frame did not change (NVIDIA 3.23 against 3.34 ms, Intel 8.60
  * against 8.80) and the holds went UP (16 / 744 ms against 13 / 732 ms; Intel 53 / 2,055 ms against 37 / 1,199 ms). A second
  * run has the normal GPU time without it (s9g2n2: 1.59 ms), so the higher first-run number is not the missing optimisation. */
-static int gpl_opt_on(void) { static int on = -1; if (on < 0) on = getenv("WT_VK_GPL_OPT") && atoi(getenv("WT_VK_GPL_OPT")); return on; }
+static int gpl_opt_on(void) { return D.gpl_opt; }
 /* [issue 368] a pipeline's name in the driver_faults file, the same in every run: its stages' variants and its key without the
  * run's stage numbers; how: 0 whole, 1 a link of stage libraries, 2 a link of a pair library, 3 gpl_optimise */
 static uint64_t pipe_cpf_key(const Pipe *p, int how) {
@@ -3580,6 +3580,7 @@ static void prep_marker_fmt(char *out, size_t n, int rs) {
     char kv[16] = "";
     if (VK_KEYS_VERSION > 1) snprintf(kv, sizeof kv, "_k%d", VK_KEYS_VERSION);
     if (D.seq_all && V.props.vendorID == 0x1002) snprintf(kv + strlen(kv), sizeof kv - strlen(kv), "_sa%d", D.seq_all);      /* Polaris / Vega on Windows: other fragment stages, prepared again */
+    if (D.gpl_opt) snprintf(kv + strlen(kv), sizeof kv - strlen(kv), "_opt");      /* issue 444: stage libraries that keep their optimisation information are other cache entries */
     snprintf(out, n, "%s/prepared_v%u_%s%s%s_s%d_%s_%04x_%04x_%08x.txt", vkc_dir(), MX_VK_VERSION, noearly_ahead() ? "int2ne" : "int2", prep_pairs_on() ? "p" : "" /* dat_pairs: a PC prepared without the pairs prepares once more (mostly record and cache hits) */, kv, rs ? 4 : 0 /* s4: issue 126, "rs3" (the dither's fetch in mx_tf); s1: v0.5.1 and v0.5.2 prepared the unscaled fragment stages; s2: their scaled stages were "rs1", these are "rs2" (mx_fcs_y): those players prepare once more */, D.has_gpl && gpl_sep() ? (!D.has_eds3 ? "lib_noeds3" : !D.dyn_a2c ? "lib_sa2c" : "lib") : "nolib" /* a pass without libraries (WT_VK_PREP=1, run s10n0) or with another dynamic-state set must not make a later run skip its own */, (unsigned)V.props.vendorID, (unsigned)V.props.deviceID, (unsigned)V.props.driverVersion);
 }
 static void prep_start(void) {

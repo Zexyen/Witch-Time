@@ -108,6 +108,11 @@ Alpha to coverage is dynamic state too (extended dynamic state 3), except on AMD
 RX 580: a dithered, washed-out world without Bayonetta's body), so there it is part of the pipeline key. `WT_VK_DYN_A2C=0 / 1`
 forces either way on whole pipelines (`WT_VK_GPL=0`); `WT_VK_TEST` bit 1024 (test) applies it to every draw, as that driver does.
 
+AMD's LLPC driver on Windows writes the colour of discarded pixels from a pipeline that is linked from libraries without
+link-time optimisation (GPUOpen-Drivers/AMD-Gfx-Drivers#126; issue 444, an RX 7900 XTX: neon blocks along edges). There the
+workers link every such pipeline again with optimisation and exchange it (`WT_VK_GPL_OPT=0 / 1` forces either way); a pipeline
+can still show the blocks until its exchange.
+
 ### Game runs of 2026-10-24 (the list above, validated)
 
 Run: from the save, `WT_PRESS=Z,25,3` (A every 3 s), Vulkan back end, no `WT_VK_MISSING`. What renders now (pictures of
