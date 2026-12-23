@@ -787,7 +787,7 @@ static volatile LONG g_in_fight;
  * The same split for creations on the render thread in a fight frame ("f"), with the time of the misses. Line
  * "nvn_vk_feedback:" at exit; with WT_VK_HOLDLOG=1 one line "nvn_vk_first:" per creation at a draw in a fight frame. */
 typedef struct { uint32_t flags; uint64_t duration; } FbRec;
-typedef struct { VkStructureType sType; const void *pNext; FbRec *pPipelineCreationFeedback; uint32_t pipelineStageCreationFeedbackCount; FbRec *pPipelineStageCreationFeedbacks; } FbInfo;
+typedef struct { VkStructureType sType; const void *pNext; FbRec *pPipelineCreationFeedback; uint32_t pipelineStageCreationFeedbackCount; FbRec *pPipelineStageCreationFeedbacks; } FbInfo;      /* [issue 448] always one record per stage: AMD's drivers of 2022 (seen: 22.6.1, 2.0.226) write them without looking at the count, so 0 / NULL is a fault in every pipeline */
 static volatile LONG64 g_pc_dirty, g_pc_dirty_saved;      /* session 14: creations the driver's cache did not answer (stage libraries by feedback; the rest by pc_dirty_note), and the count at the last read-out */
 static void pc_dirty_time(LONG64 t0) { LARGE_INTEGER fq; QueryPerformanceFrequency(&fq); if ((tk() - t0) * 1000 > 3 * fq.QuadPart) InterlockedIncrement64(&g_pc_dirty); }
 /* [issue 368] after a creation that succeeded: was it compiled rather than found in the pipeline cache? The driver's feedback
@@ -930,8 +930,8 @@ static PairLib *pairlib_ensure(VStage *vs, VStage *fs, int samples, int sshade, 
     static volatile LONG nfail;
     uint64_t ck[3] = {vs->h, fs ? fs->h : 0, (uint64_t)(samples * 131 + sshade)};      /* [issue 368] its name in the driver_faults file */
     uint64_t lk = fnv(0xcbf29ce484222325ULL, ck, sizeof ck);
-    FbRec fb = {0, 0};
-    FbInfo fbi = {(VkStructureType)1000192000, NULL, &fb, 0, NULL};
+    FbRec fb = {0, 0}, fb_st[2] = {{0, 0}};
+    FbInfo fbi = {(VkStructureType)1000192000, NULL, &fb, gi.stageCount, fb_st};
     ri.pNext = &fbi;
     LONG64 t_mk = tk();
     VkResult r = fail_test("WT_VK_FAILLIB", &nfail) ? VK_ERROR_INITIALIZATION_FAILED : cpf_make(1, lk, &gi, &l->lib);
@@ -1356,8 +1356,8 @@ whole:;
     gi.stageCount = nst; gi.pStages = st; gi.pTessellationState = p->tcs ? &ts : NULL; gi.pInputAssemblyState = &ia; gi.pViewportState = &vp; gi.pRasterizationState = &rs; gi.pMultisampleState = &ms;
     gi.pDepthStencilState = &ds; gi.pColorBlendState = &cb; gi.pDynamicState = &dy; gi.layout = p->layout;
     if (!D.has_vids) gi.pVertexInputState = &vi;
-    FbRec fb = {0, 0};
-    FbInfo fbi = {(VkStructureType)1000192000, gi.pNext, &fb, 0, NULL};
+    FbRec fb = {0, 0}, fb_st[4] = {{0, 0}};
+    FbInfo fbi = {(VkStructureType)1000192000, gi.pNext, &fb, nst, fb_st};
     gi.pNext = &fbi;
     static volatile LONG nfail;
     uint64_t pk = pipe_cpf_key(p, 0), sk = fs ? fs->h : vs->h;      /* [issue 368] a fault here is put on the stage too: its other pipelines are not asked again in this run */
@@ -1788,7 +1788,8 @@ static void cpf_hook(unsigned long code, const char *what) {
     CPF_LONGJMP();
 }
 static void cpf_load(void) {                       /* at device creation, before the workers */
-    snprintf(g_cpf_path, sizeof g_cpf_path, "%s/driver_faults_%04x_%04x_%08x.txt", vkc_dir(), (unsigned)V.props.vendorID, (unsigned)V.props.deviceID, (unsigned)V.props.driverVersion);
+    /* [issue 448] AMD: a new name, as v0.24.0 to v1.2.0 listed every pipeline of its 2022 drivers for a fault of the runtime's own making */
+    snprintf(g_cpf_path, sizeof g_cpf_path, "%s/driver_faults%s_%04x_%04x_%08x.txt", vkc_dir(), V.props.vendorID == 0x1002 ? "2" : "", (unsigned)V.props.vendorID, (unsigned)V.props.deviceID, (unsigned)V.props.driverVersion);
     FILE *f = fopen(g_cpf_path, "r");
     char line[64];
     while (f && fgets(line, sizeof line, f)) {
