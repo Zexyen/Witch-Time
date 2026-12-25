@@ -109,3 +109,13 @@
 # was near 1 only because most visits add 0), 7100316084 (a ring index), 710098967c / 7100988274 / 71007f2968 (list
 # counts), 7100c62330 (an effect emitter's interval in frames: twice the emissions a second at 120), 7100c8a290 (a fade of
 # 0.004 a frame), 710009a630 and 7100c84cd0 (up-counters, no reader found), and the engine's waits and handle counts.
+# The combo points (issue 461): the combo tick 0x710079f434 counts down how long each row stays (three rows before the
+# points start, three after), and the combo ends and is paid out when no row is left. At 144 it ended after 0.42 of the
+# time, so hits that link at 60 did not. The manager's float at +760 takes the step already; 710079f494 (int, +788) was
+# never seen above 0: not listed.
+710079f564 float countdown -1.0 a frame: the first row  [x19 + 20]
+710079f674 float countdown -1.0 a frame: the second row  [x19 + 140]
+710079f780 float countdown -1.0 a frame: the third row  [x19 + 260]
+710079f89c float countdown -1.0 a frame: the second set's first row  [x19 + 380]
+710079f8d8 float countdown -1.0 a frame: the second set's second row  [x19 + 500]
+710079f914 float countdown -1.0 a frame: the second set's third row  [x19 + 620]
