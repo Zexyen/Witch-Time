@@ -880,6 +880,25 @@ in the game's pixels while the rest of the picture is finer:
   ratios not run with it. fs5548 still takes 2x2 texels of the scaled depth for each kept texel (the light tiles and the fog
   march read that). A scene copy of a third by a half (453x384) stays at the game's size.
 
+## Ambient occlusion (2026-12-24; issue 348; from Moon River #90; off by default)
+
+`ambient_occlusion = on` (graphics.ini, the F1 panel, the launcher; `WT_AO` = 0 | 1 | show | alt wins; Vulkan): the game
+draws no ambient occlusion (shader.dat holds an SAO chain main never names), so this is Moon River's pass
+(`runtime/nvn_vk_ao.c`): GTAO at half size from the scene's depth, two depth-aware blurs, and a depth-matched upsample
+multiplied into the opaque scene's HDR colour right before the one full-screen `FilterShaderResolveWithHalf.pso` draw
+(`stage_fx` FX_RESOLVE), so under the fog and never on transparents or the HUD. `ambient_occlusion_strength` (75 %) and
+`ambient_occlusion_radius` (1 m) apply live.
+- **Different from Moon River**: the scene here is linear HDR (B10G11R11) before exposure, so the pass writes it as an
+  `r11f_g11f_b10f` storage image (needs `shaderStorageImageExtendedFormats`; without it one log line and no AO) and the
+  curve is `pow(vis, 3.3)`, Moon River's 1.5 on a gamma picture. The noise form runs only with a temporal upscaler
+  (`fsr_temporal()`), not with FSR 1.
+- **Run** (Linux, RX 9070 XT, RADV, hidden runs through a save: the Chapter 11 cutscene and Verse 11 ride): AO in every
+  scene frame, 0 skipped; off / on pairs and the `show` view clean, no halos; compute in all 0.25 ms a frame at 900p,
+  1.41 ms at 2160p; validation layer: the same 4 known `ShaderOutputNotConsumed` warnings with AO on and off; runs with
+  FSR 3 Quality and FSR 1 Quality without errors.
+- **Not run**: Windows, NVIDIA, Intel, Steam Deck, macOS, Android; an on-foot fight; DLSS / FSR 4 / XeSS; the picture book
+  (other shaders: no resolve draw, so no AO). On in the High and Ultra graphics presets (as Moon River), off in Low and Medium; no row in the game's own Options screen.
+
 ## Level of detail (2026-10-25)
 
 - **`texture_lod_bias`** (graphics.ini; `WT_TEXTURE_LOD_BIAS`; -3 .. 3, default 0 = the game's own): added to the mip

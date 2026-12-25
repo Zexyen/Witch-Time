@@ -184,6 +184,20 @@ static const char *const k_default_ini =
 "deband = on\r\n"
 #endif
 "\r\n"
+"; ambient_occlusion = off | on      (Vulkan)\r\n"
+";   on: soft shadows where surfaces meet (corners, the ground under characters), worked out from the scene's depth;\r\n"
+";   the game has none of its own. Costs some GPU time. off: the picture as the game draws it. Applies while the game runs.\r\n"
+"ambient_occlusion = off\r\n"
+"\r\n"
+"; ambient_occlusion_strength = 25 | 50 | 75 | 100      (percent)\r\n"
+";   how dark the ambient occlusion gets: 100 is the full effect, lower is subtler. Applies while the game runs.\r\n"
+"ambient_occlusion_strength = 75\r\n"
+"\r\n"
+"; ambient_occlusion_radius = 0.25 | 0.5 | 1 | 2      (metres)\r\n"
+";   how far the ambient occlusion reaches: small keeps it to creases and contact shadows, large also darkens wide\r\n"
+";   corners and the ground around characters. Applies while the game runs.\r\n"
+"ambient_occlusion_radius = 1\r\n"
+"\r\n"
 "; color_depth = 8 | 16      (Vulkan)\r\n"
 ";   16: the window picture the game draws its scene and HUD into (and its two smaller 8-bit pictures) keeps 16 bits a\r\n"
 ";   colour instead of 8, so fog, glows and dark skies keep their fine steps; the picture is dithered once at the present\r\n"
@@ -321,16 +335,17 @@ static const char *const k_default_ini =
 "language = auto\r\n";
 
 const GfxPreset gfx_presets[GFX_PRESET_COUNT] = {      /* [witchtime] Moon River #133's, at B3's heights: 450p, 900p (its own), 1080p, 1440p */
-    {"low",    "Low",    "0.5", "off", "off", "game"},
-    {"medium", "Medium", "1.0", "off", "on",  "game"},
-    {"high",   "High",   "1.2", "2x",  "on",  "highest"},
-    {"ultra",  "Ultra",  "1.6", "4x",  "on",  "highest"},
+    {"low",    "Low",    "0.5", "off", "off", "game",    "off"},
+    {"medium", "Medium", "1.0", "off", "on",  "game",    "off"},
+    {"high",   "High",   "1.2", "2x",  "on",  "highest", "on"},
+    {"ultra",  "Ultra",  "1.6", "4x",  "on",  "highest", "on"},
 };
 int gfx_preset_match(const GfxOptions *o) {
     for (int i = 0; i < GFX_PRESET_COUNT; i++) {
         const GfxPreset *p = &gfx_presets[i];
         if (fabsf(o->scale - (float)atof(p->resolution_scale)) < 1e-4f && o->hud_upscale == atoi(p->hud_upscale) &&
-            o->no_deband == !strcmp(p->deband, "off") && o->model_lod_high == !strcmp(p->model_lod, "highest")) return i;
+            o->no_deband == !strcmp(p->deband, "off") && o->model_lod_high == !strcmp(p->model_lod, "highest") &&
+            !o->ambient_occlusion == !strcmp(p->ambient_occlusion, "off")) return i;
     }
     return -1;
 }
@@ -387,7 +402,7 @@ static BOOL CALLBACK opt_load(PINIT_ONCE once, PVOID arg, PVOID *ctx) {
 #endif
     o->bc7_textures = 1;                       /* #54: a graphics.ini from before the key */
     o->aniso = 16; o->texture_lod_bias = -1.0f;      /* [witchtime] fixed at the sharpest since 2026-11-10: no keys, no menu rows (WT_TEXTURE_LOD_BIAS still changes the bias) */
-    o->width = 1280; o->height = 720; o->scale = 1.0f; o->volume = 1.0f; o->present = 5;      /* vsync = auto when the key is missing (track V session 14) */
+    o->width = 1280; o->height = 720; o->scale = 1.0f; o->volume = 1.0f; o->ao_strength = 0.75f; o->ao_radius = 1.0f; o->present = 5;      /* vsync = auto when the key is missing (track V session 14) */
 #ifdef __ANDROID__
     o->scale = 0.8f; o->window_mode = 2;           /* [witchtime] as the ini written above */
     o->no_deband = 1;                              /* [witchtime] as the ini written above: no frame rate to spare for the pass */
@@ -428,6 +443,9 @@ static BOOL CALLBACK opt_load(PINIT_ONCE once, PVOID arg, PVOID *ctx) {
         else if (!_stricmp(key, "model_lod")) o->model_lod_high = !_stricmp(val, "highest");      /* [witchtime] issue 86 */
         else if (!_stricmp(key, "film_grain")) o->no_film_grain = !_stricmp(val, "off");      /* [witchtime] issue 86 */
         else if (!_stricmp(key, "deband")) o->no_deband = !_stricmp(val, "off");      /* [witchtime] from Moon River #75 */
+        else if (!_stricmp(key, "ambient_occlusion")) o->ambient_occlusion = !_stricmp(val, "on");      /* [witchtime] issue 348, from Moon River #90 */
+        else if (!_stricmp(key, "ambient_occlusion_strength")) { float v = (float)atof(val) / 100.0f; o->ao_strength = !(v >= 0.0f) ? 0.0f : v > 1.0f ? 1.0f : v; }      /* !(>=): a NaN too */
+        else if (!_stricmp(key, "ambient_occlusion_radius")) { float v = (float)atof(val); o->ao_radius = !(v >= 0.1f) ? 0.1f : v > 4.0f ? 4.0f : v; }
         else if (!_stricmp(key, "color_depth")) o->color_depth16 = atoi(val) == 16;      /* [witchtime] from Moon River #152 */
         else if (!_stricmp(key, "effects")) o->effects_reduced = !_stricmp(val, "reduced");      /* [witchtime] issue 434 */
         else if (!_stricmp(key, "upscaler")) o->upscaler = upscaler_of(val);      /* [witchtime] issue 118 */
@@ -530,9 +548,9 @@ static BOOL CALLBACK opt_load(PINIT_ONCE once, PVOID arg, PVOID *ctx) {
         if (o->hdr_paper_white > 0) snprintf(pw, sizeof pw, "%.0f", o->hdr_paper_white); else snprintf(pw, sizeof pw, "auto");
         printf("graphics options: hdr=%s hdr_format=%s hdr_paper_white=%s hdr_gamma=%s hdr_peak=%.0f (0 = auto)\n", k_hdr[o->hdr], o->hdr_scrgb ? "scrgb" : "hdr10", pw, o->hdr_srgb ? "srgb" : "2.2", o->hdr_peak); }
     {   static const char *const k_fg[5] = {"off", "fsr", "dlss", "warp", "test"};      /* (Moon River issue 42) a log without them could not say what was set */
-        printf("graphics options: upscaler=%s sharpness=%.0f frame_generation=%s frame_generator=%s frame_generation_hud=%s hud_upscale=%s color_depth=%d\n", k_upscaler[o->upscaler], o->sharpness * 100.0f,
+        printf("graphics options: upscaler=%s sharpness=%.0f frame_generation=%s frame_generator=%s frame_generation_hud=%s hud_upscale=%s color_depth=%d ambient_occlusion=%s (strength %.0f, radius %.2f)\n", k_upscaler[o->upscaler], o->sharpness * 100.0f,
                o->frame_gen ? "on" : "off", k_fg[o->frame_gen ? o->frame_gen : o->frame_gen_kind ? o->frame_gen_kind : 1], o->frame_gen_no_hud ? "off" : "on",
-               o->hud_upscale == 4 ? "4x" : o->hud_upscale == 2 ? "2x" : "off", o->color_depth16 ? 16 : 8); }
+               o->hud_upscale == 4 ? "4x" : o->hud_upscale == 2 ? "2x" : "off", o->color_depth16 ? 16 : 8, o->ambient_occlusion ? "on" : "off", o->ao_strength * 100.0f, o->ao_radius); }
     if (o->scale != 1.0f && o->renderer) printf("graphics options: resolution_scale=%.2f is ignored by the OpenGL renderer (Vulkan only)\n", o->scale);
     if (o->scale != 1.0f && (o->scale < 0.25f || o->scale > 3.0f)) printf("graphics options: resolution_scale=%.2f is outside 0.25 .. 3.0: the nearest of the two is used\n", o->scale);      /* PR #8 (stephenjayakar): above 1.0 allowed (nvn_vk_draw.c RS_MAX = 2.0) */
     fflush(stdout);
@@ -651,7 +669,7 @@ int gfx_ini_refresh(const char *path) {
             if (ini_find(b, len, key, &fs, &fe)) { v = b + fs; vn = fe - fs; } else { v = t + vs; vn = ve - vs; stale = 1; }
             const GfxPreset *lp = &gfx_presets[0];
             const char *pv = !low ? NULL : !strcmp(key, "resolution_scale") ? lp->resolution_scale : !strcmp(key, "hud_upscale") ? lp->hud_upscale
-                                         : !strcmp(key, "deband") ? lp->deband : !strcmp(key, "model_lod") ? lp->model_lod : NULL;
+                                         : !strcmp(key, "deband") ? lp->deband : !strcmp(key, "model_lod") ? lp->model_lod : !strcmp(key, "ambient_occlusion") ? lp->ambient_occlusion : NULL;
             if (pv) { v = pv; vn = strlen(pv); }
             tn = vs;
         } else if (tn) {
@@ -709,7 +727,7 @@ int gfx_option_set(const char *key, const char *val) {
     g_opt.window_mode = t.window_mode; g_opt.width = t.width; g_opt.height = t.height;
     g_opt.present = t.present; g_opt.aniso = t.aniso; g_opt.aspect_stretch = t.aspect_stretch; g_opt.overlay = t.overlay; g_opt.volume = t.volume;
     g_opt.texture_lod_bias = t.texture_lod_bias; g_opt.scale = t.scale; g_opt.hud_centre = t.hud_centre; g_opt.hud_upscale = t.hud_upscale;
-    g_opt.model_lod_high = t.model_lod_high; g_opt.no_film_grain = t.no_film_grain; g_opt.no_deband = t.no_deband; g_opt.effects_reduced = t.effects_reduced; g_opt.upscaler = t.upscaler; g_opt.sharpness = t.sharpness; g_opt.frame_gen = t.frame_gen; g_opt.frame_gen_on = t.frame_gen_on; g_opt.frame_gen_kind = t.frame_gen_kind; g_opt.frame_gen_no_hud = t.frame_gen_no_hud;
+    g_opt.model_lod_high = t.model_lod_high; g_opt.no_film_grain = t.no_film_grain; g_opt.no_deband = t.no_deband; g_opt.ambient_occlusion = t.ambient_occlusion; g_opt.ao_strength = t.ao_strength; g_opt.ao_radius = t.ao_radius; g_opt.effects_reduced = t.effects_reduced; g_opt.upscaler = t.upscaler; g_opt.sharpness = t.sharpness; g_opt.frame_gen = t.frame_gen; g_opt.frame_gen_on = t.frame_gen_on; g_opt.frame_gen_kind = t.frame_gen_kind; g_opt.frame_gen_no_hud = t.frame_gen_no_hud;
     g_opt.hdr = t.hdr; g_opt.hdr_paper_white = t.hdr_paper_white; g_opt.hdr_peak = t.hdr_peak;      /* [witchtime] nvn_vk_draw.c reads them at every present */
     printf("graphics options: %s = %s written to %s\n", key, val, path);
     fflush(stdout);

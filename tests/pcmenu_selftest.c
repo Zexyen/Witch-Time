@@ -169,6 +169,21 @@ int main(int argc, char **argv) {
         assert(gfx_ini_get("deband", buf, sizeof buf) && !strcmp(buf, "off"));
         change(db, -1, 0); assert(!gfx_options()->no_deband);
     }
+    {
+    /* ambient_occlusion (issue 348): off / on, applies live (gfx_option_set's copy into the running options) */
+    int aor = row_of("ambient_occlusion");
+    assert(aor >= 0 && row_count(aor) == 2 && gfx_options()->ambient_occlusion == 0 && !row_restart(aor));
+    change(aor, 1, 0); assert(gfx_options()->ambient_occlusion == 1 && !row_restart(aor) && gfx_ini_get("ambient_occlusion", buf, sizeof buf) && !strcmp(buf, "on"));
+    set_value(aor, 0); assert(gfx_options()->ambient_occlusion == 0);
+    int aos = row_of("ambient_occlusion_strength"), aorr = row_of("ambient_occlusion_radius");      /* its strength and radius: live, the file's defaults 75 % and 1 m */
+    assert(aos >= 0 && row_count(aos) == 4 && gfx_options()->ao_strength == 0.75f && !strcmp(k_rows[aos].val[g_cur[aos]], "75") && !row_restart(aos));
+    assert(aorr >= 0 && row_count(aorr) == 4 && gfx_options()->ao_radius == 1.0f && !strcmp(k_rows[aorr].val[g_cur[aorr]], "1") && !row_restart(aorr));
+    change(aos, 1, 0); assert(gfx_options()->ao_strength == 1.0f && gfx_ini_get("ambient_occlusion_strength", buf, sizeof buf) && !strcmp(buf, "100"));
+    set_value(aorr, 1); assert(gfx_options()->ao_radius == 0.5f);
+    set_value(aos, 2); set_value(aorr, 2); assert(gfx_options()->ao_strength == 0.75f && gfx_options()->ao_radius == 1.0f);
+    assert(gfx_option_set("ambient_occlusion_strength", "nan") && gfx_options()->ao_strength == 0.0f && gfx_option_set("ambient_occlusion_radius", "nan") && gfx_options()->ao_radius == 0.1f);      /* a hand-typed nan stays in range */
+        gfx_option_set("ambient_occlusion_strength", "75"); gfx_option_set("ambient_occlusion_radius", "1");
+    }
     {   /* effects (issue 434): game | reduced, applies live through game_effects and WT_EFFECTS */
         int ef = row_of("effects");
         assert(ef >= 0 && row_count(ef) == 2 && k_rows[ef].apply == A_EFFECTS);
@@ -207,18 +222,18 @@ int main(int argc, char **argv) {
         assert(g_cur[gp] == -1 && !strcmp(val_name(gp), "Custom") && !row_restart(gp));      /* the file's 1.6 with the HUD off */
         pcmenu_take_work();
         set_value(gp, 0);                                  /* Low */
-        assert(g_cur[gp] == 0 && !strcmp(val_name(gp), "Low") && gfx_options()->scale == 0.5f && !gfx_options()->hud_upscale && gfx_options()->no_deband && !gfx_options()->model_lod_high && game_model_lod == 1);
+        assert(g_cur[gp] == 0 && !strcmp(val_name(gp), "Low") && gfx_options()->scale == 0.5f && !gfx_options()->hud_upscale && gfx_options()->no_deband && !gfx_options()->model_lod_high && game_model_lod == 1 && !gfx_options()->ambient_occlusion);
         assert(gfx_options()->aniso == 16 && gfx_options()->texture_lod_bias == -1.0f && !strcmp(val_name(rsr), "450p"));
         assert(row_restart(gp) && row_restart(rsr) && !(g_work & 4) && gfx_ini_get("deband", buf, sizeof buf) && !strcmp(buf, "off"));
         change(db, -1, 0); assert(g_cur[gp] == -1 && !strcmp(val_name(gp), "Custom") && !gfx_options()->no_deband && !g_lock_why[db]);
         change(db, 1, 0); assert(g_cur[gp] == 0);          /* back to Low's values: Low again */
         set_value(gp, 2);                                  /* High */
-        assert(g_cur[gp] == 2 && gfx_options()->scale == 1.2f && gfx_options()->hud_upscale == 2 && !gfx_options()->no_deband && gfx_options()->model_lod_high && game_model_lod == 2);
+        assert(g_cur[gp] == 2 && gfx_options()->scale == 1.2f && gfx_options()->hud_upscale == 2 && !gfx_options()->no_deband && gfx_options()->model_lod_high && game_model_lod == 2 && gfx_options()->ambient_occlusion == 1);      /* issue 348: AO on in High and Ultra */
         set_value(gp, 3);                                  /* Ultra: 1.6, the running scale, so nothing waits */
         assert(g_cur[gp] == 3 && gfx_options()->scale == 1.6f && gfx_options()->hud_upscale == 4 && gfx_options()->model_lod_high && !row_restart(gp));
         assert(gfx_ini_get("hud_upscale", buf, sizeof buf) && !strcmp(buf, "4x") && gfx_ini_get("model_lod", buf, sizeof buf) && !strcmp(buf, "highest"));
         pcmenu_key_set("graphics_preset", "medium");       /* the game's Options path: the same */
-        assert(!strcmp(pcmenu_key_get("graphics_preset", NULL), "medium") && gfx_options()->scale == 1.0f && !gfx_options()->hud_upscale && !gfx_options()->no_deband && !gfx_options()->model_lod_high && game_model_lod == 1);
+        assert(!strcmp(pcmenu_key_get("graphics_preset", NULL), "medium") && gfx_options()->scale == 1.0f && !gfx_options()->hud_upscale && !gfx_options()->no_deband && !gfx_options()->model_lod_high && game_model_lod == 1 && !gfx_options()->ambient_occlusion);
         set_value(rsr, find_val(rsr, "1.6")); assert(g_cur[gp] == -1 && !strcmp(pcmenu_key_get("graphics_preset", NULL), "Custom"));
         /* an older file's profile = low forces nothing now */
         assert(gfx_option_set("profile", "low") && gfx_options()->scale == 1.6f && gfx_options()->aniso == 16 && gfx_options()->texture_lod_bias == -1.0f && !gfx_options()->no_deband);

@@ -191,14 +191,14 @@
     },
     {
       "id": "graphics_preset", "label": "Graphics preset", "group": "Graphics",
-      "help": "Sets internal resolution, HUD upscaling, debanding and model detail together. Each can still be changed on its own afterwards.",
+      "help": "Sets internal resolution, HUD upscaling, ambient occlusion, debanding and model detail together. Each can still be changed on its own afterwards.",
       "choices": [
-        { "label": "Low", "set": { "resolution_scale": "0.5", "hud_upscale": "off", "deband": "off", "model_lod": "game" } },
-        { "label": "Medium", "set": { "resolution_scale": "1.0", "hud_upscale": "off", "deband": "on", "model_lod": "game" } },
-        { "label": "High", "set": { "resolution_scale": "1.2", "hud_upscale": "2x", "deband": "on", "model_lod": "highest" } },
-        { "label": "Ultra", "set": { "resolution_scale": "1.6", "hud_upscale": "4x", "deband": "on", "model_lod": "highest" } }
+        { "label": "Low", "set": { "resolution_scale": "0.5", "hud_upscale": "off", "deband": "off", "model_lod": "game", "ambient_occlusion": "off" } },
+        { "label": "Medium", "set": { "resolution_scale": "1.0", "hud_upscale": "off", "deband": "on", "model_lod": "game", "ambient_occlusion": "off" } },
+        { "label": "High", "set": { "resolution_scale": "1.2", "hud_upscale": "2x", "deband": "on", "model_lod": "highest", "ambient_occlusion": "on" } },
+        { "label": "Ultra", "set": { "resolution_scale": "1.6", "hud_upscale": "4x", "deband": "on", "model_lod": "highest", "ambient_occlusion": "on" } }
       ],
-      "defaults": { "resolution_scale": "1.0", "hud_upscale": "off", "deband": "on", "model_lod": "game" }
+      "defaults": { "resolution_scale": "1.0", "hud_upscale": "off", "deband": "on", "model_lod": "game", "ambient_occlusion": "off" }
     },
     {
       "id": "resolution_scale", "label": "Internal resolution", "group": "Graphics",
@@ -239,6 +239,37 @@
         { "label": "Off", "set": { "deband": "off" } }
       ],
       "defaults": { "deband": "on" }
+    },
+    {
+      "id": "ambient_occlusion", "label": "Ambient occlusion", "group": "Graphics",
+      "help": "Soft shadows where surfaces meet. Costs some GPU time.",
+      "choices": [
+        { "label": "Off", "set": { "ambient_occlusion": "off" } },
+        { "label": "On", "set": { "ambient_occlusion": "on" } }
+      ],
+      "defaults": { "ambient_occlusion": "off" }
+    },
+    {
+      "id": "ambient_occlusion_strength", "label": "AO strength", "group": "Graphics",
+      "help": "How dark the ambient occlusion gets; lower is subtler.",
+      "choices": [
+        { "label": "25 %", "set": { "ambient_occlusion_strength": "25" } },
+        { "label": "50 %", "set": { "ambient_occlusion_strength": "50" } },
+        { "label": "75 %", "set": { "ambient_occlusion_strength": "75" } },
+        { "label": "100 %", "set": { "ambient_occlusion_strength": "100" } }
+      ],
+      "defaults": { "ambient_occlusion_strength": "75" }
+    },
+    {
+      "id": "ambient_occlusion_radius", "label": "AO radius", "group": "Graphics",
+      "help": "How far the ambient occlusion reaches.",
+      "choices": [
+        { "label": "0.25 m", "set": { "ambient_occlusion_radius": "0.25" } },
+        { "label": "0.5 m", "set": { "ambient_occlusion_radius": "0.5" } },
+        { "label": "1 m", "set": { "ambient_occlusion_radius": "1" } },
+        { "label": "2 m", "set": { "ambient_occlusion_radius": "2" } }
+      ],
+      "defaults": { "ambient_occlusion_radius": "1" }
     },
     {
       "id": "color_depth", "label": "Color depth", "group": "Graphics",

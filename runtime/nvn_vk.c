@@ -795,4 +795,5 @@ int nvn_vk_hdr_on(void) { return V.hdr != 0; }             /* [witchtime] pcmenu
 #include "nvn_vk_fsr4.c"                                   /* [witchtime] FSR 4 with the player's amd_fidelityfx_*_vk.dll */
 #include "nvn_vk_xess.c"                                   /* [witchtime] Intel XeSS Super Resolution with the player's libxess.dll */
 #include "nvn_vk_fg.c"                                     /* [witchtime] issue 119: frame generation with the player's DLLs */
+#include "nvn_vk_ao.c"                                     /* [witchtime] issue 348: ambient occlusion on the opaque scene (from Moon River #90) */
 #include "nvn_vk_hudup.c"                                  /* [witchtime] GPU neural/EASU HUD texture upscaler (from Moon River #107) */

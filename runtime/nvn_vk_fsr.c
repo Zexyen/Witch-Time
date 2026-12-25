@@ -420,7 +420,7 @@ static struct {
     Tex *col; LONG64 up_frame, missed;             /* col: the scene colour of the last run; up_frame: FI_OUT filled from it without FSR (fsr_up_view) */
     FsrConst k; uint32_t res_index; int fresh;    /* fresh: resources just made: clear them, reset */
     double prev_vp[16]; float prev_fwd[3], prev_pos[3]; int have_prev;
-    LONG64 frame, ran, depth_frame, cam_frame; LONG64 t_last;
+    LONG64 frame, ran, depth_frame, cam_frame, ao_frame; LONG64 t_last;      /* ao_frame: the frame of the last AO pass (nvn_vk_ao.c) */
     Tex *depth; float c3[64]; int cam_jit;           /* cam_jit: the c3 kept this frame carries our jitter ([1][2] != 0: Halton(k, 3) - 0.5 never is) */
     VkImageView col_view, depth_view; VkImageLayout col_layout, depth_layout;
     LONG64 runs, resets;
@@ -1366,8 +1366,10 @@ static int fsr_reads(VStage *fs, Tex *want) {      /* the fragment stage samples
 
 /* nvn_vk_draw.c draw_prepare, before its textures: notes the scene's draws (depth and camera), runs FSR at the first draw that
  * reads the finished scene (the first bloom downsample, or the tonemap) */
+static int ao_want(void); static void ao_run(Tex *col, Tex *depth, int mode); static void ao_shutdown(void);      /* nvn_vk_ao.c (issue 348) */
 static void fsr_draw(VStage *fs) {
-    if (!fsr_want() && !fg_is_warp()) return;
+    int fsr = fsr_want() || fg_is_warp(), ao = ao_want();      /* issue 348: the scene is tracked for AO too */
+    if (!fsr && !ao) return;
     Tex *c = R.ncol ? R.col[0].tex : NULL, *d = R.depth.tex;
     if (c && d && !c->dead && !d->dead && c->vk && d->vk && c->b.width == d->b.width && c->b.height == d->b.height && c->b.width >= 640 && !wintex_is(c)) {
         VTex *vc = c->vk, *vd = d->vk;
@@ -1382,16 +1384,16 @@ static void fsr_draw(VStage *fs) {
             return;
         }
     }
-    int fx = fs && R.prog[1] ? stage_fx(&R.prog[1]->st[1]) : 0;
-    if ((fx == FX_GRAIN || fx == FX_DOWN) && F.ran != F.frame && F.depth && F.depth_frame == F.frame && (fsr_is_fsr1(g_rs_mode) || F.cam_frame == F.frame) && !F.depth->dead)
+    int fx = fs && R.prog[1] ? stage_fx(&R.prog[1]->st[1]) : 0, aod = ao && fx == FX_RESOLVE && F.ao_frame != F.frame && F.cam_frame == F.frame;
+    if ((aod || (fsr && (fx == FX_GRAIN || fx == FX_DOWN) && F.ran != F.frame)) && F.depth && F.depth_frame == F.frame && (fsr_is_fsr1(g_rs_mode) || F.cam_frame == F.frame) && !F.depth->dead)
         for (int i = 0; i < fs->nsmp; i++) {
             unsigned un = fs->smp[i].unit;
             Tex *t = NULL; View view; SamplerParams sp;
             if (un >= 32 || !(nvn_front_handle(R.tpool, R.spool, R.nvn_tex[1][un], &t, &view, &sp) & 1) || !t || t->dead || !t->vk) continue;
-            if (t != c && t->b.width == F.depth->b.width && t->b.height == F.depth->b.height && fsr_hdr(t->vk) && ((VTex *)t->vk)->samples == 1) { fsr_run(t, F.depth, fx); break; }
+            if (t != c && t->b.width == F.depth->b.width && t->b.height == F.depth->b.height && fsr_hdr(t->vk) && ((VTex *)t->vk)->samples == 1) { if (aod) ao_run(t, F.depth, ao); else fsr_run(t, F.depth, fx); break; }
         }
     /* upscaling: the target of a tonemap that reads FSR's scene colour goes to the picture's scale (before this draw's pass) */
-    if (fx == FX_GRAIN && c && !c->dead && c->vk && !((VTex *)c->vk)->post && F.col && (F.luw != F.w || F.luh != F.h) && fsr_reads(fs, F.col)) rs_promote(c);
+    if (fsr && fx == FX_GRAIN && c && !c->dead && c->vk && !((VTex *)c->vk)->post && F.col && (F.luw != F.w || F.luh != F.h) && fsr_reads(fs, F.col)) rs_promote(c);
 }
 /* Motion vectors, step 2 (mv_match.h). nvn_vk_draw.c draw_prepare: a draw of the depth pre-pass (the scene's depth, no colour)
  * whose vertex stage reads constant buffer 14, the object's bone palette or instance records: the block is kept for the next
@@ -1709,7 +1711,7 @@ static void fsr_mv_dump(Tex *depth, VTex *vd, int w, int h) {
 static void fsr_mv_streams(int from_cb, VStage *vs) { if (g_mvlog.on > 0 && !R.ncol && fsr_scene_depth()) { g_mvlog.cb_draws += from_cb != 0; g_mvlog.ssbo_draws += vs->ssbos != 0; } }
 /* nvn_vk_draw.c, at shutdown (the GPU is idle; the images went with the others) */
 static void fsr_shutdown(void) {
-    fg_shutdown(); dlss_shutdown(); fsr4_shutdown(); xess_shutdown();
+    fg_shutdown(); dlss_shutdown(); fsr4_shutdown(); xess_shutdown(); ao_shutdown();
     for (int i = 0; i < 2; i++) { free(g_mv.s[i].b); free(g_mv.s[i].d); }
     memset(&g_mv, 0, sizeof g_mv);
     if (g_mvj_thread) {                            /* the pipeline thread first: it uses the device */
