@@ -29,6 +29,8 @@ typedef struct {
     int model_lod_high;     /* [witchtime] model_lod = game (0) | highest (1); game_shim_eh.c h_model_lod through WT_MODEL_LOD */
     int no_film_grain;      /* [witchtime] film_grain = on (the game's own) | off; nvn_vk_m4.c stage_fx */
     int no_deband;          /* [witchtime] from Moon River #75: deband = on (default; off on Android) | off; nvn_vk_draw.c deband_want (env WT_DEBAND wins) */
+    int ambient_occlusion;  /* [witchtime] issue 348: ambient_occlusion = off (0, default) | on (1); nvn_vk_ao.c ao_want (env WT_AO wins) */
+    float ao_strength, ao_radius;  /* [witchtime] issue 348: ambient_occlusion_strength = 0..100 % (default 75), ambient_occlusion_radius = 0.1..4 m (default 1) */
     int color_depth16;      /* [witchtime] from Moon River #152: color_depth = 8 (default) | 16: the game's 8-bit screen targets in 16 bits a colour, at the next start; nvn_vk_draw.c rt16_on (env WT_COLOR_DEPTH wins) */
     int effects_reduced;    /* [witchtime] issue 434: effects = game (0) | reduced (1); game_shim_eh.c h_effect_play through WT_EFFECTS */
     float aspect_ratio;     /* [witchtime] aspect_ratio = 16:9 (0: the game's own) | auto (-1: the window's shape, gfx_aspect_window) | <w>:<h>: the shape of the game's screen, at the next start; handed on as

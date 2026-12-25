@@ -158,6 +158,12 @@ static const Row k_rows[] = {
      {"on", "off"}, {"On", "Off"}},      /* [witchtime] issue 119 (nvn_vk_fg.c fg_draw) */
     {"deband", "Debanding", "Smooths the blocky color bands of dark skies, fog and glows. Edges and texture are kept. Off shows the picture exactly as the game draws it.", "WT_DEBAND", "on", A_LIVE, 0,
      {"on", "off"}, {"On", "Off"}},      /* [witchtime] from Moon River #75 (nvn_vk_draw.c deband_want) */
+    {"ambient_occlusion", "Ambient occlusion", "Soft shadows where surfaces meet: corners, creases and the ground under characters, worked out from the scene's depth (the game has none of its own). Costs some GPU time. Applies live.", "WT_AO", "off", A_LIVE, 0,
+     {"off", "on"}, {"Off", "On"}},
+    {"ambient_occlusion_strength", "Ambient occlusion: strength", "How dark the ambient occlusion gets. 100 % is the full effect; lower is subtler. Applies live.", NULL, "75", A_LIVE, 0,
+     {"25", "50", "75", "100"}, {"25 %", "50 %", "75 %", "100 %"}},
+    {"ambient_occlusion_radius", "Ambient occlusion: radius", "How far the shading reaches. Small keeps it to creases and contact shadows; large also darkens wide corners and the ground around characters. Applies live.", NULL, "1", A_LIVE, 0,
+     {"0.25", "0.5", "1", "2"}, {"0.25 m", "0.5 m", "1 m", "2 m"}},
     {"color_depth", "Color depth", "16-bit: the window picture the game draws its scene and HUD into keeps 16 bits a colour instead of 8, so fog, glows and dark skies keep their fine steps (dithered once at the end). Costs some GPU time and memory. Applies at the next start.", "WT_COLOR_DEPTH", "8", A_RESTART, 0,
      {"8", "16"}, {"8-bit (Game)", "16-bit"}},      /* [witchtime] from Moon River #152 (nvn_vk_draw.c rt16_on) */
     {"effects", "Effects", "Game: every effect and particle as on the console. Reduced: hides the player's and weapons' own trails and sparkles in fights while keeping enemy attacks, hit flashes and blood.", "WT_EFFECTS", "game", A_EFFECTS, 0,

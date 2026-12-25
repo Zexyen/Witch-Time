@@ -169,6 +169,21 @@ int main(int argc, char **argv) {
         assert(gfx_ini_get("deband", buf, sizeof buf) && !strcmp(buf, "off"));
         change(db, -1, 0); assert(!gfx_options()->no_deband);
     }
+    {
+    /* ambient_occlusion (issue 348): off / on, applies live (gfx_option_set's copy into the running options) */
+    int aor = row_of("ambient_occlusion");
+    assert(aor >= 0 && row_count(aor) == 2 && gfx_options()->ambient_occlusion == 0 && !row_restart(aor));
+    change(aor, 1, 0); assert(gfx_options()->ambient_occlusion == 1 && !row_restart(aor) && gfx_ini_get("ambient_occlusion", buf, sizeof buf) && !strcmp(buf, "on"));
+    set_value(aor, 0); assert(gfx_options()->ambient_occlusion == 0);
+    int aos = row_of("ambient_occlusion_strength"), aorr = row_of("ambient_occlusion_radius");      /* its strength and radius: live, the file's defaults 75 % and 1 m */
+    assert(aos >= 0 && row_count(aos) == 4 && gfx_options()->ao_strength == 0.75f && !strcmp(k_rows[aos].val[g_cur[aos]], "75") && !row_restart(aos));
+    assert(aorr >= 0 && row_count(aorr) == 4 && gfx_options()->ao_radius == 1.0f && !strcmp(k_rows[aorr].val[g_cur[aorr]], "1") && !row_restart(aorr));
+    change(aos, 1, 0); assert(gfx_options()->ao_strength == 1.0f && gfx_ini_get("ambient_occlusion_strength", buf, sizeof buf) && !strcmp(buf, "100"));
+    set_value(aorr, 1); assert(gfx_options()->ao_radius == 0.5f);
+    set_value(aos, 2); set_value(aorr, 2); assert(gfx_options()->ao_strength == 0.75f && gfx_options()->ao_radius == 1.0f);
+    assert(gfx_option_set("ambient_occlusion_strength", "nan") && gfx_options()->ao_strength == 0.0f && gfx_option_set("ambient_occlusion_radius", "nan") && gfx_options()->ao_radius == 0.1f);      /* a hand-typed nan stays in range */
+        gfx_option_set("ambient_occlusion_strength", "75"); gfx_option_set("ambient_occlusion_radius", "1");
+    }
     {   /* effects (issue 434): game | reduced, applies live through game_effects and WT_EFFECTS */
         int ef = row_of("effects");
         assert(ef >= 0 && row_count(ef) == 2 && k_rows[ef].apply == A_EFFECTS);
