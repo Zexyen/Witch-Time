@@ -1,7 +1,7 @@
 //! Frame rates above 60 (docs/STATUS.md, "Frame rates above 60"): the game's per-frame accumulations, found by their
 //! form in the machine code. A site is a load of a field, an add or subtract on the loaded value (an immediate, a
 //! register, a float register) and a store of the result to the same field ([Xn + off]), in straight-line code (a
-//! conditional branch between them is allowed) with Xn unchanged. The census (WTBUILD_FPS_CENSUS=1 at lift time, then a
+//! conditional branch between them is allowed, also one taken to the add) with Xn unchanged. The census (WTBUILD_FPS_CENSUS=1 at lift time, then a
 //! run with WT_FPS_CENSUS=<file>, at 60 and at above 60) records what each visit adds: a site that adds as much per
 //! visit at 120 as at 60 is frame-locked; one that adds half as much takes the frame's time already. Many sites are
 //! not timers (loop counters in memory, reference counts): the frame-locked ones are read one by one.
@@ -195,48 +195,62 @@ pub fn sites(im: &Image, entry: i64, end: i64) -> Vec<Site> {
         let load = pc - 4;
         // the op that reads rt, before rt or the base change
         let mut op = None;
-        let mut q = pc;
-        while q < end && q <= load + WIN {
-            let v = im.word(q);
-            if is_flow(v) {
-                break;
-            }
-            if !fp {
-                if let Some((rd, n, d)) = addsub_imm(v) {
-                    if n == rt {
-                        op = Some((q, rd, Kind::Int { size, delta: d }, 0));
-                        break;
-                    }
-                }
-                if let Some((rd, n, m, sub)) = addsub_reg(v) {
-                    if n == rt || (m == rt && !sub) {
-                        op = Some((q, rd, Kind::IntReg { size }, if n == rt { m } else { n }));
-                        break;
-                    }
-                }
-                if writes_gpr(v, rt) || writes_gpr(v, rn) {
+        // where to look: after the load, then past each conditional branch met on the way (`if (hold) .. else t--` with
+        // the load before the test: the combo rows' timers, 0x710079f51c -> 0x710079f55c)
+        let mut from = vec![pc];
+        let mut k = 0;
+        while op.is_none() && k < from.len() {
+            let mut q = from[k];
+            let last = q - 4 + WIN;
+            k += 1;
+            while q < end && q <= last {
+                let v = im.word(q);
+                if is_flow(v) {
                     break;
                 }
-            } else {
-                if let Some((rd, n, m, sub)) = faddsub(v) {
-                    let other = if n == rt { Some(m) } else if m == rt && !sub { Some(n) } else { None };
-                    if let Some(k) = other {
-                        match fp_def(im, entry, q, k).and_then(|(p, d)| one(im, entry, p, d)) {
-                            Some(s) => op = Some((q, rd, Kind::F1 { delta: if sub { -s } else { s } }, k)),
-                            None => op = Some((q, rd, Kind::FReg, k)),
+                if k == 1 {
+                    from.extend(cond_target(v, q).filter(|t| (entry..end).contains(t)));
+                }
+                if !fp {
+                    if let Some((rd, n, d)) = addsub_imm(v) {
+                        if n == rt {
+                            op = Some((q, rd, Kind::Int { size, delta: d }, 0));
+                            break;
                         }
+                    }
+                    if let Some((rd, n, m, sub)) = addsub_reg(v) {
+                        if n == rt || (m == rt && !sub) {
+                            op = Some((q, rd, Kind::IntReg { size }, if n == rt { m } else { n }));
+                            break;
+                        }
+                    }
+                    if writes_gpr(v, rt) || writes_gpr(v, rn) {
+                        break;
+                    }
+                } else {
+                    if let Some((rd, n, m, sub)) = faddsub(v) {
+                        let other = if n == rt { Some(m) } else if m == rt && !sub { Some(n) } else { None };
+                        if let Some(k) = other {
+                            match fp_def(im, entry, q, k).and_then(|(p, d)| one(im, entry, p, d)) {
+                                Some(s) => op = Some((q, rd, Kind::F1 { delta: if sub { -s } else { s } }, k)),
+                                None => op = Some((q, rd, Kind::FReg, k)),
+                            }
+                            break;
+                        }
+                    }
+                    if writes_gpr(v, rn) {
                         break;
                     }
                 }
-                if writes_gpr(v, rn) {
-                    break;
-                }
+                q += 4;
             }
-            q += 4;
         }
         let Some((opc, rd, kind, one)) = op else { continue };
+        if out.iter().any(|o: &Site| o.op == opc) {
+            continue; // an op two loads reach is one site (patch_op rewrites it once)
+        }
         // a copy of the base (mov xd, xn) between the load and the store: the store may name it (`mov x19, x0` at entry)
-        let mut alias = (load + 4..opc).map(|p| im.word(p)).fold(None, |a, v| step_alias(a, v, rn));
+        let mut alias = (from[k - 1]..opc).map(|p| im.word(p)).fold(None, |a, v| step_alias(a, v, rn));
         // the store of rd (or of a CSEL that takes it: t = max(t - 1, 0)) to the same field, also the target of a
         // conditional branch (two paths that count the field down into one store)
         let mut rd = rd;
@@ -381,7 +395,7 @@ mod tests {
     /// 0x710055a7ec: its first octant through x0 / x19, the double-push window counted down on two paths)
     #[test]
     fn site_paths() {
-        let words: [u32; 23] = [
+        let words: [u32; 31] = [
             // ldr w8, [x0, #0x178]; mov x20, x1; mov x19, x0; subs w9, w8, #1; b.lt +12; mov w8, w9; str w9, [x19, #0x178]; ret
             0xb9417808, 0xaa0103f4, 0xaa0003f3, 0x71000509, 0x5400006b, 0x2a0903e8, 0xb9017a69, 0xd65f03c0,
             // 0x20: ldr w8, [x19, #0x1ec]; subs w8, w8, #1; b.lt +8; str w8, [x19, #0x1ec]; ret
@@ -390,6 +404,9 @@ mod tests {
             0xb941ee68, 0x71000508, 0x54ffff8a, 0x17fffffc,
             // 0x44: ldr w8, [x0, #16]; mov x19, x0; mov x19, x2; sub w8, w8, #1; str w8, [x19, #16]; ret: another object
             0xb9401008, 0xaa0003f3, 0xaa0203f3, 0x51000508, 0xb9001268, 0xd65f03c0,
+            // 0x5c: ldr s0, [x19, #20]; ldr w8, [x19, #756]; cbz w8, 0x6c; ret; 0x6c: fmov s1, #-1.0; fadd s0, s0, s1;
+            // str s0, [x19, #20]; ret: a combo row's timer
+            0xbd401660, 0xb942f668, 0x34000048, 0xd65f03c0, 0x1e3e1001, 0x1e212800, 0xbd001660, 0xd65f03c0,
         ];
         let mut img = vec![0u8; 0x1000];
         img.extend(words.iter().flat_map(|w| w.to_le_bytes()));
@@ -413,7 +430,7 @@ mod tests {
         };
         let got: Vec<(i64, i64, i64, u32, i64)> =
             sites(&im, b, b + 4 * words.len() as i64).iter().map(|s| (s.load - b, s.op - b, s.store - b, s.base, s.off)).collect();
-        assert_eq!(got, vec![(0x00, 0x0c, 0x18, 0, 0x178), (0x20, 0x24, 0x2c, 19, 0x1ec), (0x34, 0x38, 0x2c, 19, 0x1ec)]);
+        assert_eq!(got, vec![(0x00, 0x0c, 0x18, 0, 0x178), (0x20, 0x24, 0x2c, 19, 0x1ec), (0x34, 0x38, 0x2c, 19, 0x1ec), (0x5c, 0x70, 0x74, 19, 20)]);
         assert_eq!(cond_target(0x54ffff8a, b + 0x3c), Some(b + 0x2c));
         assert_eq!(cond_target(0x17fffffc, b + 0x40), None);
     }

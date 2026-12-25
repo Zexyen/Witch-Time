@@ -1373,6 +1373,13 @@ not changed; it is to be retired).
   Not done: with the stick held, easings a frame (`7100193180`, `7100193204`, `710019a368`) carry both jumps farther above 60
   (off the wall 10 .. 16 in the first second at 60, 21 .. 23 at 144 and 240). States 199, 236, 265 and 267 use the 0.5 ray
   too and were not tested.
+- **Combo points (issue 461, 2026-12-25)**: at 144 fps a combo ended much sooner than at 60, so hits that link at 60 did not. The
+  combo manager's tick (`710079f434`) keeps up to three rows of points before the total and three after, each with a float timer
+  (180 for a hit here) that lost 1.0 a frame; the combo is paid out when no row is left. All six are listed now. The first three
+  were invisible to the finder: the load stands before a test and the add behind its taken branch. `lifter/fps.rs` now looks past
+  a conditional branch for the add too (126 more sites in main; none lost). Census build, `phase p100_HeliportBattle`, one hit:
+  180 updates at 60 and at stock 144; patched, 91 at 30, 270 at 90, 357 at 144 (that run averaged 119 fps), 714 at 240, 180 frames
+  of game time each. The second three rows were not visited in these runs. Not played by hand, Windows not run.
 - **The chapter select's ring and map (2026-11-16)**: "the pointer moves too fast above 60". The aim itself (`7100920570`,
   aim + 16) takes the step already: 1.80 map units a second at 60 and at 120. Two smoothings x += k (T - x) a frame did
   not: the ring drawn (aim + 80, `710091f1c8`) eases to the aim at 0.3 while the stick moves it and 0.05 .. 0.15 after a
