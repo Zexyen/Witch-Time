@@ -130,7 +130,7 @@ static const Row k_rows[] = {
      {"auto", "display", "clock", "off", "on", "mailbox"}, {"Auto", "Display", "Clock", "Off", "On", "Mailbox"}},
     {"frame_rate", "Frame rate (experimental)", "Target frame rate (30 to 960 in graphics.ini), keeping real time down to 15 fps. Below 60 caps cleanly for weaker hardware; above 60 some effects, input windows and countdowns may still differ from 60. Applies at the next start.", NULL, "60", A_RESTART, 0,
      {"30", "40", "60", "90", "120", "144", "165", "240"}, {"30 fps", "40 fps", "60 fps", "90 fps", "120 fps", "144 fps", "165 fps", "240 fps"}},
-    {"graphics_preset", "Graphics preset", "Sets internal resolution, HUD upscaling, debanding and model detail together. Each can still be changed on its own afterwards.", NULL, "medium", A_GFX_PRESET, 0,
+    {"graphics_preset", "Graphics preset", "Sets internal resolution, HUD upscaling, ambient occlusion, debanding and model detail together. Each can still be changed on its own afterwards.", NULL, "medium", A_GFX_PRESET, 0,
      {"low", "medium", "high", "ultra"}, {"Low", "Medium", "High", "Ultra"}},      /* [witchtime] from Moon River #133 (gfx_options.c gfx_presets); Custom when the rows match none */
     {"resolution_scale", "Internal resolution", "The size the game renders at (900p is its own; 496p with console_mode = handheld). Applies when this panel closes. The first time away from 900p the game may stop for a while as its shaders are prepared.", "WT_VK_SCALE", "1.0", A_SCALE, 0,
      {"0.4", "0.5", "0.6", "0.75", "0.8", "1.0", "1.2", "1.6", "2.0", "2.4", "3.0"},
@@ -1406,8 +1406,8 @@ static void set_value(int i, int k) {                    /* value k of row i: wr
     else if (r->apply == A_PAGE || r->apply == A_KB_RESET) return;
     else if (r->apply == A_GFX_PRESET) {                   /* each key through its own row: written and applied as there (a row set by a variable stays) */
         const GfxPreset *p = &gfx_presets[k];
-        const char *const key[4] = {"resolution_scale", "hud_upscale", "deband", "model_lod"}, *const val[4] = {p->resolution_scale, p->hud_upscale, p->deband, p->model_lod};
-        for (int m = 0; m < 4; m++) { int j = row_of(key[m]); set_value(j, find_val(j, val[m])); }
+        const char *const key[5] = {"resolution_scale", "hud_upscale", "deband", "model_lod", "ambient_occlusion"}, *const val[5] = {p->resolution_scale, p->hud_upscale, p->deband, p->model_lod, p->ambient_occlusion};
+        for (int m = 0; m < 5; m++) { int j = row_of(key[m]); set_value(j, find_val(j, val[m])); }
         printf("pcmenu: %s = %s (%s)\n", r->key, r->val[k], g_cur[i] != k ? "not every key could change: Custom" : row_restart(i) ? "applies when the panel closes" : "applied");
         return;
     }

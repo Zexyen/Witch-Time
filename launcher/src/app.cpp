@@ -90,7 +90,7 @@ const std::vector<SettingDef>& setting_defs()
 		{"frame_rate", "Frame rate", "Above 60 is experimental; next start",
 			{{"30", "30 fps"}, {"40", "40 fps"}, {"60", "60 fps"}, {"90", "90 fps"}, {"120", "120 fps"}, {"144", "144 fps"}, {"165", "165 fps"}, {"240", "240 fps"}}, 0, "60"},
 		{"frame_time_overlay", "Performance overlay", "Frame rate and frame time, top right", {{"off", "Off"}, {"on", "On"}}, 0},
-		{"graphics_preset", "Graphics preset", "Sets resolution, HUD, debanding, model detail", {{"low", "Low"}, {"medium", "Medium"}, {"high", "High"}, {"ultra", "Ultra"}}, 0},   // read_setting; on Display: Graphics has no room left above the band
+		{"graphics_preset", "Graphics preset", "Sets resolution, HUD, AO, debanding, detail", {{"low", "Low"}, {"medium", "Medium"}, {"high", "High"}, {"ultra", "Ultra"}}, 0},   // read_setting; on Display: Graphics has no room left above the band
 		{"resolution_scale", "Internal resolution", "What the game renders at; 900p is its own",
 			{{"0.4", "360p"}, {"0.5", "450p"}, {"0.6", "540p"}, {"0.75", "675p"}, {"0.8", "720p"}, {"1.0", "900p"}, {"1.2", "1080p"}, {"1.6", "1440p"}, {"2.0", "1800p"}, {"2.4", "2160p"}, {"3.0", "2700p"}},
 			1, "1.0"},
@@ -188,15 +188,15 @@ int next_option(const SettingDef& d, const std::string& value, int dir)
 	return best >= 0 ? best : dir > 0 ? 0 : n - 1;
 }
 // from Moon River #133: no key of its own, it sets these (runtime/gfx_options.c gfx_presets, the same values)
-static const char* const k_preset_keys[4] = {"resolution_scale", "hud_upscale", "deband", "model_lod"};
-static const char* const k_presets[4][5] = {
-	{"low", "0.5", "off", "off", "game"},
-	{"medium", "1.0", "off", "on", "game"},
-	{"high", "1.2", "2x", "on", "highest"},
-	{"ultra", "1.6", "4x", "on", "highest"},
+static const char* const k_preset_keys[5] = {"resolution_scale", "hud_upscale", "deband", "model_lod", "ambient_occlusion"};
+static const char* const k_presets[4][6] = {
+	{"low", "0.5", "off", "off", "game", "off"},
+	{"medium", "1.0", "off", "on", "game", "off"},
+	{"high", "1.2", "2x", "on", "highest", "on"},
+	{"ultra", "1.6", "4x", "on", "highest", "on"},
 };
 // a row's value in its file. Window size is two keys there, width and height (runtime/pcmenu.c's A_SIZE does the same);
-// the graphics preset is the one its four keys match, else Custom
+// the graphics preset is the one its five keys match, else Custom
 std::string read_setting(const std::string& config, const SettingDef& d)
 {
 	const std::string ini = config + d.file;
@@ -204,13 +204,13 @@ std::string read_setting(const std::string& config, const SettingDef& d)
 		return ini_get(ini, "", "width", "1280") + "x" + ini_get(ini, "", "height", "720");   // gfx_options.c's defaults
 	if (!std::strcmp(d.key, "graphics_preset"))
 	{
-		static const char* const dflt[4] = {"1.0", "off", "on", "game"};   // the rows' defaults
+		static const char* const dflt[5] = {"1.0", "off", "on", "game", "off"};   // the rows' defaults
 		for (const auto& p : k_presets)
 		{
 			int m = 0;
-			while (m < 4 && same_value(ini_get(ini, "", k_preset_keys[m], dflt[m]), p[m + 1]))
+			while (m < 5 && same_value(ini_get(ini, "", k_preset_keys[m], dflt[m]), p[m + 1]))
 				m++;
-			if (m == 4)
+			if (m == 5)
 				return p[0];
 		}
 		return "Custom";
@@ -229,7 +229,7 @@ void write_setting(const std::string& config, const SettingDef& d, const std::st
 	{
 		for (const auto& p : k_presets)
 			if (value == p[0])
-				for (int m = 0; m < 4; m++)
+				for (int m = 0; m < 5; m++)
 					ini_set(ini, "", k_preset_keys[m], p[m + 1]);
 		return;
 	}

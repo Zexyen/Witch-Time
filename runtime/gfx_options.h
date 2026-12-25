@@ -61,7 +61,7 @@ int gfx_option_set(const char *key, const char *val);     /* [witchtime] rewrite
 /* [witchtime] from Moon River #133: Low / Medium / High / Ultra set these keys together and force nothing (they replace profile = low);
  * a file that matches none is Custom. pcmenu.c and the launcher (launcher/src/app.cpp k_gfx_presets) show them */
 #define GFX_PRESET_COUNT 4
-typedef struct { const char *id, *label, *resolution_scale, *hud_upscale, *deband, *model_lod; } GfxPreset;
+typedef struct { const char *id, *label, *resolution_scale, *hud_upscale, *deband, *model_lod, *ambient_occlusion; } GfxPreset;      /* ambient_occlusion: issue 348, as Moon River's presets */
 extern const GfxPreset gfx_presets[GFX_PRESET_COUNT];
 int gfx_preset_match(const GfxOptions *o);                 /* [witchtime] the preset o is, 0 .. GFX_PRESET_COUNT - 1; -1 = Custom */
 #endif

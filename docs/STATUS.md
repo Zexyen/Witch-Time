@@ -897,7 +897,7 @@ multiplied into the opaque scene's HDR colour right before the one full-screen `
   1.41 ms at 2160p; validation layer: the same 4 known `ShaderOutputNotConsumed` warnings with AO on and off; runs with
   FSR 3 Quality and FSR 1 Quality without errors.
 - **Not run**: Windows, NVIDIA, Intel, Steam Deck, macOS, Android; an on-foot fight; DLSS / FSR 4 / XeSS; the picture book
-  (other shaders: no resolve draw, so no AO). Not in the graphics presets; no row in the game's own Options screen.
+  (other shaders: no resolve draw, so no AO). On in the High and Ultra graphics presets (as Moon River), off in Low and Medium; no row in the game's own Options screen.
 
 ## Level of detail (2026-10-25)
 

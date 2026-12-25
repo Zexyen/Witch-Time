@@ -335,16 +335,17 @@ static const char *const k_default_ini =
 "language = auto\r\n";
 
 const GfxPreset gfx_presets[GFX_PRESET_COUNT] = {      /* [witchtime] Moon River #133's, at B3's heights: 450p, 900p (its own), 1080p, 1440p */
-    {"low",    "Low",    "0.5", "off", "off", "game"},
-    {"medium", "Medium", "1.0", "off", "on",  "game"},
-    {"high",   "High",   "1.2", "2x",  "on",  "highest"},
-    {"ultra",  "Ultra",  "1.6", "4x",  "on",  "highest"},
+    {"low",    "Low",    "0.5", "off", "off", "game",    "off"},
+    {"medium", "Medium", "1.0", "off", "on",  "game",    "off"},
+    {"high",   "High",   "1.2", "2x",  "on",  "highest", "on"},
+    {"ultra",  "Ultra",  "1.6", "4x",  "on",  "highest", "on"},
 };
 int gfx_preset_match(const GfxOptions *o) {
     for (int i = 0; i < GFX_PRESET_COUNT; i++) {
         const GfxPreset *p = &gfx_presets[i];
         if (fabsf(o->scale - (float)atof(p->resolution_scale)) < 1e-4f && o->hud_upscale == atoi(p->hud_upscale) &&
-            o->no_deband == !strcmp(p->deband, "off") && o->model_lod_high == !strcmp(p->model_lod, "highest")) return i;
+            o->no_deband == !strcmp(p->deband, "off") && o->model_lod_high == !strcmp(p->model_lod, "highest") &&
+            !o->ambient_occlusion == !strcmp(p->ambient_occlusion, "off")) return i;
     }
     return -1;
 }
@@ -668,7 +669,7 @@ int gfx_ini_refresh(const char *path) {
             if (ini_find(b, len, key, &fs, &fe)) { v = b + fs; vn = fe - fs; } else { v = t + vs; vn = ve - vs; stale = 1; }
             const GfxPreset *lp = &gfx_presets[0];
             const char *pv = !low ? NULL : !strcmp(key, "resolution_scale") ? lp->resolution_scale : !strcmp(key, "hud_upscale") ? lp->hud_upscale
-                                         : !strcmp(key, "deband") ? lp->deband : !strcmp(key, "model_lod") ? lp->model_lod : NULL;
+                                         : !strcmp(key, "deband") ? lp->deband : !strcmp(key, "model_lod") ? lp->model_lod : !strcmp(key, "ambient_occlusion") ? lp->ambient_occlusion : NULL;
             if (pv) { v = pv; vn = strlen(pv); }
             tn = vs;
         } else if (tn) {
