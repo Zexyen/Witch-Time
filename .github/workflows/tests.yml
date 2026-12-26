@@ -1,0 +1,46 @@
+# Witch Time's own checks: Affogato's build tool with this game's folder in it, and the game's own parts of the runtime.
+# Affogato tests the shared code itself; nothing of a dump is needed.
+name: Tests
+
+on:
+  pull_request:
+    paths: ['affogato', 'games/**', 'tests/**', 'config/**', 'docs/achievements.json', 'recomplauncher.json', '.github/workflows/release.yml', '.github/workflows/tests.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+
+      - name: release.yml and affogato/ are at the same Affogato version
+        run: |
+          v=$(sed -n 's/.*uses: Zexyen\/Affogato\/.*@//p' .github/workflows/release.yml)
+          tag=$(git ls-remote https://github.com/Zexyen/Affogato "refs/tags/$v" "refs/tags/$v^{}" | tail -n 1 | cut -f 1)
+          echo "$v is $tag, affogato/ is $(git -C affogato rev-parse HEAD)"
+          test "$tag" = "$(git -C affogato rev-parse HEAD)"
+
+      - name: Tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang lld
+
+      - name: The build tool with this game (affogato/tools/agbuild, games/bayonetta3/agbuild)
+        run: cargo test --release --locked --manifest-path affogato/tools/agbuild/Cargo.toml
+
+      - name: The game's own parts (games/bayonetta3/runtime)
+        run: |
+          G=games/bayonetta3/runtime L=games/bayonetta3/runtime/third_party/rl_achievements
+          t() { local name=$1; shift; clang -O2 -Wall -I $G -I affogato/runtime "tests/${name}_test.c" "$@" -lm -o "$RUNNER_TEMP/$name" && "$RUNNER_TEMP/$name"; }
+          for name in rebind debug_cmd training_mod quad_walk spider_ride spin_qte; do t $name; done
+          t language -w -I affogato/runtime/posix
+          t presence -I affogato/runtime/posix '-D__declspec(x)=' -lpthread
+          t prompts -DPROMPTS_NO_WIN -D_stricmp=strcasecmp $G/prompts.c affogato/runtime/tex_decode.c affogato/runtime/tex_pack.c
+          t achievements -DRC_DISABLE_LUA '-D__declspec(x)=' -DAG_VERSION='"v0.15.0"' -I $L/include -I $L/third_party/cjson \
+            -I $L/third_party/rcheevos/include -I $L/third_party/rcheevos/src $L/src/rl_achievements.c \
+            $L/third_party/cjson/cJSON.c $L/third_party/rcheevos/src/runtime/*.c $L/third_party/rcheevos/src/util/*.c

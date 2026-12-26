@@ -23,7 +23,7 @@ The runtime's log is `build/run/witch-time-game.log` in the app's folder, saves 
 the app the tables are made again by themselves (a few seconds); the game's files are not touched.
 
 A PC with Witch Time set up can also lay the same folder out, with the game's data hard-linked instead of copied:
-`build/wtbuild android` writes `build/android-export/` (`--out <folder>` for another place), whose `files/` goes to
+`build/agbuild android` writes `build/android-export/` (`--out <folder>` for another place), whose `files/` goes to
 `Android/data/com.zexyen.witchtime/files`; `--adb` copies it to a phone on USB.
 
 `config/env.txt` (optional, `KEY=value` lines) sets environment variables for the runtime, as a shell does on a PC: the
@@ -33,21 +33,21 @@ A PC with Witch Time set up can also lay the same folder out, with the game's da
 ## The game's code
 
 On a PC the game's code is translated to C and compiled for the PC's processor. On Android nothing is translated: the runtime
-maps the game's `main` and `sdk` where the console does and runs them (`runtime/native.c`; the approach is
+maps the game's `main` and `sdk` where the console does and runs them (`affogato/runtime/native.c`; the approach is
 [nxnative](https://github.com/seedds/nxnative)'s, which runs Switch games on Apple chips). What it changes in the mapped code:
 
 - reads of the thread pointer (a register Android's own C library uses) read the game's instead;
 - exclusive loads and stores get acquire / release ordering, which a newer processor than the console's needs;
 - the port's own changes to the game (the host functions that replace some of the game's, the frame-rate and screen-size
-  sites, the Options rows), which `wtbuild` writes as lines of `build/game.tbl` and the runtime applies when the game starts;
+  sites, the Options rows), which `agbuild` writes as lines of `build/game.tbl` and the runtime applies when the game starts;
 - calls out of the game's code (the SDK's functions) enter the runtime, which is the same as on a PC; the few SDK
   functions the port runs from your `sdk` run in place too.
 
 `build/game.tbl` also holds what the runtime needs to know of your dump (offsets, the SDK's fixed answers); the app makes
-it with the `wtbuild` it carries (`wtbuild phone`, `tools/wtbuild/src/android.rs`). The app's own game library
+it with the `agbuild` it carries (`agbuild phone`, `affogato/tools/agbuild/src/android.rs`). The app's own game library
 (`libgame.so`) holds none of it.
 
-A game library built on a PC the PC's way still works: `wtbuild compile --target android`, then `wtbuild link --target
+A game library built on a PC the PC's way still works: `agbuild compile --target android`, then `agbuild link --target
 android` (translated code, about 100 MB, a long compile; it needs `WitchTime-<version>-android-prebuilt.zip` unpacked into
 the Witch Time folder). The app uses `build/game.so` in its folder instead of its own when it is there.
 
@@ -93,17 +93,17 @@ settings raise that floor, at the cost of heat and battery: 27 fps in the fight 
 ```
 SDL_TAG=... FFMPEG_TAG=... GLSLANG_TAG=... VULKAN_HEADERS_TAG=... OPUS_TAG=... \
 TURNIP_TAG=... TURNIP_ZIP=... TURNIP_SHA256=... ADRENOTOOLS_COMMIT=... android/build_deps.sh <ndk r29> <deps>
-LLVM_ROOT=<ndk>/toolchains/llvm/prebuilt/linux-x86_64 CPATH=... WTBUILD_GLSLANG_LIBS=... \
-    build/wtbuild runtime --target android --out prebuilt-android
-gradle -p android assembleRelease -Pwitchtime.deps=<deps> -Pwitchtime.prebuilt=$PWD/prebuilt-android
+LLVM_ROOT=<ndk>/toolchains/llvm/prebuilt/linux-x86_64 CPATH=... AGBUILD_GLSLANG_LIBS=... \
+    build/agbuild runtime --target android --out prebuilt-android
+gradle -p android assembleRelease -Pag.deps=<deps> -Pag.prebuilt=$PWD/prebuilt-android
 ```
 
-The tags, `CPATH` and `WTBUILD_GLSLANG_LIBS` are those of job `android` in `.github/workflows/release.yml`, which is the
+The tags, `CPATH` and `AGBUILD_GLSLANG_LIBS` are those of job `android` in `affogato/.github/workflows/release.yml`, which is the
 reference. The runtime build needs SDL3, FFmpeg and libopus copied into `prebuilt-android/` first. The APK is signed with the
 debug key for now, so a newer build may need the old one uninstalled first (keep the data when asked).
 
-`SetupActivity.java` is the first screen (the dump, `wtbuild phone`). `WitchTimeActivity.java` is SDL's activity, which
-loads `libSDL3.so`, then the game library, then `libwitchtime.so`, whose
-`SDL_main` (`runtime/wt_main.c`) sets up the paths and runs the game. `TouchControls.java` is the touch layer (dusklight's
+`SetupActivity.java` is the first screen (the dump, `agbuild phone`). `WitchTimeActivity.java` is SDL's activity, which
+loads `libSDL3.so`, then the game library, then `libaffogato.so`, whose
+`SDL_main` (`affogato/runtime/ag_main.c`) sets up the paths and runs the game. `TouchControls.java` is the touch layer (dusklight's
 touch controls were the reference); it registers with SDL through `org/libsdl/app/TouchPadBridge.java`, since SDL's
 controller natives are package-private.

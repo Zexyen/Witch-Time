@@ -1,5 +1,4 @@
-/* runtime/debug_cmd.h: the names the debug commands take.
- *   clang -O1 -Wall -I runtime tests/debug_cmd_test.c -o /tmp/debug_cmd_test && /tmp/debug_cmd_test */
+/* runtime/debug_cmd.h: the names the debug commands take.  (.github/workflows/tests.yml) */
 #include <assert.h>
 #include <stdio.h>
 #include "debug_cmd.h"

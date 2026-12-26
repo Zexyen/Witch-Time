@@ -14,8 +14,8 @@ sdk at `0x7500000000` in the runtime). Everything here can be re-checked with th
 | `rtld` | 7,132 | `567cdd4c5251494c5cd70822e3ccc740c190c2b2` | | the loader |
 | `main.npdm` | 1,604 | | | program id `01004A4010FEA000`, "Application", main thread priority 44, core 0, stack 0x100000 |
 
-- All three segments of every NSO are LZ4-compressed with SHA-256 hashes (flags `0x3f`); `wtbuild nso2elf`
-  (`tools/wtbuild/src/nso.rs`, a port of B2recomp's `nso2elf.py`) converts them unchanged and the hashes match.
+- All three segments of every NSO are LZ4-compressed with SHA-256 hashes (flags `0x3f`); `agbuild nso2elf`
+  (`affogato/tools/agbuild/src/nso.rs`, a port of B2recomp's `nso2elf.py`) converts them unchanged and the hashes match.
 - main: MOD0 at text+8; DYNAMIC at 0x249b028; 626 dynamic symbols = 600 imports + 26 exports (`nnMain`,
   `nninitStartup`, `malloc`/`free`/`calloc`/`realloc`/`aligned_alloc`, `operator new`/`delete`, a few typeinfo and SDK
   class destructors). `DT_NEEDED`: `multimedia.nss`, `nnSdk.nss`. 180,844 relative relocations, 2,318 to imported
@@ -47,17 +47,17 @@ B3's SDK 13 better than B2's 3.6.0 did (e.g. `nvnBootstrapLoader` / proc names, 
 ### Version check
 
 The dump has no control data (no NACP); the game itself shows **1.2.0** on its title screen. The port identifies the
-build by main's build id. `tools/wtbuild/src/setup.rs` (step `verify`) holds the SHA-256 and size of each ExeFS file, three small RomFS archives
+build by main's build id. `games/bayonetta3/agbuild/mod.rs` (for the step `verify`) holds the SHA-256 and size of each ExeFS file, three small RomFS archives
 and a manifest hash of the RomFS file list (552 files, 15,047,510,227 bytes), the same way B2recomp checks for 1.2.
 
 ## 2. Imports the runtime must provide
 
-`runtime/gen/imports_all.txt` (written by the tables step) lists every import; a run with `WT_STRICT=report` prints
-each one without a handler (`STRICT: import "..." has no handler`) and the `fake audit:` counts (`runtime/hostrt.c`).
+`affogato/runtime/gen/imports_all.txt` (written by the tables step) lists every import; a run with `WT_STRICT=report` prints
+each one without a handler (`STRICT: import "..." has no handler`) and the `fake audit:` counts (`affogato/runtime/hostrt.c`).
 The numbers below were counted by B2recomp's `runtime_coverage.py` (removed 2026-11-02), which matched every import with
 the runtime file that handles it. Copied from B2recomp unchanged, the runtime handled 375 of the 600. After stage 1:
-402 by host handlers + 24 lifted from the player's sdk (`lifter/sdklift_roots.txt`) + the `nn::util` constants
-(`runtime/gen/sdkdata.c`). 174 have no handler yet; none of them is reached before the point where boot stops
+402 by host handlers + 24 lifted from the player's sdk (`games/bayonetta3/lifter/sdklift_roots.txt`) + the `nn::util` constants
+(`affogato/runtime/gen/sdkdata.c`). 174 have no handler yet; none of them is reached before the point where boot stops
 (section 7). By family (handled / imported, stage 1 end):
 
 | family | imported | no handler yet | notes |
@@ -78,13 +78,13 @@ fetches all of them at start; whether it calls any is not known yet (calling one
 
 ## 3. The lifter on B3's main
 
-- The lifter (`tools/wtbuild/src/lifter`, a port of `recomp.py` and `recomp_eh.py`: `lifter/README.md`) reads the
+- The lifter (`affogato/tools/agbuild/src/lifter`, a port of `recomp.py` and `recomp_eh.py`: `affogato/lifter/README.md`) reads the
   layout from the ELF (B2's constants are gone) and lifts main with landing-pad resume entries in 5 s: 55,277
   functions, 5,122,339 instructions, 407 C files (~0.6 GB).
 - New AdvSIMD forms (about 40 encodings, 1,100 sites): integer min/max, shifts by register (`ushl` is the most common),
   saturating add/sub, `mla`/`mls`, pairwise and across-lane sums, add/sub long/wide, `frint*`, `fcvta*`, `{s,u}sra`,
   `{r}shrn`, `orr`/`bic` immediate, integer by-element multiplies, one-lane `ld2`-`ld4`/`st2`-`st4`, `ld2r`-`ld4r`.
-  Checked against Unicorn by `lifter/test_b3.py` (200 words, 4,000 cases), now by `tools/lifter-check`, which also finds
+  Checked against Unicorn by `lifter/test_b3.py` (200 words, 4,000 cases), now by `affogato/tools/lifter-check`, which also finds
   `sq{r}dmulh` by element wrong when both lanes are INT32_MIN (v_ielem's 64-bit product overflows). What is left
   untranslated is zero padding, the MOD0 header and `udf` traps.
 - **Jump tables**: B3's compiler emits `adr xB, base; ldrb/ldrh wE, [table, idx]; add xB, xB, wE, lsl #2; br xB`, with up
@@ -96,8 +96,8 @@ fetches all of them at start; whether it calls any is not known yet (calling one
 
 ## 4. RomFS: `.pkz` archives
 
-72 archives + `movie/` (478 `.webm`, 2 `.avi`, folders `tutorial/`, `skilltree/`, `gallery/`). `wtbuild pkz list` lists
-them and `witch-time-game --pkz-dump` extracts them; `wtbuild dat list | extract` reads the DAT files inside (layout
+72 archives + `movie/` (478 `.webm`, 2 `.avi`, folders `tutorial/`, `skilltree/`, `gallery/`). `agbuild pkz list` lists
+them and `witch-time-game --pkz-dump` extracts them; `agbuild dat list | extract` reads the DAT files inside (layout
 below).
 
 ```
@@ -135,7 +135,7 @@ entry (0x20 bytes)
 - Entry names are paths (`core/core.dat`, `Text/BATTLE/bayo_EUde.bin`, `sound/bgm/BGM.bnk`); `root_000.pkz` holds the
   shader archives (`shader.dat`, `shadereff*.dat`, ...). The inner `.dat`/`.dtt` files are PlatinumGames DAT
   (`DAT\0`, as in B2), with `.bxm` XML; sound is Wwise `.bnk`.
-- **DAT** (little endian; B2recomp's `pgdat.py` had the only written copy; read by `tools/wtbuild/src/text.rs`
+- **DAT** (little endian; B2recomp's `pgdat.py` had the only written copy; read by `games/bayonetta3/agbuild/text.rs`
   `dat_entries`):
 
 ```
@@ -157,7 +157,7 @@ main reads `tpidr_el0` 206 times, with local-exec offsets +16 .. +96 (AArch64 TL
 block). B2's runtime gave each thread a zeroed block, which worked for B2. B3's block has an initial image: musl's
 `_init` (`DT_INIT`) calls `__nnmusl_init_dso` with (all relocated, so numbers arrive as image base + value):
 `x0` image base, `x2`/`x3` .tdata start / end (16 bytes: `{-1, 0}`, protobuf's thread cache), `x4` base + alignment (8),
-`x7` end of the block (.tbss end; 88 bytes in all). `runtime/b3_imports.c` records it and every thread block gets a copy.
+`x7` end of the block (.tbss end; 88 bytes in all). `affogato/runtime/b3_imports.c` records it and every thread block gets a copy.
 (x5, x6 and the stack arguments are other linker symbols: init/fini arrays, RELA, JMPREL, HASH, DYNAMIC.)
 
 ## 6. NVN 13.3.2 inside the sdk
@@ -165,17 +165,17 @@ block). B2's runtime gave each thread a zeroed block, which worked for B2. B3's 
 - **API version**: the game requires major 55 and minor >= 12 (main 0x7100d176c8).
 - **Proc table**: NVN 13.3.2 keeps no `"nvn..."` strings. `nvnDeviceGetProcAddress` (sdk 0x4ac810) binary-searches 532
   names stored without the `nvn` prefix (u32 offsets at sdk 0xb21038 into the names at 0xb1d723, search at 0x4ac310)
-  and takes the function from a parallel pointer array (GOT slot 0xce8030 -> 0xcd2bc0). `wtbuild nvn-procs` prints
+  and takes the function from a parallel pointer array (GOT slot 0xce8030 -> 0xcd2bc0). `agbuild nvn-procs` prints
   all 532 from the player's own sdk (e.g. `nvnTextureBuilderGetStorageSize` = 0x4b66e0, B2's was 0x2c9748). NVX
   extensions are a separate `strcmp` chain (0x4abee0).
 - **nvnDeviceGetInteger** (0x4a6db0 -> 0x4abd90): a switch with an `adr`/`ldrb` table; w0 preset to 55; a getter
-  `bool f(pname, int *out)` (0x499b60) answers the fixed ones. The tables step (`tools/wtbuild/src/tables.rs`) finds both by
+  `bool f(pname, int *out)` (0x499b60) answers the fixed ones. The tables step (`affogato/tools/agbuild/src/tables.rs`) finds both by
   their constants and takes 90 of 105 answers (GPU code versions 1.5 .. 1.16, pool / descriptor sizes and alignments) from the player's sdk.
 
 ### NVN 13.3.2 objects, as the sdk's own code reads them (stage 2)
 
-Found by disassembling the entry points `wtbuild nvn-procs` names; offsets are into the opaque objects the game hands
-over. The runtime keeps its own layout in those objects; these are what `runtime/nvn_sdk.c` rebuilds to run the sdk's
+Found by disassembling the entry points `agbuild nvn-procs` names; offsets are into the opaque objects the game hands
+over. The runtime keeps its own layout in those objects; these are what `affogato/runtime/nvn_sdk.c` rebuilds to run the sdk's
 texture-storage code.
 
 **NVNtextureBuilder** (the setters): +0x08 device, +0x10 storage pool, +0x18 offset, +0x20 flags, +0x24 target,
@@ -206,8 +206,8 @@ nvnDeviceInitialize; a value 0x76165656 disables compression), +0x1b30 kind of b
 (`N8nvrm_gpu33NvRmGpu_HwHalFunctions_GM200_BaseE`) method +0x90, which calls +0xa0, +0x120 .. +0x170 and reads the chip
 descriptor's kind table. HAL object = 0x38 bytes {vtable, descriptor, 2 factory arguments, 0}; descriptor of the Tegra X1:
 name "NVIDIA Tegra/Nintendo Switch" (twice) at +0 / +8, GPU id 0x12b at +0x10, factory at +0x18, kind table at +0x48
-(2-byte entries), count at +0x50. The tables step (`tools/wtbuild/src/sdklift.rs`) lifts all of these by name (`nvn`
-and `vmethod` roots) and writes their addresses to `runtime/gen/nvn_sdk_addrs.h`.
+(2-byte entries), count at +0x50. The tables step (`affogato/tools/agbuild/src/sdklift.rs`) lifts all of these by name (`nvn`
+and `vmethod` roots) and writes their addresses to `affogato/runtime/gen/nvn_sdk_addrs.h`.
 
 **Shader data** (nvnProgramSetShaders, NVNshaderData = {GPU code, control section}): the machine code starts at
 data + control +0x708. Graphics stages: 0x30, behind magic 0x12345678 (program header at +0x30); compute stages: 0 (bare
@@ -236,7 +236,7 @@ What stopped boot, in order, and what fixed it:
    -> up to 24, stopping at anything that writes the register or branches.
 10. The game stops presenting after ~90 frames: the applet model suspends it when its window is not in the foreground
     (`WT_FOCUS_NOTIFY=0` for test runs).
-11. `div` reached as a stub (garbage quotients) -> the lifted sdk `div` installed (`lifter/sdklift_install.txt`).
+11. `div` reached as a stub (garbage quotients) -> the lifted sdk `div` installed (`games/bayonetta3/lifter/sdklift_install.txt`).
 12. Crash while loading: main's state function at 0x6d760 was cut by a jump-table base whose `adr` and `br` had an
     `fmov s10` between them (taken as a write of x10) -> SIMD / FP destinations ignored; no table base is an entry now.
 13. Compute stages translated from the 0x12345679 header instead of the code -> code at data + control +0x708.
@@ -335,7 +335,7 @@ four. The screen sets the four labels (0x7100aa6148, MENU_OPTION_CATEGORY_001-00
 (0x7100a305b0: (category + 4) mod 4 by `& ~3`); L / R move the category with the same arithmetic (7 places in all) and
 every per-category choice (row table, count, Controller's own table) is a 4-case jump table (about 17 in the screen's code).
 
-**The fifth tab** (2026-11-10, "PC Settings"; `runtime/game_shim_eh.c` `h_tabs_select`, `runtime/options_row.c` `strip_method`).
+**The fifth tab** (2026-11-10, "PC Settings"; `games/bayonetta3/runtime/game_shim_eh.c` `h_tabs_select`, `games/bayonetta3/runtime/options_row.c` `strip_method`).
 The game keeps its four categories; the fifth tab is category 3 with another row list.
 - A tab is not a layout of its own: element 3..6 of `option0011.uid` each name the sub-layout ("option", 0x12), and a tab
   object binds itself to one by its number (tab method +0xb0 = 0x7100abbc00 -> 0x7100c14b44). Once bound, the layout
@@ -441,7 +441,7 @@ An exhaustive audit of all 26 callers of the HUD QTE prompt updater (`0x710098aa
 2. **Enemy Torture Attack / Climax spin QTE (`MEGATON`)**: `0x710010a9d8` (`EmBase`, shared across 55 enemies; `ba5000` prop) posts HUD prompt `0x0a` every active frame (input buffer GOT `0x71024a8fa0`/`+8`/`+18`, latched by `0x71009908b0` to GOT `0x71024a91f8`/`+10`/`+20`) and decrements counter `*(enemy + 2620)` from 24 when `(player + 6468 || player + 6472)` AND `0x710055bd94(player + 0x1780)` (`pressed & 0x00ff00f0 != 0`).
 3. **Hourglass time-reversal wheel**: player state `157` (`*(u32*)(player + 5208) == 157` -> `0x71004aaf4c`) reads `player + 6476` (CW) and `player + 6480` (CCW) to wind the hourglass forward or backward.
 
-`nnhid.c` exports signed spin direction (`game_mouse_spin`: `+1` CW, `-1` CCW, `0` idle) and atomic milliradian steps (`game_mouse_spin_mrad`) from `runtime/mouse_spin.h` (`[keyboard] mouse_spin`). `game_shim_eh.c` `mouse_spin_tick` (from `h_rebind_pads`, no re-lift needed) keeps the combat octant timers `>= 5` during gameplay without touching WASD, and during active Cutscene QTE / Torture Attack QTE / Hourglass states drives `MouseSpinPad` (freestanding 8-octant virtual left stick) into `all_pads[0]` or `gameplay_pads[0]`.
+`nnhid.c` exports signed spin direction (`game_mouse_spin`: `+1` CW, `-1` CCW, `0` idle) and atomic milliradian steps (`game_mouse_spin_mrad`) from `affogato/runtime/mouse_spin.h` (`[keyboard] mouse_spin`). `game_shim_eh.c` `mouse_spin_tick` (from `h_rebind_pads`, no re-lift needed) keeps the combat octant timers `>= 5` during gameplay without touching WASD, and during active Cutscene QTE / Torture Attack QTE / Hourglass states drives `MouseSpinPad` (freestanding 8-octant virtual left stick) into `all_pads[0]` or `gameplay_pads[0]`.
 
 **The camera and the right stick** (2026-12-10; the mouse camera, issue 404): the gameplay camera reads the player's block
 (`[camera + 0x7a8]` = player + 0x1780; sticks are floats of +-1000, right x / y at +0x18 / +0x1c) in `0x710063c148`
@@ -457,7 +457,7 @@ mouse's angle there. The camera also turns on its own in the training room secon
 
 ## 10. What the player is doing (2026-11-01; Discord Rich Presence)
 
-`runtime/presence.c` shows these; `game_shim_eh.c` `presence_tick` reads them on the game's thread once every 64 frames, in the empty
+`games/bayonetta3/runtime/presence.c` shows these; `game_shim_eh.c` `presence_tick` reads them on the game's thread once every 64 frames, in the empty
 function 0x7100983610 (`h_rebind_pads`: nothing is live across that call at 0x710095f40c). The message names below are as they are in
 `messcore.mcd`, `messhud.mcd` and `messmenu.mcd`, found through their hashes as immediates (section 8).
 
@@ -490,7 +490,7 @@ A local build's `build/gen_eh` older than PR 94 has no call to `h_rebind_pads`: 
 
 **The game ships no debug menu.** main's strings (122,118 of four characters or more) have none of a debug or stage-select menu, a
 cheat or a developer screen: every "debug" is NVN's or gRPC's, the one "test" of the game is the sub-phase name `Golem_test_000`.
-What follows is what `runtime/game_shim_eh.c` `debug_tick` calls instead (`WT_DEBUG=<file>`, docs/STATUS.md "Debug commands").
+What follows is what `games/bayonetta3/runtime/game_shim_eh.c` `debug_tick` calls instead (`WT_DEBUG=<file>`, docs/STATUS.md "Debug commands").
 
 **Phases.** Three records of 0x54 bytes: the current phase 0x7104d72f0c (section 10), the one before 0x7104d72f60, the one asked for
 0x7104d73008; 0x71008481fc moves asked -> current. A phase is asked for with 0x710066f464 (x0 the flow object 0x71024c2220, w1 the
@@ -516,7 +516,7 @@ there is no such effect: kind 1 with object 0 is the common file, kind 2 an obje
 
 ## 12. Achievements (Recomp Achievements)
 
-`runtime/achievements.c` and `runtime/game_shim_eh.c` expose Witch Time's achievement set (see [ACHIEVEMENTS.md](ACHIEVEMENTS.md))
+`games/bayonetta3/runtime/achievements.c` and `games/bayonetta3/runtime/game_shim_eh.c` expose Witch Time's achievement set (see [ACHIEVEMENTS.md](ACHIEVEMENTS.md))
 to [Recomp Achievements](https://github.com/elripalda/RecompAchievements) over `RL_SESSION`.
 
 - **Chapter completion, awards, secret bosses & Witch Trials (ids `1 .. 44`, `47 .. 50`)**:
@@ -533,7 +533,7 @@ to [Recomp Achievements](https://github.com/elripalda/RecompAchievements) over `
     (`0x80000000u >> id`): IDs `0..11` + `14` (`0xfff20000u`, 13 base-game Bayonetta 3 weapons); IDs `12` & `13` are Bayonetta 1/2 save-data bonuses.
   - `*(uint32_t *)(save_obj + 6496)` (`f_7100b2d030` / `f_7100b2d050`, `HOST_OVERRIDES` -> `h_demon_unlock`) holds owned Infernal Demons MSB-first
     (`0x80000000u >> id`): IDs `0..11` (`0xfff00000u`, all 12 Infernal Demons).
-- **Save loads**: `SAVE:/SlotData_%d.dat` reads in `runtime/nnfs.c` trigger `achievements_save_loaded()`, starting a 180-frame grace
+- **Save loads**: `SAVE:/SlotData_%d.dat` reads in `affogato/runtime/nnfs.c` trigger `achievements_save_loaded()`, starting a 180-frame grace
   window. The list is an `events` list (docs/achievements.json), and an event has no `earlier` flag: progress read from a save is
   fired right after `save_loaded` (sent once more when it is found outside the window), which the launcher keeps as Casual.
 - **Game-internal Bewitchments (RE reference; not currently exposed as Recomp Achievements)**:
@@ -559,5 +559,5 @@ to [Recomp Achievements](https://github.com/elripalda/RecompAchievements) over `
   at `0x71024c1dc0` (`+0x70` head, `+0x78` end; node `+0` entity, `+0x10` next; entity `+0x2c` flags bits `0..1` = dead/destroying,
   `+0x60` `Behavior*`). `EmBase` fields: `+0x16b0` (`s32` hp), `+0x16b4` (`s32` max_hp), `+0xddc8` (`s32` min_hp floor,
   honored by `EmBase::applyDamage` `0x71000d0750`, `EmBase::subHp` `0x7100083618`, and `0x71000d3da4`).
-  `runtime/training_mod.h` + `game_shim_eh.c` (`training_inf_hp_tick`) keeps `min_hp >= max_hp / 2` and refills `hp = max_hp`
+  `games/bayonetta3/runtime/training_mod.h` + `game_shim_eh.c` (`training_inf_hp_tick`) keeps `min_hp >= max_hp / 2` and refills `hp = max_hp`
   every frame in `p9a0_training` while clearing `min_hp` on forced despawn.
