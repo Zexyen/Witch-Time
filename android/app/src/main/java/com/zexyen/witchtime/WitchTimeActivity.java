@@ -15,10 +15,10 @@ import java.io.OutputStream;
 import org.libsdl.app.SDLActivity;
 
 /**
- * SDL's activity with the Witch Time runtime (libwitchtime.so, whose SDL_main is runtime/wt_main.c). The app's
+ * SDL's activity with the Witch Time runtime (libaffogato.so, whose SDL_main is affogato/runtime/ag_main.c). The app's
  * external files folder (Android/data/com.zexyen.witchtime/files) is a Witch Time folder as on a PC: targets/ (the
  * player's converted dump), config/, and build/game.so, the game library the player's PC built for Android
- * (wtbuild link --target android). Code cannot run from the shared storage, so game.so is copied into the app's
+ * (agbuild link --target android). Code cannot run from the shared storage, so game.so is copied into the app's
  * own files first and loaded before the runtime, which needs it.
  */
 public class WitchTimeActivity extends SDLActivity {
@@ -27,7 +27,7 @@ public class WitchTimeActivity extends SDLActivity {
     @Override
     protected void onCreate(Bundle state) {
         // a phone with a hinge changes shape while the game runs: the game's window is made for the widest shape a cover
-        // screen has (Galaxy Z Fold3: 2268x832, 2.73) and crops to the shape in use (runtime/game_shim_eh.c aspect_max)
+        // screen has (Galaxy Z Fold3: 2268x832, 2.73) and crops to the shape in use (games/bayonetta3/runtime/game_shim_eh.c aspect_max)
         if (getPackageManager().hasSystemFeature("android.hardware.sensor.hinge_angle"))
             try { Os.setenv("RECOMPS_ASPECT_MAX", "2.75", false); } catch (ErrnoException e) { /* the shape stays the start's */ }
         super.onCreate(state);
@@ -45,13 +45,13 @@ public class WitchTimeActivity extends SDLActivity {
 
     @Override
     protected String[] getLibraries() {
-        return new String[] { "SDL3", "witchtime" };
+        return new String[] { "SDL3", "affogato" };
     }
 
     @Override
     public void loadLibraries() {
         // the app's own game library (libgame.so) takes its tables from build/game.tbl; a game library built on a PC
-        // (build/game.so: lifted code, wtbuild link --target android) is used instead when it is there
+        // (build/game.so: lifted code, agbuild link --target android) is used instead when it is there
         File from = new File(getExternalFilesDir(null), "build/game.so");
         File to = new File(getFilesDir(), "game.so");
         if (from.isFile()) {

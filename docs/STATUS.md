@@ -1,5 +1,10 @@
 # Witch Time status
 
+Dated notes, kept as they were written. On 2026-12-25 the shared code moved to [Affogato](https://github.com/Zexyen/Affogato)
+(`affogato/`), so in older notes `wtbuild` is `agbuild`, `tools/wtbuild/` is `affogato/tools/agbuild/`, and `runtime/`,
+`launcher/`, `lifter/` and `tools/` are in `affogato/` or, for what is only this game's, in `games/bayonetta3/`. The `WT_*`
+variables kept their names.
+
 Stage 5 (2026-10-24): the title, the cutscenes (VP9 movies through FFmpeg), the prologue and **the first fights** run, with
 sound and scripted pad input (punch, kick, dodge, jump, movement: Verse 1 cleared, Verse 2 reached), without a "not
 implemented" stop in 1,500 s of the prologue and 1,100 s of chapter 1 (tessellation now drawn, no WT_VK_MISSING=warn). 30 fps movies; **chapter-1 fights about 59 fps**

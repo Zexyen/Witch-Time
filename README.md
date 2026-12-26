@@ -25,7 +25,7 @@
 
 An unofficial static recompilation of *Bayonetta 3* (Nintendo Switch) for PC, in the spirit and architecture of B2recomp. The game's AArch64 code is translated to C **locally on your PC from your own dump** and runs on a re-implemented system layer (threads, file system, input, audio, and NVN on Vulkan). This is not an emulator, and not a way to obtain the game.
 
-> **No game data is distributed here.** This repository contains no game code, no game assets, no Nintendo SDK code, and no keys. Everything derived from your dump (converted ELFs, translated C, compiled game libraries, caches) is generated locally into `targets/`, `build/`, `cache/`, and `runtime/gen/`, all of which are gitignored. Never share those directories.
+> **No game data is distributed here.** This repository contains no game code, no game assets, no Nintendo SDK code, and no keys. Everything derived from your dump (converted ELFs, translated C, compiled game libraries, caches) is generated locally into `targets/`, `build/`, `cache/`, and `affogato/runtime/gen/`, all of which are gitignored. Never share those directories.
 
 ## Status
 
@@ -35,16 +35,16 @@ An unofficial static recompilation of *Bayonetta 3* (Nintendo Switch) for PC, in
 | **Menus & cutscenes** | 60 fps by default (or your chosen `frame_rate`; timing stays real-time; pre-rendered movies remain 30 fps). |
 | **Resolution & graphics** | 1600×900 by default; `resolution_scale` renders higher (`1.2` = 1080p, `1.6` = 1440p, `2.4` = 4K; first run at a new non-1.0 scale compiles shaders once). Supports HDR, Model Detail, Film Grain, BC7 texture caching, and experimental ultrawide aspect ratios. |
 | **Upscaling & frame rate** | Experimental FSR 3.1 (Native AA and Quality–Ultra Performance), flexible frame rates (`frame_rate`: 30 / 40 / 60 / 90 / 120 / 144 / 165 / 240 fps, or any custom value 30–960 in [`config/graphics.ini`](config/graphics.ini), keeping real-time speed down to 15 fps), and experimental DLSS (Windows and Linux), FSR 4, Intel XeSS Super Resolution and Frame Generation (Windows), whose vendor files the launcher downloads once you accept their licence (Settings → Upscaling: Get DLSS, Get FSR 4, Get XeSS), or your own DLLs. |
-| **Input** | Full controller support with per-character in-game button rebinding (*Options → Controller → Controls*) and dynamic prompts (Switch, PlayStation, Xbox, Keyboard). Simultaneous keyboard + mouse support with mouse camera, rebindable in [`config/controllers.ini`](config/controllers.ini). |
+| **Input** | Full controller support with per-character in-game button rebinding (*Options → Controller → Controls*) and dynamic prompts (Switch, PlayStation, Xbox, Keyboard). Simultaneous keyboard + mouse support with mouse camera, rebindable in [`config/controllers.ini`](config/controllers.ini). HD rumble (Windows, Linux) on a DualSense, DualShock 4, Switch Pro, Switch 2 Pro, Xbox or Steam Controller (2026) pad through [RenHDrum](https://github.com/trzz1214/RenHDrum), whose own settings are in `renhdrum.ini` beside the game. |
 | **In-game settings** | Press `F1` or `Start + Select` to open the PC Settings overlay (pauses the game; includes *Quit to desktop*). The same options also appear in a dedicated **PC Settings** tab inside the game's Options menu, localized in every game language via the `text` setup step. Changes save to [`config/graphics.ini`](config/graphics.ini) with comments preserved (updates back up your previous file to `graphics.ini.bak`). |
-| **Mods** | Supports emulator-style code mods (`.pchtxt`, `.ips`) and RomFS data mods (`mods/`). See [`tools/wtbuild/README.md`](tools/wtbuild/README.md#mods). |
+| **Mods** | Supports emulator-style code mods (`.pchtxt`, `.ips`) and RomFS data mods (`mods/`). See [mods in the build tool's README](affogato/tools/agbuild/README.md#mods) and [data mods](games/bayonetta3/agbuild/README.md#data-mods). |
 | **Discord** | Rich Presence showing chapter, verse, difficulty, area, and chapter time (`discord_presence = off` disables it). |
 
 For technical progress and reverse-engineering details, see [`docs/STATUS.md`](docs/STATUS.md) and [`docs/RE_NOTES.md`](docs/RE_NOTES.md).
 
 ## What You Need
 
-You must provide your own legally dumped copy of *Bayonetta 3* (Update **1.2.0**; exact hashes are checked by `verify` in [`tools/wtbuild/src/setup.rs`](tools/wtbuild/src/setup.rs)) in one of these formats:
+You must provide your own legally dumped copy of *Bayonetta 3* (Update **1.2.0**; exact hashes are checked by `verify` against [`games/bayonetta3/agbuild/mod.rs`](games/bayonetta3/agbuild/mod.rs)) in one of these formats:
 
 - **A `.nup` package** (no keys needed) — One unencrypted file with the base game and Update 1.2.0 (or the update in a second `.nup`), made from your own dump with [NUP](https://github.com/a55uka/nup). It holds one program, so it usually comes without The Old Picture Book prologue; the rest of the game plays.
 - **NSP / XCI files** — Base game `.nsp`/`.xci` + Update 1.2.0 `.nsp` (or a merged `.xci`/`.nsp`, or a folder holding both) alongside your console's `prod.keys` (auto-detected next to the packages or in `~/.switch/prod.keys`, or passed with `--keys`). Witch Time extracts everything locally—including **Program 1 (The Old Picture Book prologue)**.
@@ -54,7 +54,7 @@ During setup, game data (`romfs/`) is placed into `targets/romfs` so the Witch T
 
 ## Getting Started (Releases)
 
-Prebuilt releases bundle the launcher, `wtbuild`, the compiled runtime (with FFmpeg), and LLVM (`deps/llvm` — `clang` + `lld`), so your PC translates and compiles the game code without needing system headers or a compiler installed.
+Prebuilt releases bundle the launcher, `agbuild` (the build tool), the compiled runtime (with FFmpeg), and LLVM (`deps/llvm` — `clang` + `lld`), so your PC translates and compiles the game code without needing system headers or a compiler installed.
 
 ### RecompLauncher (Recommended)
 
@@ -76,10 +76,10 @@ Releases are provided as both a `.tar.gz` archive and an `.AppImage` containing 
 - **CLI alternative:**
   ```sh
   # From NSP/XCI files (also extracts The Old Picture Book):
-  build/wtbuild setup --dump <base.nsp|.xci> --update <update-1.2.0.nsp> [--keys <prod.keys>]
+  build/agbuild setup --dump <base.nsp|.xci> --update <update-1.2.0.nsp> [--keys <prod.keys>]
 
   # Or from an already-extracted dump folder:
-  build/wtbuild setup --dump <dump-folder>
+  build/agbuild setup --dump <dump-folder>
   ```
 
 ### Windows
@@ -90,8 +90,8 @@ Releases are provided as both a `.tar.gz` archive and an `.AppImage` containing 
 2. Unzip it and run `witch-time.exe`, then select your NSP/XCI files (with `prod.keys`) or extracted dump folder.
    - **CLI alternative:**
      ```bat
-     build\wtbuild.exe setup --dump <base.nsp|.xci> --update <update-1.2.0.nsp> [--keys <prod.keys>]
-     build\wtbuild.exe setup --dump <dump-folder>
+     build\agbuild.exe setup --dump <base.nsp|.xci> --update <update-1.2.0.nsp> [--keys <prod.keys>]
+     build\agbuild.exe setup --dump <dump-folder>
      ```
 
 **Notes:**
@@ -99,12 +99,12 @@ Releases are provided as both a `.tar.gz` archive and an `.AppImage` containing 
   ```bat
   certutil -hashfile WitchTime-<version>-windows-x86_64.zip SHA256
   ```
-- **Video playback:** Cutscene movies decode in software using the bundled FFmpeg in `prebuilt\`, requiring no system codecs. Album video clips use Windows Media Foundation; Windows "N" editions need the Media Feature Pack (checked by `wtbuild deps`).
+- **Video playback:** Cutscene movies decode in software using the bundled FFmpeg in `prebuilt\`, requiring no system codecs. Album video clips use Windows Media Foundation; Windows "N" editions need the Media Feature Pack (checked by `agbuild deps`).
 - The game runs in its own window as `build\witch-time-game.exe` while the launcher waits for it.
 
 ### Android *(In Progress)*
 
-Targets AArch64 Android 10+ devices with Vulkan 1.1. Releases include `WitchTime-<version>-android.apk` and `WitchTime-<version>-android-prebuilt.zip`; you compile the Android game library (`game.so`) on your PC from your dump and copy it to the device. See [`android/README.md`](android/README.md) for current status, Turnip driver notes, and setup instructions.
+Targets AArch64 Android 10+ devices with Vulkan 1.1. The app is not in the releases yet: each run of the release workflow keeps it as an artifact (`WitchTime-<version>-android`). See [`android/README.md`](android/README.md) for current status, Turnip driver notes, and setup instructions.
 
 ## Direct Launch & Shortcuts
 
@@ -123,29 +123,46 @@ The `book` setup step builds it into `build/program1` (taking ~3 minutes). If om
 
 ## Building from Source
 
-A git checkout does not include `prebuilt/`, so the `link` step also builds the runtime (this also happens in a release if you modify files under `runtime/`; see [`tools/wtbuild/README.md`](tools/wtbuild/README.md)).
+The runtime, build tool and launcher are [Affogato](https://github.com/Zexyen/Affogato), which Witch Time shares with other ports. It is a git submodule, so clone with it (in a clone made without it: `git submodule update --init`):
+
+```sh
+git clone --recurse-submodules https://github.com/Zexyen/Witch-Time
+cd Witch-Time
+```
+
+A git checkout does not include `prebuilt/`, so the `link` step also builds the runtime (this also happens in a release if you modify the runtime's files; see [`affogato/tools/agbuild/README.md`](affogato/tools/agbuild/README.md)).
+
+| Folder | What |
+|---|---|
+| `games/bayonetta3/` | What is true of this game only: its names and settings (`runtime/project.h`), dump hashes, text and data fixes and the picture book's build (`agbuild/`, [README](games/bayonetta3/agbuild/README.md)), SDK lift roots and frame counters (`lifter/`), its game hooks, button prompts, achievements and Discord texts (`runtime/`), the launcher's screens (`launcher/`) |
+| `affogato/` | Affogato at a released version |
+| `android/` | The Android app |
+| `config/` | Default `graphics.ini` and `controllers.ini` (every key is explained inline) |
+| `tests/` | Tests of the game's own code; Affogato tests the shared code (`affogato/tests/run.sh`) |
+
+A fix to the shared code goes to Affogato first and comes here with its next version: check that version out in `affogato/`, set the same one in `.github/workflows/release.yml`, and commit both.
 
 ### Linux
 
-Install **Clang 19+**, **lld**, **Rust / Cargo**, and development headers/libraries for **SDL3**, **Vulkan**, **glslang**, **FFmpeg**, and **OpenGL** (`wtbuild deps` reports anything missing).
+Install **Clang 19+**, **lld**, **Rust / Cargo**, and development headers/libraries for **SDL3**, **Vulkan**, **glslang**, **FFmpeg**, and **OpenGL** (`agbuild deps` reports anything missing).
 
 ```sh
-cargo build --release --manifest-path tools/wtbuild/Cargo.toml
+cargo build --release --manifest-path affogato/tools/agbuild/Cargo.toml
 
 # From NSP/XCI files:
-tools/wtbuild/target/release/wtbuild setup --dump <base.nsp|.xci> --update <update-1.2.0.nsp> [--keys <prod.keys>]
+affogato/tools/agbuild/target/release/agbuild setup --dump <base.nsp|.xci> --update <update-1.2.0.nsp> [--keys <prod.keys>]
 
 # Or from an extracted dump folder:
-tools/wtbuild/target/release/wtbuild setup --dump <dump-folder>
+affogato/tools/agbuild/target/release/agbuild setup --dump <dump-folder>
 ```
 
-To also build the GUI launcher (`build/witch-time`), see [`launcher/README.md`](launcher/README.md).
+To also build the GUI launcher (`build/witch-time`), see [`affogato/launcher/README.md`](affogato/launcher/README.md).
 
-The setup pipeline runs these resumable steps: `deps verify convert mods tables lift compile link book text check` (supports `--only`, `--from`, and `--status`). See [`tools/wtbuild/README.md`](tools/wtbuild/README.md#steps) for details.
+The setup pipeline runs these resumable steps: `deps verify convert mods tables lift compile link book text check` (supports `--only`, `--from`, and `--status`). See [`affogato/tools/agbuild/README.md`](affogato/tools/agbuild/README.md#steps) for details.
 
 ### Windows
 
-Building the runtime from source requires **llvm-mingw** plus MinGW builds of **SDL3**, **FFmpeg**, **glslang**, and the **Vulkan headers** pointed to by `CPATH` and `LIBRARY_PATH`. CI cross-builds everything on Linux via `wtbuild runtime --target windows --out prebuilt`—see the `windows` job in [`.github/workflows/release.yml`](.github/workflows/release.yml) for the reference setup.
+Building the runtime from source requires **llvm-mingw** plus MinGW builds of **SDL3**, **FFmpeg**, **glslang**, and the **Vulkan headers** pointed to by `CPATH` and `LIBRARY_PATH`. CI cross-builds everything on Linux via `agbuild runtime --target windows --out prebuilt`—see the `windows` job in [`affogato/.github/workflows/release.yml`](affogato/.github/workflows/release.yml) for the reference setup.
 
 ### macOS *(Experimental, Apple Silicon)*
 
@@ -155,13 +172,13 @@ Install Apple's Command Line Tools (`xcode-select --install`) and the required d
 
 ```sh
 brew install rust sdl3 molten-vk vulkan-loader vulkan-headers glslang spirv-tools ffmpeg
-cargo build --release --manifest-path tools/wtbuild/Cargo.toml
-tools/wtbuild/target/release/wtbuild setup --dump <dump-folder>
+cargo build --release --manifest-path affogato/tools/agbuild/Cargo.toml
+affogato/tools/agbuild/target/release/agbuild setup --dump <dump-folder>
 ```
 
-The `link` step builds `libwitchtime.dylib`, `witch-time-game`, `libwt_glslang.dylib`, and `build/game.dylib`. To also build the launcher (`build/witch-time` and `build/Witch Time.app`), install `cmake`, `ninja`, and `freetype` via Homebrew and follow [`launcher/README.md`](launcher/README.md).
+The `link` step builds `libaffogato.dylib`, `witch-time-game`, `libag_glslang.dylib`, and `build/game.dylib`. To also build the launcher (`build/witch-time` and `build/Witch Time.app`), install `cmake`, `ninja`, and `freetype` via Homebrew and follow [`affogato/launcher/README.md`](affogato/launcher/README.md).
 
 ## Credits & License
 
-The lifter, runtime, and build system originate from **B2recomp** (K0NL), building on [ssbu-recomp](https://github.com/Denkishi/ssbu-recomp) (Denkishi). Licensed under **GPL-3.0**—see [`NOTICE.md`](NOTICE.md) and [`LICENSE`](LICENSE).
+The lifter, runtime, build system and launcher are **[Affogato](https://github.com/Zexyen/Affogato)**, taken out of Witch Time; they originate from **B2recomp** (K0NL), building on [ssbu-recomp](https://github.com/Denkishi/ssbu-recomp) (Denkishi). Licensed under **GPL-3.0**—see [`NOTICE.md`](NOTICE.md) and [`LICENSE`](LICENSE).
 

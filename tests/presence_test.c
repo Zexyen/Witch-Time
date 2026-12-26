@@ -1,5 +1,4 @@
 /* runtime/presence.c: the activity text for each kind of state, and the IPC framing against a socket that answers as Discord does.
- *   clang -O1 -w -I runtime -I runtime/posix '-D__declspec(x)=' tests/presence_test.c -lpthread -o /tmp/presence_test && /tmp/presence_test
  * (Linux; the Windows pipe calls are not exercised.) */
 #include <assert.h>
 #include <signal.h>

@@ -1,30 +1,34 @@
 # Working on Witch Time
 
-Build steps are in `README.md` ("Building from Source") and `tools/wtbuild/README.md`; current state is in
+Build steps are in `README.md` ("Building from Source") and `affogato/tools/agbuild/README.md` (this game's own commands: `games/bayonetta3/agbuild/README.md`); current state is in
 `docs/STATUS.md`; reverse-engineering notes are in `docs/RE_NOTES.md`. This file holds the rules those do not.
 
 ## Where changes go
 
-- The lifter is Rust only: `tools/wtbuild/src/lifter`. There is no Python reference to keep in step.
-- Generic runtime, Vulkan, launcher, input, build and CI changes usually apply to the sibling ports too (Hotel Luigi,
-  Moon River, Storybook) and to the Affogato template. Say in the PR which of them need it. Game hooks stay per game.
+- The lifter is Rust only: `affogato/tools/agbuild/src/lifter`. There is no Python reference to keep in step.
+- The runtime, the build tool, the launcher and the release workflow are Affogato's, shared with Hotel Luigi, Moon River and
+  Storybook: a git submodule in `affogato/` at a released version. What is true of Bayonetta 3 only goes in `games/bayonetta3/`.
+- A generic change is made and tried in `affogato/` here, then goes to the Affogato repository in a PR of its own, with a hook
+  whose default leaves the other games as they are (`affogato/AGENTS.md`). This repository then moves to the version that has
+  it: `affogato/` and the version in `.github/workflows/release.yml` change together.
 - Never commit game code, game data, dumps, keys or saves.
 
 ## Building
 
-- Never give `wtbuild setup --dump` a `targets` folder: it truncates the exefs files it reads. Use the original dump.
-- After a runtime change: `wtbuild setup --repo . --only compile --dump <dump>`, then the same with `--only link`.
+- Never give `agbuild setup --dump` a `targets` folder: it truncates the exefs files it reads. Use the original dump.
+- After a runtime change: `agbuild setup --repo . --only compile --dump <dump>`, then the same with `--only link`.
 - A `build/gen_eh` copied from another checkout can predate newer overrides, which then silently never run. Re-lift with
-  `wtbuild lift targets/exefs/main.elf build/gen_eh`, compile, and check with `grep h_<name> build/gen_eh/c_*.c`, not `nm`.
+  `agbuild lift targets/exefs/main.elf build/gen_eh`, compile, and check with `grep h_<name> build/gen_eh/c_*.c`, not `nm`.
 - Never build or link while a game run from the same checkout is going: it replaces the runtime that run has loaded.
 
 ## Checks before a PR
 
-- `tests/run.sh` (all C unit tests, or `tests/run.sh <name>`).
-- `cargo test --release --locked --manifest-path tools/wtbuild/Cargo.toml`. For a deliberate output change, re-bless with
-  `WTBUILD_BLESS=1` and commit the goldens with it.
-- `wtbuild smoke` for changes to the link step or `runtime/game_shim_eh.c`.
-- Lifter changes: `tools/lifter-check` (Unicorn), run as in `.github/workflows/lifter-check.yml`.
+- The game's own C tests, `tests/*_test.c`: the commands are in `.github/workflows/tests.yml`. For a change in `affogato/`, also
+  `affogato/tests/run.sh` (all, or `run.sh <name>`).
+- `cargo test --release --locked --manifest-path affogato/tools/agbuild/Cargo.toml`. For a deliberate output change, re-bless with
+  `AGBUILD_BLESS=1` and commit the goldens with it.
+- `agbuild smoke` for changes to the link step or `games/bayonetta3/runtime/game_shim_eh.c`.
+- Lifter changes: `affogato/tools/lifter-check` (Unicorn), run as in `affogato/.github/workflows/lifter-check.yml`.
 - Say plainly what was run and what was not (Windows, AMD / NVIDIA / Intel, Steam Deck).
 
 ## Running the game in a test
@@ -40,7 +44,7 @@ Build steps are in `README.md` ("Building from Source") and `tools/wtbuild/READM
 - `WT_DEBUG=<file>` takes commands (jump to a phase, spawn, press buttons); see `docs/STATUS.md`, "Debug commands". Write to a
   temporary name and `mv` it into place.
 - After a `VK_ERROR_DEVICE_LOST`, check `journalctl -k` for a GPU reset and ask before starting the game again.
-- Keep `WT_VK_CACHE` under 200 characters: longer paths are cut off (`vkc_dir` in `runtime/nvn_vk_m4.c`).
+- Keep `WT_VK_CACHE` under 200 characters: longer paths are cut off (`vkc_dir` in `affogato/runtime/nvn_vk_m4.c`).
 
 ## Releases and artwork
 

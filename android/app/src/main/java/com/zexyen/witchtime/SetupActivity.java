@@ -24,8 +24,8 @@ import java.nio.file.Files;
 
 /**
  * The app's first screen: makes the game ready from the player's own dump, on the phone, then starts it
- * (WitchTimeActivity). The work is wtbuild's (`wtbuild phone`, tools/wtbuild/src/android.rs), which the app carries as
- * libwtbuild.so: it reads the dump, places the game's files in the app's folder and writes build/game.tbl, the tables
+ * (WitchTimeActivity). The work is agbuild's (`agbuild phone`, affogato/tools/agbuild/src/android.rs), which the app carries as
+ * libagbuild.so: it reads the dump, places the game's files in the app's folder and writes build/game.tbl, the tables
  * the app's game library runs the game's own code with. Nothing is compiled.
  *
  * The dump is looked for in the app's folder (Android/data/com.zexyen.witchtime/files/dump) and, once the player allows
@@ -107,7 +107,7 @@ public class SetupActivity extends Activity {
             String error = "";
             int code = -1;
             try {
-                Process p = new ProcessBuilder(getApplicationInfo().nativeLibraryDir + "/libwtbuild.so", "phone", files.getPath(), "--dump", from.getPath())
+                Process p = new ProcessBuilder(getApplicationInfo().nativeLibraryDir + "/libagbuild.so", "phone", files.getPath(), "--dump", from.getPath())
                     .redirectErrorStream(true).start();
                 BufferedReader r = new BufferedReader(new InputStreamReader(p.getInputStream(), StandardCharsets.UTF_8));
                 for (String line; (line = r.readLine()) != null; ) {

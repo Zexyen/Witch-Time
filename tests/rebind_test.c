@@ -1,5 +1,5 @@
 /* runtime/rebind.h: a layout moves buttons and nothing else, a mask comes back to the button that presses it, and the game's
- * four types are what 0x7100b22ee0 says.   clang -O2 -Wall -I runtime tests/rebind_test.c -o build/rebind_test && build/rebind_test */
+ * four types are what 0x7100b22ee0 says. */
 #include <stdio.h>
 #include <string.h>
 #include "rebind.h"

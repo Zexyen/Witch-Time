@@ -1,0 +1,121 @@
+# Frame counters that move by the 60 Hz frames of game time due to them above 60 fps (lifter/fps.rs patch_op; the rules
+# are runtime/game_shim_eh.c fps_ci / fps_cf). Found by the census (docs/STATUS.md, "Frame rates above 60"; `agbuild fps-census`)
+# and read one by one. <store address> <what it counts>
+# First batch (2026-10-27; census at 60 and 120, Shibuya street fight): frame-locked on the game's thread, visited
+# once per update, the add per visit a constant (or 1). Not read in the game's code yet beyond that.
+7100814268 float -= 1/60 a frame (seconds at 60), 8 objects  [x19 + 3092]
+7100627d18 float -= 1/60 a frame  [x19 + 1620]
+71006274b8 float += 0.1 a frame  [x19 + 1016]
+710077397c float -= 0.33 a frame  [x19 + 104]
+7100084328 float -= 0.1 a frame, 5 objects  [x21 + 3168]
+7100c8a7cc float countdown -1.0 a frame, 195 objects  [x19 + 2368]
+710064cff8 float countdown -1.0 a frame  [x19 + 2456]
+710055a83c int countdown -1 a frame  [x19 + 380]
+710055a8dc int countdown -1 a frame  [x19 + 396]
+710055a8f0 int countdown -1 a frame  [x19 + 428]
+710055a41c int countdown -1 a frame: the double-tap-dodge window (two quick dodges while moving: the demon form)  [x19 + 956]
+# Checked (census of the patched build at 120 against 60): each of the first 10 adds about half as much per visit at 120
+# (ratio 1.85 .. 2.11), i.e. keeps the game's time. 7100694cbc / 7100694d60 (float -= 0.05165 / 0.2719, [x21 + 0],
+# 7100692284) did not (ratio 1.19, the field changes from update to update): not listed until read.
+# 710055a41c (2026-10-27): found from a player report (the demon form's double-tap dodge failed above 60): scripted
+# double-taps while moving forward, 0.12 / 0.20 / 0.30 s apart, transform at 60 for 0.12 and 0.20, at 120 only for
+# 0.12; six frame-locked countdowns of the double-tap census patched, then bisected to this one: with it, 0.20
+# transforms at 120 and 0.30 still does not, as at 60.
+# The stick-motion tracker 0x710055a7ec (issue 134; called once a logic step by the player's input update 0x7100559ebc,
+# B2's 0x71000579d0): moves such as back, forward + attack and forward, forward + attack rarely came out at 120 because
+# every one of its windows counts logic steps. Two arrays of 8 octant countdowns (+0x178.. set to 22 at a push,
+# +0x198.. set to 27) for the stick rotations; 710055a83c / 710055a8dc / 710055a8f0 above are three of them.
+710055a814 int countdown -1 a frame: octant 0 of the 22-frame array (loaded through x0, stored through x19)  [x19 + 376]
+710055a828 int countdown -1 a frame: octant 0 of the 27-frame array  [x19 + 408]
+710055a850 int countdown -1 a frame: octant 1 of the 27-frame array  [x19 + 412]
+710055a864 int countdown -1 a frame: octant 2 of the 22-frame array  [x19 + 384]
+710055a878 int countdown -1 a frame: octant 2 of the 27-frame array  [x19 + 416]
+710055a88c int countdown -1 a frame: octant 3 of the 22-frame array  [x19 + 388]
+710055a8a0 int countdown -1 a frame: octant 3 of the 27-frame array  [x19 + 420]
+710055a8b4 int countdown -1 a frame: octant 4 of the 22-frame array  [x19 + 392]
+710055a8c8 int countdown -1 a frame: octant 4 of the 27-frame array  [x19 + 424]
+710055a904 int countdown -1 a frame: octant 6 of the 22-frame array  [x19 + 400]
+710055a918 int countdown -1 a frame: octant 6 of the 27-frame array  [x19 + 432]
+710055a92c int countdown -1 a frame: octant 7 of the 22-frame array  [x19 + 404]
+710055a940 int countdown -1 a frame: octant 7 of the 27-frame array  [x19 + 436]
+# The push windows: a push opens 10 frames (15 for one state) for the next one; a second push the same way opens
+# "same direction twice" for 10 / 15, the opposite way "back, forward" for 10 / 15; a second set with its own lengths.
+710055ae94 int countdown -1 a frame: the window for the next push (10 / 15)  [x19 + 480]
+710055ac4c int countdown -1 a frame: the same direction twice (10 / 15; two decrement paths into this store)  [x19 + 492]
+710055ac5c int countdown -1 a frame: opposite directions, back then forward (10 / 15)  [x19 + 488]
+710055af08 int countdown -1 a frame: the second set's window for the next push (15, then 10)  [x19 + 516]
+710055ac6c int countdown -1 a frame: the second set's same direction twice (15)  [x19 + 528]
+710055ac7c int countdown -1 a frame: the second set's opposite directions (15)  [x19 + 524]
+710055ac8c int countdown -1 a frame: 5 after a push from neutral  [x19 + 500]
+710055acc4 int countdown -1 a frame: 5 after a push from neutral  [x19 + 560]
+710055ac9c int countdown -1 a frame (set outside the tracker)  [x19 + 504]
+710055acac int countdown -1 a frame (set outside the tracker; the command decoder 0x710055b058 waits while it is above 0)  [x19 + 1024]
+710055afa8 float countdown -1.0 a frame: 10 / 6 / 2 after the 1st / 2nd / later quick push  [x19 + 1044]
+710055b01c int countdown -1 a frame: 45 after a push, the push count +0x41c is reset at 0 (two decrement paths)  [x19 + 1048]
+# The command decoder 0x710055b058 (runs right after the tracker): per-command buffers through x24 (32 entries each,
+# input + 0x2b8 / + 0x338). A press waits in the first until an action takes it (20 steps, 28 for the kick, 5 for jump
+# and dodge, 40 for the demons), so an attack pressed during a recovery still comes out; the move check
+# 0x710044fb10 tests it with the tracker's windows.
+710055b2d4 int countdown -1 a frame: the press buffer of each command (20 / 28 / 5 / 40)  [x24 - 128]
+710055b2e4 int countdown -1 a frame: the second-press window of each command (20)  [x24 + 0]
+710055b93c int up-counter +1 a frame while the last demon command's button is held, kept at 10: tap or hold  [x8 + 0]
+710055b18c int countdown -1 a frame: 2-step command lockout after some states begin  [x19 + 1036]
+# Witch Time (issue 134): the dodge's own window and Witch Time's length already take the step. Frame-locked: the
+# 5-step window after a hit lands (Viola's parry, Bat Within and Mahaa-Kalaa turn the hit into Witch Time while it is
+# above 0), and the Witch Time manager 0x71007a231c's slow-down slots (B2's 0x7100b01ce8, "Witch Time's end"): each
+# holds a rate for a number of frames. Its +0x70, +0x7c, +0xac and +0x174 are not listed: never set above 0, an STP
+# store, or a one-update flag.
+7100435754 int countdown -1 a frame: the window after a hit lands, before the damage (5)  [x19 + 10872]
+71007a2344 int countdown -1 a frame: the slow-down before Witch Time and of finishing hits (16 at 0.125, 20, ...)  [x19 + 56]
+71007a2394 int countdown -1 a frame: the enemies' slow-down on a finishing hit (2 .. 60)  [x19 + 68]
+71007a25ac int countdown -1 a frame: the near-freeze when Bayonetta is hit (10 at 0.01)  [x19 + 152]
+71007a25bc int countdown -1 a frame: the long slow-down of a fatal hit (60 at 0.01)  [x19 + 80]
+71007a259c int countdown -1 a frame: Witch Time's second mode (60 at 0.2, one enemy's attack)  [x19 + 144]
+71007a258c int countdown -1 a frame: Witch Time may not start, a running one ends (2)  [x19 + 156]
+# Hit-stops and vibration (issue 134 follow-up, 2026-11-05; census of the Shibuya fight at 60 and 120). Bayonetta's own
+# hits never use the engine's time nodes (their timers are floats that take the step); an enemy's attack landing does
+# (0x71000d3440: the attacker and its victim freeze 2 .. 12 frames at 0.01, 30 for one enemy) and Bayonetta's damage
+# state 204 (5 frames). The node's delay +0x34 is never above 0 (every request passes 0) and the objects' delay slots
+# (0x71000830a0, 0x7100501240) are "after this update's hits", so neither is listed.
+7100c1f904 int countdown -1 a frame: a time node's hit-stop frames (the node tick 0x7100c1f798)  [x14 + 48]
+# The pad's vibration blend 0x7100cc3710 (B2recomp's issue 53: "vibration feels weaker at 120"): each rumble request
+# sets a count of steps over which amplitude and frequency are blended; at 120 every rumble lasted half as long.
+7100cc376c int countdown -1 a frame: steps left of a slot-A rumble (30 / 60 / 120 ...)  [x11 + 16]
+7100cc37ec int countdown -1 a frame: steps left of a slot-B rumble (the hit pulse: 3)  [x11 + 112]
+# The rides at frame_rate (issue 156; 2026-11-16): the ride set pieces (state flag 16) ran at 60 at most until then, so their
+# own timers were never met above it. A census at 60 and 120 of six ride phases reached by the debug `phase` command
+# (p100_GomoraSlider1, p100_GomoraWaterSkiing, p140_Heli1, p140_3JumpEvent, p380_MalphasRide_ChasePart,
+# p460_Gomo_Ride_Battle; forward held, the attack keys in turn): the frame-locked sites not seen in the fights, read in
+# the lifted code; listed are the plain countdowns of a constant a frame. What each one times in the game is not known.
+710034078c float countdown -1.0 a frame, to 0, of the ridden demon (7100340768); at 0 it clears +4500 / +4504  [x0 + 5404]
+7100422f80 int countdown -1 a frame, not below 0 (71004224b0); beside it +1740 already takes the step  [x22 + 1736]
+710043e600 float -= 0.2 a frame while a button test holds (710043af7c, the demon ridden on the Gomorrah and spider rides)  [x24 + 0]
+710043e940 float -= 0.2 a frame: the same field, the function's second path  [x24 + 0]
+710079bd88 float -= 1/60 a frame (seconds at 60): a list of timed entries, each unlinked at 0 (710079bd30)  [x9 + 8]
+71007a01d4 float countdown -1.0 a frame, to 0 (710079fc54; 400 steps long in a hand run of the spider ride)  [x19 + 748]
+7100086e04 float -= 2.0 a frame while +1816 is above 0 (7100086900)  [x22 + 1820]
+71000dc694 int countdown -1 a frame, not below 0 (71000db480)  [x26 + 3564]
+71000dd0cc int countdown -1 a frame, set to 4 (71000db480)  [x26 + 356]
+71003b5840 float -= 1/60 a frame, to 0 (seconds at 60; 71003b5794); most visits add 0, so the census below cannot show it  [x19 + 6596]
+71006e1c2c int countdown -1 a frame over an array, each cleared at 0 (71006e12d8)  [x8 + 0]
+7100780a18 int countdown -1 a frame, not below 0 (7100780904; its neighbours +7144 and +7756 were not visited)  [x19 + 7744]
+7100814210 int countdown -1 a frame, not below 0 (71008132f8)  [x19 + 3088]
+7100814234 float += 1/60 a frame up to 1.0: the way back of 7100814268 above  [x19 + 3092]
+# Checked (census of the patched build at 120 against the runs at 60): where the run held 120 each adds half as much a
+# visit (ratio 1.92 .. 2.00; in the heliport fight of p100, 59-67 fps, 1.28). Taken out again: 71006843b4 (an int
+# countdown in entries of 320 bytes, 7100682c60: ratio 1.50, it is visited more than once an update) and 71003b5bf0
+# (an int countdown, 71003b5bcc: 40 visits, too few to tell).
+# Not listed from that census: 710039d4d8 and 710035c178 (the add is the time node's step / 60 already: the census ratio
+# was near 1 only because most visits add 0), 7100316084 (a ring index), 710098967c / 7100988274 / 71007f2968 (list
+# counts), 7100c62330 (an effect emitter's interval in frames: twice the emissions a second at 120), 7100c8a290 (a fade of
+# 0.004 a frame), 710009a630 and 7100c84cd0 (up-counters, no reader found), and the engine's waits and handle counts.
+# The combo points (issue 461): the combo tick 0x710079f434 counts down how long each row stays (three rows before the
+# points start, three after), and the combo ends and is paid out when no row is left. At 144 it ended after 0.42 of the
+# time, so hits that link at 60 did not. The manager's float at +760 takes the step already; 710079f494 (int, +788) was
+# never seen above 0: not listed.
+710079f564 float countdown -1.0 a frame: the first row  [x19 + 20]
+710079f674 float countdown -1.0 a frame: the second row  [x19 + 140]
+710079f780 float countdown -1.0 a frame: the third row  [x19 + 260]
+710079f89c float countdown -1.0 a frame: the second set's first row  [x19 + 380]
+710079f8d8 float countdown -1.0 a frame: the second set's second row  [x19 + 500]
+710079f914 float countdown -1.0 a frame: the second set's third row  [x19 + 620]

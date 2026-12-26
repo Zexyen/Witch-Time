@@ -1,7 +1,7 @@
 #!/bin/sh
 # The Android builds of what the runtime links against, made with the NDK (CI's job android; also by hand):
 #     SDL_TAG=... FFMPEG_TAG=... GLSLANG_TAG=... VULKAN_HEADERS_TAG=... OPUS_TAG=... TURNIP_TAG=... TURNIP_ZIP=... TURNIP_SHA256=... ADRENOTOOLS_COMMIT=... android/build_deps.sh <ndk> <out>
-# (the tags are release.yml's env). <out> gets sdl3/, ffmpeg/, glslang/ (static, no optimizer), vulkan-headers/, opus/
+# (the tags are those of affogato/.github/workflows/release.yml). <out> gets sdl3/, ffmpeg/, glslang/ (static, no optimizer), vulkan-headers/, opus/
 # (libopus.so, which the runtime opens itself: nnaudio.c; a PC has the system's) and sdl-java/ (SDL's Java side, which
 # the app compiles: it must be SDL3's own version, android/app/build.gradle).
 set -eu
@@ -48,7 +48,7 @@ cd "$OUT/src/ffmpeg"
     --disable-avfilter --disable-network --disable-encoders --disable-muxers --disable-debug >/dev/null
 make -j"$(nproc)" >/dev/null && make install >/dev/null
 cp COPYING.LGPLv2.1 "$OUT/ffmpeg/"
-# The Vulkan driver the app runs on Adreno GPUs (runtime/nvn_vk.c, vk_own_loader): a Mesa Turnip build, and libadrenotools, which loads it in place of the
+# The Vulkan driver the app runs on Adreno GPUs (affogato/runtime/nvn_vk.c, vk_own_loader): a Mesa Turnip build, and libadrenotools, which loads it in place of the
 # phone's. The file is a prebuilt, so its checksum is pinned. Measured on an Adreno 740 (AYN Thor): the stock driver loses most of the world in a fight
 if [ ! -f "$OUT/turnip/libvulkan_turnip.so" ]; then
     rm -rf "$OUT/turnip" "$OUT/src/adrenotools" "$OUT/src/adrenotools-build"

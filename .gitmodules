@@ -1,0 +1,3 @@
+[submodule "affogato"]
+	path = affogato
+	url = https://github.com/Zexyen/Affogato

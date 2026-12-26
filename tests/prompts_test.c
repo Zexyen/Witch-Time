@@ -1,6 +1,5 @@
 /* runtime/prompts.c through the texture decoders: the ASTC blocks must decode to the luminance and alpha asked for, and each
- * prompt set must paint what it says. With an argument, writes the four sets as <arg>/<family><format>.rgba (256 x 512).
- *   clang -O2 -I runtime tests/prompts_test.c runtime/prompts.c runtime/tex_decode.c -lm -o /tmp/prompts_test && /tmp/prompts_test */
+ * prompt set must paint what it says. With an argument, writes the four sets as <arg>/<family><format>.rgba (256 x 512).  (.github/workflows/tests.yml) */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
