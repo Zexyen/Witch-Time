@@ -921,9 +921,12 @@ multiplied into the opaque scene's HDR colour right before the one full-screen `
   levels finer than the game gave 1.55 / 1.90 million indices and no frame time worth trading for; no weak GPU was tried.
   Cutscenes (issue 443): 145 of the 489 `.wmb` models in the pl, em, um and wp archives have a sixth level, `LODE` (level 5,
   `*(x0 + 0x1c)` for the selector), finer than LOD0, which the game picks in cutscenes for the meshes that have it.
-  Highest keeps it; up to v1.1.0 it forced LOD0 there, so Color My World looked coarser than on "Game". Outside
-  cutscenes Highest stays at LOD0: the selector was never seen picking LODE there, and 79 of those models have an
-  event file (`.wme`) beside them.
+  Up to v1.1.0 Highest forced LOD0 there, so Color My World looked coarser than on "Game". Highest now draws LODE
+  everywhere it can be drawn, gameplay too. 79 of those models keep LODE's geometry in an event file (`.wme`). While that
+  is not loaded the LODE bit in the mesh flags is clear and the mesh stays at LOD0: so it was in gameplay (Shibuya) for the
+  two seen there, Color My World (`wp1090` in the test save) and `pl0000`, and loading it is not done. Models with LODE in the `.wmb`, such as
+  `pl0200` (hair, sleeves, earrings, watch: 225k indices against 96k), are LODE in gameplay as well. Shibuya street, two
+  runs each, RX 9070 XT: GPU 1.29 -> 1.29 / 1.30 ms a frame (median); no weak GPU was tried.
   Highest also keeps the white puff under the flower groups drawn (issue 223, found by ekius42): it is its own model,
   `It0003_ground` (object `0xeef00`), hidden below a screen size of 0.05, the default `710082064c` stores when the object
   is set up; `lod_cut` (game_shim_eh.c) stores 1e-6 for that object instead. Objects already set up keep their cutoff
