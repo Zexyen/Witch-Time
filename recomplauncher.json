@@ -72,10 +72,14 @@
       }
     ]
   },
-  "start": { "program": ["witch-time.exe", "WitchTime-x86_64.AppImage", "build/witch-time"], "args": ["--play"] },
+  "start": { "program": ["witch-time.exe", "WitchTime-x86_64.AppImage", "build/witch-time"], "args": ["--play"], "opens": "game" },
   "system": {
     "windows": { "version": "10", "graphics": { "vulkan": "1.3" } },
-    "linux": { "glibc": "2.35", "graphics": { "vulkan": "1.3" } }
+    "linux": { "glibc": "2.35", "graphics": { "vulkan": "1.3" } },
+    "minimum": {
+      "os": "64-bit Windows 10 or 11",
+      "gpu": "a Vulkan driver"
+    }
   },
   "saves": ["{data}/userdata/save"],
   "folders": {
