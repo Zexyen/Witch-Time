@@ -315,9 +315,25 @@
       "id": "ambient_occlusion_strength", "label": "AO strength", "group": "Graphics",
       "help": "How dark the ambient occlusion gets; lower is subtler.",
       "choices": [
+        { "label": "5 %", "set": { "ambient_occlusion_strength": "5" } },
+        { "label": "10 %", "set": { "ambient_occlusion_strength": "10" } },
+        { "label": "15 %", "set": { "ambient_occlusion_strength": "15" } },
+        { "label": "20 %", "set": { "ambient_occlusion_strength": "20" } },
         { "label": "25 %", "set": { "ambient_occlusion_strength": "25" } },
+        { "label": "30 %", "set": { "ambient_occlusion_strength": "30" } },
+        { "label": "35 %", "set": { "ambient_occlusion_strength": "35" } },
+        { "label": "40 %", "set": { "ambient_occlusion_strength": "40" } },
+        { "label": "45 %", "set": { "ambient_occlusion_strength": "45" } },
         { "label": "50 %", "set": { "ambient_occlusion_strength": "50" } },
+        { "label": "55 %", "set": { "ambient_occlusion_strength": "55" } },
+        { "label": "60 %", "set": { "ambient_occlusion_strength": "60" } },
+        { "label": "65 %", "set": { "ambient_occlusion_strength": "65" } },
+        { "label": "70 %", "set": { "ambient_occlusion_strength": "70" } },
         { "label": "75 %", "set": { "ambient_occlusion_strength": "75" } },
+        { "label": "80 %", "set": { "ambient_occlusion_strength": "80" } },
+        { "label": "85 %", "set": { "ambient_occlusion_strength": "85" } },
+        { "label": "90 %", "set": { "ambient_occlusion_strength": "90" } },
+        { "label": "95 %", "set": { "ambient_occlusion_strength": "95" } },
         { "label": "100 %", "set": { "ambient_occlusion_strength": "100" } }
       ],
       "defaults": { "ambient_occlusion_strength": "75" }
@@ -326,10 +342,19 @@
       "id": "ambient_occlusion_radius", "label": "AO radius", "group": "Graphics",
       "help": "How far the ambient occlusion reaches.",
       "choices": [
+        { "label": "0.1 m", "set": { "ambient_occlusion_radius": "0.1" } },
+        { "label": "0.15 m", "set": { "ambient_occlusion_radius": "0.15" } },
+        { "label": "0.2 m", "set": { "ambient_occlusion_radius": "0.2" } },
         { "label": "0.25 m", "set": { "ambient_occlusion_radius": "0.25" } },
+        { "label": "0.3 m", "set": { "ambient_occlusion_radius": "0.3" } },
+        { "label": "0.4 m", "set": { "ambient_occlusion_radius": "0.4" } },
         { "label": "0.5 m", "set": { "ambient_occlusion_radius": "0.5" } },
+        { "label": "0.75 m", "set": { "ambient_occlusion_radius": "0.75" } },
         { "label": "1 m", "set": { "ambient_occlusion_radius": "1" } },
-        { "label": "2 m", "set": { "ambient_occlusion_radius": "2" } }
+        { "label": "1.5 m", "set": { "ambient_occlusion_radius": "1.5" } },
+        { "label": "2 m", "set": { "ambient_occlusion_radius": "2" } },
+        { "label": "3 m", "set": { "ambient_occlusion_radius": "3" } },
+        { "label": "4 m", "set": { "ambient_occlusion_radius": "4" } }
       ],
       "defaults": { "ambient_occlusion_radius": "1" }
     },
