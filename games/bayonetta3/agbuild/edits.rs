@@ -45,6 +45,8 @@ pub const HOST_OVERRIDES: &[(i64, &str)] = &[
     (0x7100bfcf80, "ui_h"),
     (0x7100d02db0, "target_h"),
     (0x7100bd563c, "model_lod"),
+    (0x7100bd2034, "model_frame"),
+    (0x7100bcf4dc, "event_model"),
     (0x7100b90780, "effect_play"),
     (0x7100cb9440, "cam_upload"),
     (0x7100d17d44, "palette_upload"),

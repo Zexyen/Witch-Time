@@ -847,21 +847,61 @@ static void keep_movie_flag(Ctx *c) {
     }
 }
 /* [witchtime] issue 86: model_lod = highest. 7100bd563c picks a mesh's level into *x1 (-2 none, -1 hidden, 0 finest): every
- * multi-level mesh stays at 0, also past its last distance, so the far ones stay drawn. Meshes with one level keep their
- * distance cut, as with the Switch "Increased LOD" mod (mov w8, #0 at 7100bd5b2c), which runs after that cut. In cutscenes
- * the game picks LODE (level 5, *(x0 + 0x1c); 0 = none), the finest of all, where a mesh has it: that one stays (issue 443). */
+ * multi-level mesh stays at its finest, also past its last distance, so the far ones stay drawn. Meshes with one level keep
+ * their distance cut, as with the Switch "Increased LOD" mod (mov w8, #0 at 7100bd5b2c), which runs after that cut. The
+ * finest is LODE (level *(x0 + 0x1c)), which the game itself picks only in cutscenes, else 0 (issue 443). Bit
+ * *(x0 + 0x18) + 8 of the mesh flags *(x6 + 28) says LODE can be drawn: it is clear while LODE's event file is not loaded. */
 B3_FN void f_7100bd563c(Ctx *c);
 static int model_lod_highest(void) {
     if (!game_model_lod) { const char *e = getenv("AG_MODEL_LOD"); game_model_lod = e && !strcmp(e, "highest") ? 2 : 1; }
     return game_model_lod == 2;
 }
 void h_model_lod(Ctx *c) {
-    int32_t last, lode, *out = (int32_t *)(uintptr_t)c->x[1];
+    int32_t last, bit, lode, *out = (int32_t *)(uintptr_t)c->x[1]; uint32_t flags;
     memcpy(&last, (void *)(uintptr_t)(c->x[0] + 0x14), 4);
+    memcpy(&bit, (void *)(uintptr_t)(c->x[0] + 0x18), 4);
     memcpy(&lode, (void *)(uintptr_t)(c->x[0] + 0x1c), 4);
+    memcpy(&flags, (void *)(uintptr_t)(c->x[6] + 28), 4);
+    int finest = bit >= 0 && flags >> ((bit + 8) & 31) & 1 ? lode : 0;
     int levels = (int32_t)c->x[2] < last ? (int32_t)c->x[2] : last;      /* the last level this call may pick */
     f_7100bd563c(c);
-    if (model_lod_highest() && ((*out > 0 && *out != lode) || (*out == -1 && levels > 0))) *out = 0;
+    if (model_lod_highest() && (*out >= 0 || (*out == -1 && levels > 0))) *out = finest;
+}
+/* [witchtime] issue 443: LODE of 79 models is in an event file (.wme) of their own, which the game loads when an instance's
+ * flags ask for it (cutscenes; bit 0: the pause menu and photo mode) and drops 3 frames after the last one did. With
+ * model_lod = highest every drawn instance asks. 7100bd2034 (x0 an instance, once a frame) gathers the flags into the file's
+ * job *(resource + 256), 7100bcf4dc (x0 the job, x1 the manager) reads and clears them. Bit 27 is ours, seen here only. */
+#define EVENT_MODEL_WANTED (1u << 27)
+#define EVENT_HEAP_KEEP (16u << 20)       /* bytes that stay free for the cutscenes: the files are up to 33 MB, the heap 56 */
+B3_FN void f_7100bd2034(Ctx *c);
+B3_FN void f_7100bcf4dc(Ctx *c);
+B3_FN void f_7100cd3bec(Ctx *c);          /* x0 a heap -> its largest free block */
+void h_model_frame(Ctx *c) {
+    uint64_t inst = c->x[0], drawn, res, job = 0; uint32_t flags;
+    f_7100bd2034(c);
+    if (!model_lod_highest()) return;
+    memcpy(&drawn, (void *)(uintptr_t)(inst + 392), 8); memcpy(&res, (void *)(uintptr_t)(inst + 8), 8);
+    if (drawn && res) memcpy(&job, (void *)(uintptr_t)(res + 256), 8);
+    if (!job) return;
+    memcpy(&flags, (void *)(uintptr_t)(job + 8), 4); flags |= EVENT_MODEL_WANTED; memcpy((void *)(uintptr_t)(job + 8), &flags, 4);
+}
+static int event_heap_has_room(Ctx *c, uint64_t job, uint64_t mgr) {
+    uint64_t size, heaps, heap; memcpy(&size, (void *)(uintptr_t)(job + 72), 8); memcpy(&heaps, (void *)(uintptr_t)(mgr + 352), 8);
+    for (uint64_t i = 0; i < heaps; i++) {
+        if (!(*(uint8_t *)(uintptr_t)(mgr + 368 + 16 * i) & 1)) continue;      /* bit 0: the heap for event files */
+        memcpy(&heap, (void *)(uintptr_t)(mgr + 360 + 16 * i), 8);
+        c->x[0] = heap; f_7100cd3bec(c); uint64_t room = c->x[0]; c->x[0] = job; c->x[1] = mgr;
+        return room >= size + EVENT_HEAP_KEEP;
+    }
+    return 0;
+}
+void h_event_model(Ctx *c) {
+    uint64_t job = c->x[0], mgr = c->x[1]; uint32_t flags, state;
+    memcpy(&flags, (void *)(uintptr_t)(job + 8), 4); memcpy(&state, (void *)(uintptr_t)(job + 16), 4);
+    if (flags & EVENT_MODEL_WANTED && model_lod_highest() && (state != 1 || event_heap_has_room(c, job, mgr))) {      /* 1: not loaded */
+        flags |= 1; memcpy((void *)(uintptr_t)(job + 8), &flags, 4);
+    }
+    f_7100bcf4dc(c);
 }
 /* [witchtime] issue 434: effects = reduced. Every effect start comes through 7100b90780 (x0 {u32 kind, u32 object},
  * w1 number; 0 back = no such effect, which callers take): kind 1 is the common file, kind 2 an object's, the object's
