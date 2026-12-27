@@ -134,6 +134,32 @@ const FPS_EASE_SITES: &[(i64, &str, i32, &str)] = &[
     (0x7100cc3800, "fps_rumble_rem", 0, "c->x[12] = (uint32_t)((uint32_t)c->x[12] - 2ULL);"),
 ];
 
+/// [witchtime] frame rates above 60: hardcoded -1/60 float countdowns whose store uses a computed address
+/// ([x8 + 0] == [x19 + 7964] in 7100590924 and [x10 + 0] == [x0 + 268] in 71007438a8), which the generic
+/// matcher in lifter/fps.rs does not pair with the earlier load. Every incoming path sets the base register
+/// before the shared FADD; scaling only the FADD operand preserves v1 and uses the existing Android `fpsfs`
+/// native handler. (entry, op_pc, store_key, base_reg, step_reg)
+const FPS_COMPUTED_SITES: &[(i64, i64, i64, u32, u32)] = &[
+    (0x7100590924, 0x7100590998, 0x71005909a0, 8, 1),
+    (0x71007438a8, 0x7100743be8, 0x7100743bf0, 10, 1),
+];
+
+fn fps_computed_patch(stmt: &str, store_key: i64, base_reg: u32, step_reg: u32) -> Option<String> {
+    let want = format!(
+        "{{ float t = fnan32(c->v[0].f[0] + c->v[{}].f[0]); vzero(&c->v[0]); c->v[0].f[0] = t; }}",
+        step_reg
+    );
+    if stmt != want {
+        return None;
+    }
+    Some(format!(
+        "{{ float t = fnan32(c->v[0].f[0] + (c->v[{}].f[0] * fps_fs(c, 0x{}ULL, c->x[{}] + (uint64_t)0LL))); vzero(&c->v[0]); c->v[0].f[0] = t; }}",
+        step_reg,
+        hx(store_key),
+        base_reg
+    ))
+}
+
 /// [witchtime] B3's two attachment-effect updates blend neighbouring transforms.
 /// After a model change (e.g being turned into Cereza), the owner can still be live but a lookup can return null anyway.
 /// Reuse the update's lost-owner path if either matrix is missing.
@@ -341,6 +367,13 @@ pub fn edit_function(im: &Image, entry: i64, lines: &mut [(i64, String)]) -> usi
                 *stmt = format!("{{ extern void ag_ui_mark(Ctx *, int, int); ag_ui_mark(c, {}, {}); }} {}", x, y, stmt);
             }
         }
+        if im.game {
+            if let Some(&(_, _, key, base, step)) = FPS_COMPUTED_SITES.iter().find(|s| s.0 == entry && s.1 == *pc) {
+                if let Some(patched) = fps_computed_patch(stmt, key, base, step) {
+                    *stmt = patched;
+                }
+            }
+        }
     }
     guards
 }
@@ -367,6 +400,11 @@ pub fn native_edit(entry: i64, pc: i64, plain: &str, port: &str) -> Option<Nativ
     if let Some(&(_, x, y, _)) = UI_MARK_SITES.iter().find(|s| s.0 == pc) {
         if after(&format!("{{ extern void ag_ui_mark(Ctx *, int, int); ag_ui_mark(c, {}, {}); }}", x, y)) {
             return edit("pre", 0, [x as i64, y as i64, 0, 0], "ag_ui_mark");
+        }
+    }
+    if let Some(&(_, _, key, base, step)) = FPS_COMPUTED_SITES.iter().find(|s| s.0 == entry && s.1 == pc) {
+        if fps_computed_patch(plain, key, base, step).as_deref() == Some(port) {
+            return edit("fpsfs", 0, [base as i64, step as i64, 0, key], "-");
         }
     }
     // the guards: the instruction runs unless its operands are missing, then the function goes on at the other exit
@@ -477,6 +515,44 @@ mod tests {
             let expected = other_call.clone();
             assert!(!guard_model_manager_publish(&im, 0x7100bdb570, &mut other_call));
             assert_eq!(other_call, expected);
+        }
+    }
+
+    #[test]
+    fn fps_computed_sites_patch_only_matching_b3_fadd_and_emit_fpsfs_native_edit() {
+        const FADD_S0_S0_S1: u32 = 0x1e212800;
+        for &(entry, op_pc, key, base, step) in FPS_COMPUTED_SITES {
+            let (im, mut lines) = guard_site(&[(op_pc, FADD_S0_S0_S1)], true, true, entry, op_pc + 0x20);
+            let plain = lines[0].1.clone();
+            assert_eq!(
+                plain,
+                "{ float t = fnan32(c->v[0].f[0] + c->v[1].f[0]); vzero(&c->v[0]); c->v[0].f[0] = t; }"
+            );
+            assert_eq!(edit_function(&im, entry, &mut lines), 0);
+            let want = format!(
+                "{{ float t = fnan32(c->v[0].f[0] + (c->v[{}].f[0] * fps_fs(c, 0x{}ULL, c->x[{}] + (uint64_t)0LL))); vzero(&c->v[0]); c->v[0].f[0] = t; }}",
+                step,
+                hx(key),
+                base
+            );
+            assert_eq!(lines[0].1, want);
+
+            let ne = native_edit(entry, op_pc, &plain, &lines[0].1).expect("expected fpsfs native edit");
+            assert_eq!(ne.kind, "fpsfs");
+            assert_eq!(ne.alt, 0);
+            assert_eq!(ne.args, [base as i64, step as i64, 0, key]);
+            assert_eq!(ne.name, "-");
+
+            // Non-B3 binary, wrong entry, or mismatched plain/port must not patch or emit native edit
+            let (im_non_b3, mut non_b3) = guard_site(&[(op_pc, FADD_S0_S0_S1)], false, true, entry, op_pc + 0x20);
+            assert_eq!(edit_function(&im_non_b3, entry, &mut non_b3), 0);
+            assert_eq!(non_b3[0].1, plain);
+
+            let (im_b3, mut wrong_entry) = guard_site(&[(op_pc, FADD_S0_S0_S1)], true, true, entry + 4, op_pc + 0x20);
+            assert_eq!(edit_function(&im_b3, entry + 4, &mut wrong_entry), 0);
+            assert_eq!(wrong_entry[0].1, plain);
+            assert!(native_edit(entry + 4, op_pc, &plain, &lines[0].1).is_none());
+            assert!(native_edit(entry, op_pc, &plain, &plain).is_none());
         }
     }
 }
