@@ -548,6 +548,234 @@ void h_morton_split32(Ctx *c) {
     morton_split32(c);
 }
 
+/* [witchtime] CP5C: f_7100d03ac0(x0 unused, x1 base, w2 lo, w3 hi): Hoare quicksort of 48-byte records by unsigned
+ * key ((uint64_t)u32[+32] << 32) | u32[+36]. Exact midpoint, comparison order, swap behavior and recursion bounds
+ * match f_7100d03ac0 bit-for-bit even on duplicate keys. AG_HOSTFN_CHECK=1 verifies against lifted f_7100d03ac0. */
+B3_FN void f_7100d03ac0(Ctx *c);
+#ifndef _WIN32
+static _Thread_local uint64_t g_sort48_chk_buf;
+static inline uint64_t sort48_chk_load(void) { return g_sort48_chk_buf; }
+static inline void sort48_chk_store(uint64_t v) { g_sort48_chk_buf = v; }
+#else
+static uint64_t g_sort48_chk_buf;
+static inline uint64_t sort48_chk_load(void) { return __atomic_load_n(&g_sort48_chk_buf, __ATOMIC_ACQUIRE); }
+static inline void sort48_chk_store(uint64_t v) { __atomic_store_n(&g_sort48_chk_buf, v, __ATOMIC_RELEASE); }
+#endif
+static inline uint64_t sort48_key(const uint8_t *p) {
+    uint32_t k0, k1;
+    memcpy(&k0, p + 32, 4);
+    memcpy(&k1, p + 36, 4);
+    return ((uint64_t)k0 << 32) | (uint64_t)k1;
+}
+static inline void sort48_swap(uint8_t *a, uint8_t *b) {
+    uint64_t t[6], u[6];
+    memcpy(t, a, 48);
+    memcpy(u, b, 48);
+    memcpy(a, u, 48);
+    memcpy(b, t, 48);
+}
+static void sort48_impl(uint8_t *base, int32_t lo, int32_t hi) {
+    for (;;) {
+        uint32_t sum = (uint32_t)hi + (uint32_t)lo;
+        int32_t mid = ((int32_t)sum >= 0 ? (int32_t)sum : (int32_t)(sum + 1u)) >> 1;
+        uint64_t pkey = sort48_key(base + (int64_t)mid * 48);
+        int32_t i = lo, j = hi;
+        for (;;) {
+            while (sort48_key(base + (int64_t)i * 48) < pkey) i++;
+            while (pkey < sort48_key(base + (int64_t)j * 48)) j--;
+            if (j <= i) break;
+            sort48_swap(base + (int64_t)i * 48, base + (int64_t)j * 48);
+            i++;
+            j--;
+        }
+        int32_t left_hi = i - 1;
+        int32_t right_lo = j + 1;
+        int do_left = lo < left_hi;
+        int do_right = right_lo < hi;
+        if (do_left && do_right) {
+            if (left_hi - lo < hi - right_lo) {
+                sort48_impl(base, lo, left_hi);
+                lo = right_lo;
+            } else {
+                sort48_impl(base, right_lo, hi);
+                hi = left_hi;
+            }
+        } else if (do_left) {
+            hi = left_hi;
+        } else if (do_right) {
+            lo = right_lo;
+        } else {
+            return;
+        }
+    }
+}
+static void sort48_check(Ctx *c) {
+    /* Guard sentinels on both sides + unaligned +1 offset test + sorted/reverse/equal/duplicate/extreme keys */
+    static uint8_t buf_a[264 * 48 + 16], buf_b[264 * 48 + 16];
+    uint64_t s = 0xD1B54A32D192ED03ull;
+    long bad = 0;
+    for (int t = 0; t < 400; t++) {
+        int unalign = (t % 7 == 0) ? 1 : 0;
+        int total = (t < 16) ? (t + 1) : (int)(1 + (s % 240));
+        s ^= s << 13; s ^= s >> 7; s ^= s << 17;
+        int lo = (t % 5 == 0 && total > 4) ? (int)(s % (uint64_t)(total / 2)) : 0;
+        s ^= s << 13; s ^= s >> 7; s ^= s << 17;
+        int hi = (t % 5 == 0 && total > 4) ? (lo + (int)(s % (uint64_t)(total - lo))) : (total - 1);
+        int pad = 4; /* 4 untouched sentinel records before and after */
+        size_t bytes = (size_t)(total + 2 * pad) * 48;
+        uint8_t *a = buf_a + unalign, *b = buf_b + unalign;
+        for (size_t k = 0; k < bytes; k++) { s ^= s << 13; s ^= s >> 7; s ^= s << 17; a[k] = (uint8_t)s; }
+        uint8_t *base_a = a + (size_t)pad * 48, *base_b = b + (size_t)pad * 48;
+        if (t == 20) { /* already sorted */
+            for (int i = 0; i < total; i++) { uint32_t k0 = (uint32_t)i, k1 = (uint32_t)i; memcpy(base_a + i * 48 + 32, &k0, 4); memcpy(base_a + i * 48 + 36, &k1, 4); }
+        } else if (t == 21) { /* reverse sorted */
+            for (int i = 0; i < total; i++) { uint32_t k0 = (uint32_t)(total - i), k1 = 0xffffffffu - (uint32_t)i; memcpy(base_a + i * 48 + 32, &k0, 4); memcpy(base_a + i * 48 + 36, &k1, 4); }
+        } else if (t == 22) { /* all equal keys */
+            for (int i = 0; i < total; i++) { uint32_t k0 = 0x80000000u, k1 = 0x12345678u; memcpy(base_a + i * 48 + 32, &k0, 4); memcpy(base_a + i * 48 + 36, &k1, 4); }
+        } else if (t % 4 == 0) { /* heavy duplicates + extreme unsigned values */
+            static const uint32_t vals[6] = {0u, 1u, 0x7fffffffu, 0x80000000u, 0xfffffffeu, 0xffffffffu};
+            for (int i = 0; i < total; i++) {
+                s ^= s << 13; s ^= s >> 7; s ^= s << 17;
+                uint32_t k0 = vals[s % 6], k1 = vals[(s >> 8) % 6];
+                memcpy(base_a + i * 48 + 32, &k0, 4); memcpy(base_a + i * 48 + 36, &k1, 4);
+            }
+        }
+        memcpy(b, a, bytes);
+        sort48_impl(base_a, lo, hi);
+        /* Bypass h_sort48 for base_b so f_7100d03ac0 executes 100% lifted including recursive calls */
+        sort48_chk_store((uint64_t)(uintptr_t)base_b);
+        Ctx u = *c;
+        u.x[0] = 0; u.x[1] = (uint64_t)(uintptr_t)base_b; u.x[2] = (uint32_t)lo; u.x[3] = (uint32_t)hi;
+        f_7100d03ac0(&u);
+        sort48_chk_store(0);
+        if (memcmp(a, b, bytes) != 0) {
+            if (bad++ < 5) printf("hostfn: TEST: sort48 trial %d (total=%d lo=%d hi=%d unalign=%d) differs\n", t, total, lo, hi, unalign);
+        }
+    }
+    printf("hostfn: TEST: sort48 against the game's f_7100d03ac0: 400 arrays (sentinels+duplicates+unaligned), %ld differ\n", bad);
+    fflush(stdout);
+}
+void h_sort48(Ctx *c) {
+    static int chk;
+    uint64_t cb = sort48_chk_load();
+    if (__builtin_expect(cb && c->x[1] == cb, 0)) { f_7100d03ac0(c); return; }
+    if (__builtin_expect(!__atomic_load_n(&chk, __ATOMIC_RELAXED), 0)) {
+        if (__atomic_exchange_n(&chk, 1, __ATOMIC_ACQ_REL) == 0 && getenv("AG_HOSTFN_CHECK")) sort48_check(c);
+    }
+    if (__builtin_expect(!c->x[1], 0)) { f_7100d03ac0(c); return; }
+    int32_t lo = (int32_t)(uint32_t)c->x[2], hi = (int32_t)(uint32_t)c->x[3];
+    if (__builtin_expect(lo >= hi, 0)) { if (lo > hi) f_7100d03ac0(c); return; }
+    sort48_impl((uint8_t *)(uintptr_t)c->x[1], lo, hi);
+}
+
+/* [witchtime] CP6B: f_7100cca690(x0 out_quat[4], x1 in_euler[4]): Euler angles to normalized quaternion using exact
+ * minimax sin/cos polynomials, IEEE-754 mul/add order (FP_CONTRACT OFF; fmaf ONLY on the single F_MLA range reduction),
+ * and lifted fallback on non-finite / out-of-range / NaN-norm inputs. Verified bit-exact via AG_HOSTFN_CHECK=1. */
+B3_FN void f_7100cca690(Ctx *c);
+static inline float e2q_f32(uint32_t bits) { float f; memcpy(&f, &bits, 4); return f; }
+#pragma STDC FP_CONTRACT OFF
+static int euler_to_quat_fast(float *out, const float *in_ptr) {
+    float in[4];
+    memcpy(in, in_ptr, 16);
+    /* Require finite inputs well within int32 range for exact F1_CVTZS equivalence; fallback handles NaN/Inf/huge. */
+    for (int k = 0; k < 3; k++) {
+        uint32_t bits; memcpy(&bits, &in[k], 4);
+        if ((bits & 0x7fffffffu) >= 0x4e6e6b28u) return 0; /* |in[k]| >= 1e9f or NaN/Inf */
+    }
+    const float c_inv2pi = e2q_f32(0x3e22f983u);
+    const float c_neg2pi = e2q_f32(0xc0c90fdbu);
+    const float c_s4 = e2q_f32(0x362e9c5bu), c_s3 = e2q_f32(0xb94fb223u), c_s2 = e2q_f32(0x3c08873eu), c_s1 = e2q_f32(0xbe2aaaa4u);
+    const float c_c4 = e2q_f32(0x37bf6415u), c_c3 = e2q_f32(0xbab55937u), c_c2 = e2q_f32(0x3d2aa441u), c_c1 = e2q_f32(0xbeffffa7u), c_c0 = e2q_f32(0x3f7ffffdu);
+    float s[3], co[3];
+    for (int k = 0; k < 3; k++) {
+        float x = in[k] * 0.5f;
+        float q = x * c_inv2pi;
+        float adj = (q >= 0.0f) ? 0.5f : -0.5f;
+        float n = (float)(int32_t)(q + adj);
+        x = fmaf(c_neg2pi, n, x);
+        float x2 = x * x;
+        float sv = x2 * c_s4; sv = sv + c_s3;
+        sv = x2 * sv; sv = sv + c_s2;
+        sv = x2 * sv; sv = sv + c_s1;
+        sv = x2 * sv; sv = sv + 1.0f;
+        s[k] = x * sv;
+        float cv = x2 * c_c4; cv = cv + c_c3;
+        cv = x2 * cv; cv = cv + c_c2;
+        cv = x2 * cv; cv = cv + c_c1;
+        cv = x2 * cv; cv = cv + c_c0;
+        co[k] = cv;
+    }
+    float c0s1 = co[0] * s[1];
+    float c1s0 = co[1] * s[0];
+    float q0 = (c1s0 * co[2]) - (c0s1 * s[2]);
+    float q1 = (c1s0 * s[2]) + (c0s1 * co[2]);
+    float s0s1 = s[0] * s[1];
+    float c0c1 = co[0] * co[1];
+    float q2 = (c0c1 * s[2]) - (s0s1 * co[2]);
+    float q3 = (c0c1 * co[2]) + (s0s1 * s[2]);
+    float len2 = (q2 * q2 + q0 * q0) + (q3 * q3 + q1 * q1);
+    float len = sqrtf(len2);
+    if (!isfinite(len) || len == 0.0f) return 0;
+    float inv = 1.0f / len;
+    float res[4] = {q0 * inv, q1 * inv, q2 * inv, q3 * inv};
+    memcpy(out, res, 16);
+    return 1;
+}
+#pragma STDC FP_CONTRACT DEFAULT
+static void euler_to_quat_check(Ctx *c) {
+    uint64_t rng = 0x9E3779B97F4A7C15ull;
+    long bad = 0;
+    static const uint32_t edge[] = {
+        0x00000000u, 0x80000000u, 0x00000001u, 0x80000001u, 0x3f800000u, 0xbf800000u,
+        0x40490fdbu, 0xc0490fdbu, 0x40c90fdbu, 0xc0c90fdbu, 0x47c35000u, 0xc7c35000u,
+        0x4e6e6b27u, 0x4e6e6b28u, 0x7f800000u, 0xff800000u, 0x7fc00000u
+    };
+    int nedge = (int)(sizeof edge / sizeof edge[0]);
+    for (int i = 0; i < 200000; i++) {
+        float in[4], out_h[4], out_g[4];
+        if (i < nedge * nedge) {
+            uint32_t b0 = edge[i / nedge], b1 = edge[i % nedge], b2 = edge[(i * 7) % nedge];
+            memcpy(&in[0], &b0, 4); memcpy(&in[1], &b1, 4); memcpy(&in[2], &b2, 4); in[3] = 0.0f;
+        } else {
+            for (int k = 0; k < 4; k++) {
+                rng ^= rng << 13; rng ^= rng >> 7; rng ^= rng << 17;
+                in[k] = ((int32_t)(rng & 0xffffffu) - 0x800000) * 1e-4f;
+            }
+        }
+        int aliased = (i % 13 == 0);
+        float alias_h[4], alias_g[4];
+        memcpy(alias_h, in, 16); memcpy(alias_g, in, 16);
+        Ctx t = *c, u = *c;
+        t.x[0] = (uint64_t)(uintptr_t)(aliased ? alias_h : out_h);
+        t.x[1] = (uint64_t)(uintptr_t)(aliased ? alias_h : in);
+        if (!euler_to_quat_fast((float *)(uintptr_t)t.x[0], (const float *)(uintptr_t)t.x[1])) f_7100cca690(&t);
+        u.x[0] = (uint64_t)(uintptr_t)(aliased ? alias_g : out_g);
+        u.x[1] = (uint64_t)(uintptr_t)(aliased ? alias_g : in);
+        f_7100cca690(&u);
+        const void *ph = aliased ? alias_h : out_h;
+        const void *pg = aliased ? alias_g : out_g;
+        if (memcmp(ph, pg, 16) != 0) {
+            if (bad++ < 5) {
+                const uint32_t *ah = (const uint32_t *)ph, *ag = (const uint32_t *)pg;
+                printf("hostfn: TEST: euler_to_quat trial %d differs: host %08x %08x %08x %08x vs game %08x %08x %08x %08x\n",
+                       i, ah[0], ah[1], ah[2], ah[3], ag[0], ag[1], ag[2], ag[3]);
+            }
+        }
+    }
+    printf("hostfn: TEST: euler_to_quat against the game's f_7100cca690: 200000 vectors (edge+NaN+aliased), %ld differ\n", bad);
+    fflush(stdout);
+}
+void h_euler_to_quat(Ctx *c) {
+    static int chk;
+    if (__builtin_expect(!__atomic_load_n(&chk, __ATOMIC_RELAXED), 0)) {
+        if (__atomic_exchange_n(&chk, 1, __ATOMIC_ACQ_REL) == 0 && getenv("AG_HOSTFN_CHECK")) euler_to_quat_check(c);
+    }
+    if (__builtin_expect(!c->x[0] || !c->x[1], 0) ||
+        !euler_to_quat_fast((float *)(uintptr_t)c->x[0], (const float *)(uintptr_t)c->x[1])) {
+        f_7100cca690(c);
+    }
+}
+
 /* f_71007e1fe4: see quad_walk.h. w1 width, w2 height, w7 levels below this node; on the stack the node's Morton index and the
  * two maps. AG_QUADWALK=0 off; AG_QUADWALK_CHECK=1 (test): the lifted walk runs too and must return the same. */
 B3_FN void f_71007e1fe4(Ctx *c);
