@@ -965,8 +965,8 @@ void h_frame_clock(Ctx *c) {
             if (!g_exact && !reset && ++frames % 600 == 0) printf("fixed-step clock: picture %.0f ms behind real time (avg frame %.1f ms, step %.3f)\n", owed * (1000.0f / 30.0f), avg * (1000.0f / 30.0f), k);
             v *= g_one_pass ? 2.0f * k : k;            /* one logic step: it is 2 of the 1/60 s ones of a 30 Hz frame */
             memcpy((void *)(uintptr_t)(obj + 0xe0), &v, 4);
-            /* On sustained pause frames (not scene entry, which can carry a 66 ms load frame), feed measured elapsed time
-             * to frame counters so UI counters do not slow down when actual fps < target rate; halve on 2-pass frames so
+            /* On sustained pause frames (not scene entry, which can carry a 66 ms load frame), feed the measured time
+             * of a late frame to frame counters so UI counters do not slow down when actual fps < target rate; halve on 2-pass frames so
              * counters visited on both passes do not double-charge. */
             if (paused && !entering && was_paused && !g_exact && isfinite(ms) && ms > 0.0f) {
                 pause_measured = 1;
@@ -1009,9 +1009,9 @@ void h_frame_clock(Ctx *c) {
         float counter_st = st;
         if (pause_measured) {
             float frame60 = pause_ms / (1000.0f / 60.0f);
-            if (frame60 < 0.0625f) frame60 = 0.0625f;
             if (frame60 > 4.0f) frame60 = 4.0f;
-            counter_st = g_one_pass ? frame60 : frame60 * 0.5f;
+            float measured = g_one_pass ? frame60 : frame60 * 0.5f;
+            if (measured > st * 1.1f) counter_st = measured;     /* a frame on time keeps the even step: jitter made counters stand still and jump */
         }
         float outer_scale = (scene_fixed && g_one_pass) ? 0.5f : 1.0f;
         fps_counters_tick_ex(c, counter_st, outer_scale, st);

@@ -1301,7 +1301,7 @@ override stay, the carry is zeroed); the 30 fps-mode scenes run at frame_rate as
 at frame_rate (Recomps#1). Measured (1.0 scale, vsync = clock, 120): the Shibuya street from the end of loading to the
 cutscene 105.12 s against 105.07 s at 60 (real time kept); the fight 105-120 fps, p50 8.4 / p90 10.6 / p99 31.7 ms.
 **Not done**: the census of frame counters and smoothings below (input windows, countdowns, effects may run fast), and
-the frames -> seconds conversion `7100cb4f54`. Not played by hand.
+the frames -> seconds conversion `7100cb4f54` (both done since, below). Not played by hand.
 
 **Frame counters at any frame rate: census and first sites (2026-10-27).** Rust lifter only (`lifter/recomp_eh.py` is
 not changed; it is to be retired).
@@ -1322,7 +1322,8 @@ not changed; it is to be retired).
   an integer counter moves by the whole frames of game time due since its last visit (`fps_ci`: B2's rules: a countdown
   never passes 0 in one visit, an up-counter moves at most 1, the rest is owed), a float +/-1.0 the same (`fps_cf`), a
   float x +/- a by a x this update's step (`fps_fs`: fractional, motion stays smooth). Each clock update adds its step
-  to the frames due, so any rate works, also one that changes from frame to frame. Off (stock) at frame_rate = 60.
+  to the frames due, so any rate works, also one that changes from frame to frame. Off (stock) at frame_rate = 60. (Since
+  2026-12-26 each field has its own count of the frames due, and the sites run at every rate: "Counters per field" below.)
 - **First 10 sites**: float timers of a constant a frame (-1/60 twice, -0.1, +0.1, -0.33), two float countdowns of 1.0
   (one on 196 objects), three integer countdowns. A census of the patched build at 120 against the 60 run: each adds
   half as much per visit (ratio 1.85-2.11). Two more (`7100694cbc`, `7100694d60`) did not (1.19) and were taken out.
@@ -1365,8 +1366,8 @@ not changed; it is to be retired).
   (`71000830a0`, `7100501240`) mean "after this update's hits": not listed. Measured with the bot idle between
   attacks so that enemies hit it (probe of the stores, `~/.cache/wt-134/runlen.py`): a 3-frame freeze 0.033 s at 60,
   0.017 s at 120 stock, 0.033 s patched; 9 frames 0.079 s stock, 0.133 s patched; rumbles of 11 / 15 steps 0.189 /
-  0.233 s at 60, 0.084 / 0.145 s stock, 0.165 / 0.232 s patched. A 2-frame freeze ends about 4 ms early (the first
-  visit moves 1). The other frame-locked event counters of that census are load waits, handle counts, a dead BGM
+  0.233 s at 60, 0.084 / 0.145 s stock, 0.165 / 0.232 s patched. A 2-frame freeze ended about 4 ms early (the
+  first visit moved 1; not since "Counters per field" below). The other frame-locked event counters of that census are load waits, handle counts, a dead BGM
   countdown and cosmetic fades (a lighting crossfade `71007f2f30`, model fades `71007f0984`); not listed.
 - **The ridden spider's jump (issue 453, 2026-12-23)**: at 144 fps Phantasmaraneae could not jump on the chapter 2 ride.
   Its jump (state 264, `7100191818`) asks "is it on the ground?" (`710009fe38`) from its first frame in the air, and in that
@@ -1417,6 +1418,24 @@ not changed; it is to be retired).
   (`step = 1.00`), 986 at 30 cap (`step = 2.02`), 983 at 40 cap (`step = 1.50`), 994 at simulated ~19.5 fps
   (`step = 2.94`, previously clamped to 2.0), and 883 at simulated 15.0 fps (`step = 3.93`, frames over 66.7 ms hit the
   4.0 ceiling); zero errors.
+- **Counters per field (PR 470, 2026-12-26)**: `game_shim_eh.c` includes Affogato's `fps_counters.h` with
+  `FPS_COUNTERS_PER_FIELD 1` in place of its own copy.
+  - **Rules**: each field adds up the updates' steps by itself, from its first visit on, and moves by the whole frames in that
+    sum. The first visit no longer moves 1, so windows of 2 .. 5 frames keep their length above 60. All sites of one field
+    share its sum. `fps_fs` is the update's step, always.
+  - **What may be listed**: only a site visited every update or every few. Above 60 a one-off event does not move an integer
+    or +/-1.0 site, and a site visited less than once in 60 updates never moves.
+  - **30 fps scenes**: `7100cb4f20` (frames -> seconds) divides by 30 again when the game asked for 30 fps and runs faster
+    (`h_fps_mode_get`); by 60 its fades took half their time. The 8 sites that run once a frame, outside the logic steps,
+    take half the step there (`b3_site_scale`). The 15 fps loading mode's step of 4.0 is no longer changed.
+  - **A paused cutscene**: a frame more than 10% late gives the counters its measured time, so menus keep their speed on a
+    slow machine; any other frame gives the even step. With the measured time on every frame, at a steady 60 the counters
+    got 0.75 .. 1.23 a frame. A pause in gameplay does not come here (its step is measured already).
+  - **Sites**: 24 more (164): 22 in `fps_counters.txt`, 2 with a computed address in `agbuild/edits.rs` (`FPS_COMPUTED_SITES`).
+  - **Run** (Linux, RADV, hidden, Shibuya): with Affogato v0.13.2, about 7 minutes at 120: 74 sites reached, each visited update after
+    update, no error; the divisor of 30 was used. The cutscene paused: at 60 one frame of 834 (a hitch) took its measured
+    time, at 120 the counters ran 1.1% ahead of real time, at about 40 fps (`AG_TEST_FRAME_MS=25`) they kept 99.9% of it.
+    Of the 24 new sites only `71000840fc` was reached. Not played by hand; Windows, Android, macOS and other GPUs not run.
 - **Next**: read the other 52 frame-locked sites (global frame numbers and the clock's own count stay as they are;
   the large per-object ones on the job threads, 600-1,000 fields with a varying add, are probably effects), then
   smoothings (x += k (T - x), adds whose ratio is between 1 and 2), other scenes (menus, cutscenes, Witch Time, other
