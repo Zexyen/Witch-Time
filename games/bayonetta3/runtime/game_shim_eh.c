@@ -577,15 +577,26 @@ void h_quad_walk(Ctx *c) {
  * 30 fps mode for testing). Each change of the mode asked for is logged with the wall-clock time (the start and end of a
  * cutscene). */
 B3_FN void f_7100d02de0(Ctx *c);
+B3_FN void f_7100d02e10(Ctx *c);
+B3_FN void f_7100cfd7ac(Ctx *c);
 /* frame_rate above 60 (graphics.ini; gfx_options.c sets RECOMPS_UNCAP=1 and RECOMPS_TARGET_FPS=<fps>): the clock below measures real time below 1.0 */
 static int uncap_on(void) { static int v = -1; if (v < 0) { const char *e = getenv("RECOMPS_UNCAP"); v = e && atoi(e); } return v; }
 static int pace_rate(void) { static int v = -1; if (v < 0) { const char *e = getenv("RECOMPS_TARGET_FPS"); v = e ? atoi(e) : 0; } return v; }
 static int cutscene_30(void) { static int v = -1; if (v < 0) { const char *e = getenv("AG_CUTSCENE_FPS"); v = e && atoi(e) == 30; } return v; }
 static int g_fps_forced;                           /* the game asked for 30 fps and runs at 60 / frame_rate */
+static uint64_t g_fps_gfx_obj;                     /* graphics object for which the logical mode shadow state is valid */
+static int g_fps_want_req;                         /* game's un-forced requested mode (0=60, 1=30, 2=15) */
+static int g_fps_want_applied;                     /* game's un-forced applied mode (committed when f_7100cfd7ac succeeds) */
 static int g_one_pass;                             /* h_frame_clock: this fixed-step frame runs one logic step (h_main_pass) */
 static int g_half;                                 /* the last frame ran the first kind of logic step alone, so this one is the second (h_step_kind) */
 static int g_exact;                                /* h_frame_clock: this frame is a fixed-step one of the spider ride's scene, whose steps must be 1.0 (scene_even) */
 static uint32_t state_flags(void) { uint64_t fp; uint32_t f; memcpy(&fp, (void *)(uintptr_t)0x710249c388ull, 8); memcpy(&f, (void *)(uintptr_t)fp, 4); return f; }
+static uint64_t b3_gfx_obj(void) { uint64_t g = 0; memcpy(&g, (void *)(uintptr_t)0x71024accc0ull, 8); return g; }
+static void fps_mode_shadow_reset(void) {
+    __atomic_store_n(&g_fps_gfx_obj, 0ull, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_fps_want_req, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_fps_want_applied, 0, __ATOMIC_RELEASE);
+}
 void h_fps_mode_set(Ctx *c) {
     static int last = -1;
     int sixty = !cutscene_30();
@@ -607,6 +618,50 @@ void h_fps_mode_set(Ctx *c) {
     }
     if (g_fps_forced) c->x[0] = 0;
     f_7100d02de0(c);
+    if ((uint32_t)c->x[0] != 0) {
+        uint64_t obj = b3_gfx_obj();
+        if (obj) {
+            if (obj != __atomic_load_n(&g_fps_gfx_obj, __ATOMIC_ACQUIRE)) {
+                uint32_t cur_applied = 0;
+                memcpy(&cur_applied, (void *)(uintptr_t)(obj + 1292ull), 4);
+                __atomic_store_n(&g_fps_want_applied, (int)cur_applied, __ATOMIC_RELEASE);
+                __atomic_store_n(&g_fps_gfx_obj, obj, __ATOMIC_RELEASE);
+            }
+            __atomic_store_n(&g_fps_want_req, want, __ATOMIC_RELEASE);
+        }
+    }
+}
+/* f_7100cfd7ac: applies the requested mode (+1288 -> +1292) at frame end. Commit the game's logical (un-forced) mode on
+ * success so f_7100cb4f20 (frames -> seconds) keeps the exact 1-frame apply cadence and original 30 fps divisor when mode 1
+ * was forced to mode 0 for presentation. */
+void h_gfx_mode_apply(Ctx *c) {
+    uint64_t obj = c->x[0];
+    f_7100cfd7ac(c);
+    if ((uint32_t)c->x[0] != 0 && obj) {
+        if (obj == __atomic_load_n(&g_fps_gfx_obj, __ATOMIC_ACQUIRE)) {
+            int req = __atomic_load_n(&g_fps_want_req, __ATOMIC_ACQUIRE);
+            __atomic_store_n(&g_fps_want_applied, req, __ATOMIC_RELEASE);
+        } else {
+            uint32_t cur_applied = 0;
+            memcpy(&cur_applied, (void *)(uintptr_t)(obj + 1292ull), 4);
+            __atomic_store_n(&g_fps_want_req, (int)cur_applied, __ATOMIC_RELEASE);
+            __atomic_store_n(&g_fps_want_applied, (int)cur_applied, __ATOMIC_RELEASE);
+            __atomic_store_n(&g_fps_gfx_obj, obj, __ATOMIC_RELEASE);
+        }
+    }
+}
+/* f_7100d02e10: returns the applied frame-rate mode (+1292). When called from f_7100cb4f20 (0x7100cb4f54, frames -> seconds)
+ * while mode 1 was forced to mode 0, return 1 so frame-count durations divide by 30 instead of 60 (avoiding 2x speedup). */
+void h_fps_mode_get(Ctx *c) {
+    uint64_t lr = c->x[30];
+    f_7100d02e10(c);
+    if (lr == 0x7100cb4f58ull && (uint32_t)c->x[0] == 0) {
+        uint64_t obj = b3_gfx_obj();
+        if (obj && obj == __atomic_load_n(&g_fps_gfx_obj, __ATOMIC_ACQUIRE) &&
+            __atomic_load_n(&g_fps_want_applied, __ATOMIC_ACQUIRE) == 1) {
+            c->x[0] = 1;
+        }
+    }
 }
 /* f_7100c1f600(clock x0, step s0, measured w1): the main loop's per-frame clock, called just before the mode is chosen. It
  * stores the last frame's length in ms at clock+0xf0 and keeps the frame's step at clock+0xe0: with w1 = 1 (gameplay) a
@@ -654,176 +709,43 @@ void h_step_kind(Ctx *c) {
     if (scene_second(&g_half, g_one_pass)) { uint32_t f = state_flags() & ~0x8000000u; memcpy((void *)(uintptr_t)c->x[19], &f, 4); }
     f_710067037c(c);
 }
-/* The frame-counter census (docs/STATUS.md, "Frame rates above 60"): a build lifted with AGBUILD_FPS_CENSUS=1 calls
- * fps_census before the store of every counter site (tools/agbuild/src/lifter/fps.rs, the list in gen_eh/fps_sites.txt).
- * AG_FPS_CENSUS=<file>: per (site, field) the visits are counted against the game clock's updates (h_frame_clock):
- * a visit in the update after the last one of the same field (consec: a frame counter, whatever the frame rate), in the
- * same update (a loop), or later; and visits from another guest thread than the clock's. Every 1,200 updates the file
- * gets one line per site (rewritten whole): site visits fields consec same later offthread updates_with_a_visit, then
- * what a visit adds (the value stored - the field's value: code 1 / 2 / 4 an integer of that size, 0 a float): the mean
- * of its size, its least and its largest; and a first line with the updates counted. `agbuild fps-census`
- * (tools/agbuild/src/fps_census.rs) compares a run at 60 with one above 60. */
-static volatile uint64_t g_upd;                 /* the clock's updates so far */
-static Ctx *volatile g_clock_ctx;               /* the guest thread that runs the clock */
-typedef struct { uint64_t site, field, last; } FcRec;
-typedef struct { uint64_t site, visits, fields, consec, same, later, off, upds, last; double dsum, dmin, dmax; } FcSite;
-#define FC_RECS (1u << 21)
-#define FC_SITES (1u << 16)
-static FcRec *fc_rec; static FcSite *fc_site; static volatile int fc_lock; static int fc_on = -1; static const char *fc_path;
-static uint64_t fc_hash(uint64_t a) { a ^= a >> 33; a *= 0xff51afd7ed558ccdull; a ^= a >> 33; return a; }
-static void fc_dump(void) {
-    FILE *f = fopen(fc_path, "w");
-    if (!f) return;
-    fprintf(f, "updates %llu\n", (unsigned long long)g_upd);
-    for (uint32_t i = 0; i < FC_SITES; i++) {
-        FcSite *t = &fc_site[i];
-        if (t->site) fprintf(f, "%llx %llu %llu %llu %llu %llu %llu %llu %.6g %.6g %.6g\n", (unsigned long long)t->site, (unsigned long long)t->visits, (unsigned long long)t->fields,
-                             (unsigned long long)t->consec, (unsigned long long)t->same, (unsigned long long)t->later, (unsigned long long)t->off, (unsigned long long)t->upds,
-                             t->dsum / (double)(t->visits ? t->visits : 1), t->dmin, t->dmax);
+/* Statically verified once-per-render-frame counter sites (outside the 2-pass logic loop in fixed-step 30 fps scenes).
+ * In promoted single-pass fixed scenes (g_one_pass = 1, step = 2*k = 60 units/s), these scale by the coherent outer_scale
+ * (0.5) so they preserve their original 30 Hz cadence instead of running at 2x speed. */
+static float b3_site_scale(uint64_t key, float outer_scale) {
+    if (outer_scale == 1.0f) return 1.0f;
+    switch (key) {
+    case 0x71006dfb74ull: case 0x71006e0200ull: case 0x71006e1c2cull: case 0x71006e25bcull:
+    case 0x7100bd5d98ull: case 0x7100bd5dbcull: case 0x7100bf0aa8ull: case 0x7100bf0ba4ull:
+        return outer_scale;
+    default:
+        return 1.0f;
     }
-    fclose(f);
 }
-void fps_census(Ctx *c, uint64_t site, uint64_t field, uint64_t v, int code) {
-    if (fc_on <= 0) {
-        if (fc_on == 0) return;
-        fc_path = getenv("AG_FPS_CENSUS");
-        if (fc_path && *fc_path) { fc_rec = calloc(FC_RECS, sizeof *fc_rec); fc_site = calloc(FC_SITES, sizeof *fc_site); }
-        fc_on = fc_rec && fc_site;
-        if (!fc_on) return;
-        printf("fps census: counter sites recorded to %s\n", fc_path);
-    }
-    uint64_t u = g_upd;
-    double d;
-    if (code) {
-        uint32_t o = 0; memcpy(&o, (void *)(uintptr_t)field, (size_t)code);
-        int sh = 64 - 8 * code;
-        d = (double)((int64_t)((v - o) << sh) >> sh);
-    } else {
-        float a, b; uint32_t w = (uint32_t)v; memcpy(&a, (void *)(uintptr_t)field, 4); memcpy(&b, &w, 4);
-        d = (double)b - (double)a;
-        if (d != d) d = 0.0;
-    }
-    while (__atomic_exchange_n(&fc_lock, 1, __ATOMIC_ACQUIRE)) {}
-    FcSite *t = 0;
-    for (uint32_t i = (uint32_t)fc_hash(site) & (FC_SITES - 1), n = 0; n < FC_SITES; i = (i + 1) & (FC_SITES - 1), n++)
-        if (fc_site[i].site == site || !fc_site[i].site) { t = &fc_site[i]; break; }
-    FcRec *r = 0;
-    for (uint32_t i = (uint32_t)fc_hash(site * 31 + field) & (FC_RECS - 1), n = 0; n < 64; i = (i + 1) & (FC_RECS - 1), n++)
-        if ((fc_rec[i].site == site && fc_rec[i].field == field) || !fc_rec[i].site) { r = &fc_rec[i]; break; }
-    if (t) {
-        if (!t->site) { t->site = site; t->last = ~0ull; t->dmin = t->dmax = d; }
-        t->visits++;
-        t->dsum += d < 0 ? -d : d; if (d < t->dmin) t->dmin = d; if (d > t->dmax) t->dmax = d;
-        if (t->last != u) { t->upds++; t->last = u; }
-        if (c != g_clock_ctx) t->off++;
-        if (r && !r->site) { r->site = site; r->field = field; t->fields++; }
-        else if (r) { if (r->last == u) t->same++; else if (r->last + 1 == u) t->consec++; else t->later++; }
-        if (r) r->last = u;
-    }
-    __atomic_store_n(&fc_lock, 0, __ATOMIC_RELEASE);
-}
-/* Frame counters at any frame rate (tools/agbuild/fps_counters.txt: the sites; the lifter makes their +/-1 a call of
- * fps_ci / fps_cf). The game's counters move 1 a frame, made for 60 Hz frames (30 Hz in the 30 fps scenes). Each clock
- * update adds its step (frames of the game's own cadence) to an accumulator; G = the whole frames due so far (at most 4
- * an update). A counter visit moves by the frames due since that field's last visit when it also ran in the previous
- * update, so it keeps the game's time at 30, 60, 90, 120, 144 fps or a rate that changes from frame to frame (at a steady
- * 60 fps, step == 1.0 gives the stock 1); a second visit in the same update moves as the first did (a counter the game
- * steps twice a frame); any other visit (the first, a one-off event) moves 1 as made. A countdown never passes 0 in one
- * visit and takes the stock step at 0 (a test of the result for 0 fires as made; hitting 0 owes nothing); an up-counter
- * moves at most 1 a visit (a test for an exact value is not passed over); what a limit holds back is owed to the next
- * visits (at most 8). AG_FPS_COUNTERS=0 keeps the stock 1 at any rate (tests: is a fault the sites'). The rules of
- * B2recomp's fps_patch.py (finding 134), written again for B3. */
-static int fc_sites_on(void) { static int v = -1; if (v < 0) { const char *e = getenv("AG_FPS_COUNTERS"); v = !(e && !atoi(e)); } return v; }
-static float fc_stab[256];                  /* the step of update n at [n & 255] (fps_fs) */
-static uint64_t fc_gtab[256];               /* G of update n at [n & 255], stored before n is published: other threads read n, then its G */
-typedef struct { uint64_t key, field, S, U; int64_t now, carry; float f; } FcCnt;
-#define FC_CNTS 4096
-static FcCnt fc_cnt[FC_CNTS];
-static FcCnt *fc_find(uint64_t key, uint64_t field) {
-    uint64_t h = fc_hash(key * 0x9E3779B97F4A7C15ull ^ field);
-    FcCnt *victim = 0;
-    for (int i = 0; i < 8; i++) {
-        FcCnt *r = &fc_cnt[(h + (uint64_t)i) % FC_CNTS];
-        uint64_t k = __atomic_load_n(&r->key, __ATOMIC_ACQUIRE);
-        if (k == key && r->field == field) return r;
-        if (!k) {                                    /* a free slot, claimed with a CAS (two threads may insert) */
-            if (__atomic_compare_exchange_n(&r->key, &k, key, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) { r->field = field; r->U = ~0ull; r->now = r->carry = 0; return r; }
-            if (k == key && r->field == field) return r;
-            continue;
-        }
-        if (!victim || r->U < victim->U) victim = r; /* all 8 taken: the one visited longest ago gives way */
-    }
-    victim->key = key; victim->field = field; victim->U = ~0ull; victim->now = victim->carry = 0;
-    return victim;
-}
-static int64_t fc_visit(uint64_t key, uint64_t field, FcCnt **rp) {
-    uint64_t n = __atomic_load_n(&g_upd, __ATOMIC_ACQUIRE), g = fc_gtab[n & 255];
-    FcCnt *r = fc_find(key, field);
-    int64_t de;
-    if (r->U == n) de = r->now;
-    else {
-        if (r->U == n - 1) { de = (int64_t)(g - r->S); if (de < 0) de = 0; if (de > 4) de = 4; de += r->carry; }
-        else de = 1;
-        r->carry = 0;
-        if (de > 8) { r->carry = de - 8; de = 8; }
-        r->now = de;
-    }
-    r->S = g; r->U = n;
-    *rp = r;
-    return de;
-}
-static void fc_limit(FcCnt *r, int64_t *de, int64_t keep) {
-    if (*de > keep) { r->carry += *de - keep; if (r->carry > 8) r->carry = 8; *de = keep; }
-}
-/* an integer counter's add / sub of k (w: its value before): what it moves by */
-uint32_t fps_ci(Ctx *c, uint64_t key, uint64_t field, uint32_t wb, int k, int sign) {
-    (void)c;
-    if (!fc_sites_on() || !g_upd) return (uint32_t)k;
-    FcCnt *r;
-    int64_t de = fc_visit(key, field, &r), w = (int32_t)wb;
-    /* at 0 a countdown takes the stock step and owes nothing: frames of 2+ below 60 fps would pile up there and cut the next
-     * window short (issue 134); hitting 0 on this visit clears carry for the same reason */
-    if (sign < 0 && w == 0) { r->carry = 0; return (uint32_t)k; }
-    if (sign < 0) {
-        int64_t keep = w > k ? 1 + (w - k) / k : 1;
-        if (de >= keep) { de = keep; r->carry = 0; }
-    } else fc_limit(r, &de, 1);
-    return (uint32_t)(k * de);
-}
-/* a float counter's add of +/-1.0 (w: its value before): the frames that multiply the 1.0 */
-int fps_cf(Ctx *c, uint64_t key, uint64_t field, float w, int sign) {
-    (void)c;
-    if (!fc_sites_on() || !g_upd) return 1;
-    FcCnt *r;
-    int64_t de = fc_visit(key, field, &r);
-    if (sign < 0 && w <= 0.0f) { r->carry = 0; return 1; }
-    fc_limit(r, &de, sign < 0 ? (w >= 2.0f ? 1 + (int64_t)(w - 1.0f) : 1) : 1);
-    return (int)de;
-}
-/* a float the game adds a per-frame amount to (x +/- a): the factor of a, the step of this update (frames of game time,
- * fractional: motion stays smooth at any rate) when the site also ran in the previous update; a second visit in the same
- * update takes the same factor; any other visit (a one-off event) 1, as made. Off: 1. */
-float fps_fs(Ctx *c, uint64_t key, uint64_t field) {
-    (void)c;
-    if (!fc_sites_on() || !g_upd) return 1.0f;
-    uint64_t n = __atomic_load_n(&g_upd, __ATOMIC_ACQUIRE);
-    FcCnt *r = fc_find(key, field);
-    float f = r->U == n ? r->f : r->U == n - 1 ? fc_stab[n & 255] : 1.0f;
-    r->f = f; r->U = n; r->S = fc_gtab[n & 255];
-    return f;
+#define FPS_COUNTERS_PER_FIELD 1
+#define FPS_SITE_SCALE(key, outer_scale) b3_site_scale((key), (outer_scale))
+#include "fps_counters.h"
+/* [witchtime] rumble blend 0x7100cc3710 (slots A and B: 0x7100cc379c, 0x7100cc3800): stock computes weight from
+ * (old_remaining - 2) / total assuming de == 1. When fps_ci returns de == 0 at remaining == 1, old_remaining - 2 == -1
+ * extrapolates outside [0, 1]. Setting x12 = new_remaining (x13) + 1 makes x12 - 2 == new_remaining - 1 >= 0 (identical
+ * to stock when de == 1, 0 when de == 0 at remaining == 1, accurate when de > 1). */
+void fps_rumble_rem(Ctx *c, int r) {
+    (void)r;
+    c->x[12] = (uint32_t)c->x[13] + 1U;
 }
 /* a smoothing x += k (T - x) a frame (lifter/eh.rs FPS_EASE_SITES; k in s<r>): k becomes 1 - (1 - k)^step, what frames of
  * this update's length add up to in the same time; unchanged at a step of 1.0. Off: stock. */
 void fps_ease(Ctx *c, int r) {
-    float k = c->v[r].f[0], st = fc_stab[__atomic_load_n(&g_upd, __ATOMIC_ACQUIRE) & 255];
+    float k = c->v[r].f[0], st = fps_ease_step();
     if (fc_sites_on() && st != 1.0f && k > 0.0f && k < 1.0f) c->v[r].f[0] = 1.0f - powf(1.0f - k, st);
 }
 /* the same for a site of shared code, only while the chapter select runs: r < 0 is its update (once an update), else the
  * k is eased when that ran in this update or the one before (the two are not ordered here). */
 void fps_ease_map(Ctx *c, int r) {
     static uint64_t map_upd = ~(uint64_t)0 - 1;
-    uint64_t n = __atomic_load_n(&g_upd, __ATOMIC_ACQUIRE);
-    if (r < 0) map_upd = n; else if (n - map_upd <= 1) fps_ease(c, r);
+    uint64_t n = fps_counters_upd();
+    if (r < 0) __atomic_store_n(&map_upd, n, __ATOMIC_RELEASE);
+    else if (n - __atomic_load_n(&map_upd, __ATOMIC_ACQUIRE) <= 1) fps_ease(c, r);
 }
 /* f_71007077d0(w0): the game's set / clear of flag 28, called by a scene's start (0x7100bb1bf4) and end (0x7100bb2a6c, after it
  * zeroes the movie handle at +168). A movie scene left without it plays on with the subtitles of a 30 fps scene (#72), so it is
@@ -964,18 +886,34 @@ static void test_witch_time(Ctx *c) {
     }
     if (next >= n || now - t0 < at[next]) return;
     next++;
-    uint64_t mgr; memcpy(&mgr, (void *)(uintptr_t)0x710249c470ull, 8);
+    uint64_t mgr = 0; memcpy(&mgr, (void *)(uintptr_t)0x710249c470ull, 8);
+    if (!mgr) {
+        printf("test: Witch Time skipped at %.1f s (manager unavailable)\n", now - t0); fflush(stdout);
+        return;
+    }
+    int32_t busy156 = 0; uint32_t en360 = 0; float before36 = 0.0f, after36 = 0.0f;
+    memcpy(&busy156, (void *)(uintptr_t)(mgr + 156ull), 4);
+    memcpy(&en360, (void *)(uintptr_t)(mgr + 360ull), 4);
+    memcpy(&before36, (void *)(uintptr_t)(mgr + 36ull), 4);
     Ctx keep = *c;
     c->x[0] = mgr; c->x[1] = c->x[2] = c->x[3] = c->x[4] = c->x[5] = 0;
     memset(&c->v[0], 0, sizeof c->v[0]); memset(&c->v[1], 0, sizeof c->v[1]); memset(&c->v[2], 0, sizeof c->v[2]);
     c->v[0].f[0] = 0.02f; c->v[1].f[0] = 180.0f;
     f_71007a2894(c);
     *c = keep;
-    printf("test: Witch Time started at %.1f s (RECOMPS_TEST_WITCHTIME; manager %llx)\n", now - t0, (unsigned long long)mgr); fflush(stdout);
+    memcpy(&after36, (void *)(uintptr_t)(mgr + 36ull), 4);
+    const char *status = busy156 > 0 ? "rejected (busy)" : en360 == 0 ? "rejected (disabled)"
+                       : (before36 <= 0.0f && after36 > 0.0f) ? "activated"
+                       : (before36 > 0.0f && after36 > before36) ? "extended"
+                       : (before36 > 0.0f && after36 == before36) ? "already active"
+                       : "no activation (unexpected)";
+    printf("test: Witch Time %s at %.1f s (RECOMPS_TEST_WITCHTIME; mgr %llx, dur %.1f->%.1f, +156=%d, +360=%u)\n",
+           status, now - t0, (unsigned long long)mgr, before36, after36, busy156, en360);
+    fflush(stdout);
 }
 void h_frame_clock(Ctx *c) {
     uint64_t obj = c->x[0];
-    g_clock_ctx = c;
+    __atomic_store_n(&g_clock_ctx, c, __ATOMIC_RELAXED);
     keep_movie_flag(c);
     {   /* [witchtime] TEST ONLY: AG_TEST_FRAME_MS=<ms> spins that long every frame: a slow machine's frame rate (#421) */
         static int ms = -1;
@@ -987,45 +925,62 @@ void h_frame_clock(Ctx *c) {
     }
     test_witch_time(c);
     int fixed = (uint32_t)c->x[1] == 0, ride = state_flags() & 0x10000;
+    float s0 = c->v[0].f[0];
+    int scene_fixed = fixed && s0 == 1.0f;         /* mode 2 loading passes s0 = 4.0: excluded from 30 Hz scene scaling */
     int rate = pace_rate(), below = rate > 0 && rate < 60;
-    g_exact = fixed && ride && scene_playing(0xa142);
+    g_exact = scene_fixed && ride && scene_playing(0xa142);
     /* s0 is 4.0 in the game's mode 2; at frame_rate <= 30 (or eva142 below 60) keep the console's 2-pass 30 Hz mode */
     static int two, slow_run, told;                /* the machine is below 30 fps: two logic steps a frame (#421, scene_step.h); never changed between the two kinds of a pair */
     float last_ms; memcpy(&last_ms, (void *)(uintptr_t)(obj + 0xf0), 4);      /* the frame before the last one's length: the call below stores the last one's */
-    if (!(fixed && c->v[0].f[0] == 1.0f)) two = slow_run = 0;      /* only a scene's own frames count: a loading screen's are 66 ms on any machine */
+    if (!scene_fixed) two = slow_run = 0;          /* only a scene's own frames count: a loading screen's are 66 ms on any machine */
     else if (!g_half && last_ms > 0.0f) {
         int was = two;
         if (scene_two_steps(&two, &slow_run, last_ms / (1000.0f / 30.0f)) != was && told++ < 20) { printf("fixed-step clock: %s (frame %.1f ms)\n", two ? "below 30 fps, two logic steps a frame" : "one logic step a frame again", last_ms); fflush(stdout); }
     }
-    g_one_pass = fixed && c->v[0].f[0] == 1.0f && (rate > 0 && rate <= 30 ? 0 : g_exact ? !below : two ? 0 : (!cutscene_30() || uncap_on() || below || ride));
+    g_one_pass = scene_fixed && (rate > 0 && rate <= 30 ? 0 : g_exact ? !below : two ? 0 : (!cutscene_30() || uncap_on() || below || ride));
     float old_carry = 0.0f;
     if (!fixed) memcpy(&old_carry, (void *)(uintptr_t)(obj + 0xe4), 4);
     f_7100c1f600(c);
+    int pause_measured = 0;
+    float pause_ms = 0.0f;
     {
         static float owed, avg;                    /* 30 Hz frames of real time the scene is behind, and its mean frame (scene_step.h) */
-        static int was_fixed, frames;
-        if (fixed) {
+        static int was_fixed, was_paused, frames;
+        if (scene_fixed) {
             float v, ms;
             uint32_t flags = state_flags();
             memcpy(&v, (void *)(uintptr_t)(obj + 0xe0), 4); memcpy(&ms, (void *)(uintptr_t)(obj + 0xf0), 4);
             float even = g_one_pass ? 0.5f : 1.0f;     /* the step of a frame on time; at frame_rate != 60 a frame is shorter or longer */
             if (g_one_pass && !g_exact && rate > 0 && rate != 60) even = 30.0f / (float)(rate > 60 && game_pace_hz >= 60 && game_pace_hz < rate ? game_pace_hz : rate);      /* frame generation's cap: the ticks the game gets */
-            float due = ms > 0.0f && ms == ms ? ms / (1000.0f / 30.0f) : even;
+            float due = isfinite(ms) && ms > 0.0f ? ms / (1000.0f / 30.0f) : even;
             if (uncap_on() && !rate && due < even && !g_exact) even = due;
             /* the load before a scene is not the scene's time, nor is its pause menu (flags 14 and 0: its clock stands); the
              * mean frame is kept through both (#368: reset to even, a slow machine fell 75-135 ms behind for 3-5 s after each) */
-            int reset = !was_fixed || flags & 0x4001;
+            int entering = !was_fixed;
+            int paused = (flags & 0x4001u) != 0;
+            int reset = entering || paused;
             if (reset) { owed = 0.0f; due = even; if (avg < even) avg = even; }
             float k = g_exact ? scene_even(&owed, due, even, &g_one_pass, g_half) : reset ? even : scene_step(&owed, &avg, due, even);
-            if (!was_fixed) frames = 0;
+            if (entering) frames = 0;
             if (!g_exact && !reset && ++frames % 600 == 0) printf("fixed-step clock: picture %.0f ms behind real time (avg frame %.1f ms, step %.3f)\n", owed * (1000.0f / 30.0f), avg * (1000.0f / 30.0f), k);
             v *= g_one_pass ? 2.0f * k : k;            /* one logic step: it is 2 of the 1/60 s ones of a 30 Hz frame */
             memcpy((void *)(uintptr_t)(obj + 0xe0), &v, 4);
-        } else {                                   /* gameplay's frames: a scene starts at the machine's frame rate */
+            /* On sustained pause frames (not scene entry, which can carry a 66 ms load frame), feed the measured time
+             * of a late frame to frame counters so UI counters do not slow down when actual fps < target rate; halve on 2-pass frames so
+             * counters visited on both passes do not double-charge. */
+            if (paused && !entering && was_paused && !g_exact && isfinite(ms) && ms > 0.0f) {
+                pause_measured = 1;
+                pause_ms = ms;
+            }
+            was_paused = paused;
+        } else if (!fixed) {                       /* gameplay's frames: a scene starts at the machine's frame rate */
             float ms; memcpy(&ms, (void *)(uintptr_t)(obj + 0xf0), 4);
-            if (ms > 0.0f && ms == ms) scene_mean(&avg, ms / (1000.0f / 30.0f));
+            if (isfinite(ms) && ms > 0.0f) scene_mean(&avg, ms / (1000.0f / 30.0f));
+            was_paused = 0;
+        } else {                                   /* mode 2 loading (s0 == 4.0): leave step untouched and do not pollute avg */
+            was_paused = 0;
         }
-        was_fixed = fixed;
+        was_fixed = scene_fixed;
     }
     /* Gameplay (w1 = 1): keep real time down to 15 fps (4.0 ceiling, matching the game's 15 fps mode and scene_step.h;
      * stock f_7100c1f600 clamps at 2.0, slowing down below 30 fps — issue 210). Above 60 fps (uncap_on), also lower the
@@ -1034,13 +989,13 @@ void h_frame_clock(Ctx *c) {
         uint64_t p; float ov, ms, per;
         memcpy(&p, (void *)(uintptr_t)0x71024aaea0ull, 8); memcpy(&ov, (void *)(uintptr_t)p, 4);
         memcpy(&ms, (void *)(uintptr_t)(obj + 0xf0), 4); memcpy(&per, (void *)(uintptr_t)(obj + 0xec), 4);
-        if (!(ov > 0.0f) && per > 0.0f && ms == ms) {
+        if (!(ov > 0.0f) && per > 0.0f && isfinite(ms)) {
             if (uncap_on()) {
                 float s = ms / per, z = 0.0f;
                 s = s < 0.0625f ? 0.0625f : s > 4.0f ? 4.0f : s;
                 memcpy((void *)(uintptr_t)(obj + 0xe0), &s, 4); memcpy((void *)(uintptr_t)(obj + 0xe4), &z, 4);
             } else {
-                float s = ms / per - (old_carry == old_carry ? old_carry : 0.0f);
+                float s = ms / per - (isfinite(old_carry) ? old_carry : 0.0f);
                 if (s > 2.0f) {
                     float z = 0.0f;
                     if (s > 4.0f) s = 4.0f;
@@ -1049,25 +1004,26 @@ void h_frame_clock(Ctx *c) {
             }
         }
     }
-    {   /* this update's step into the frames due (fps_ci), then the update is published */
-        static double acc; static uint64_t g;
-        float st; memcpy(&st, (void *)(uintptr_t)(obj + 0xe0), 4);
-        acc += st > 0.0f && st == st ? st : 0.0;
-        int t = (int)(acc + 1e-3);
-        if (t > 4) { t = 4; acc = 4.0; }
-        acc -= t; if (acc < 0) acc = 0;
-        g += (uint64_t)t;
-        fc_gtab[(g_upd + 1) & 255] = g;
-        fc_stab[(g_upd + 1) & 255] = st > 0.0f && st == st ? st : 1.0f;
+    {   /* publish coherent counter step, outer-frame scale (0.5 in promoted 1-pass scenes) and easing step */
+        float st = 0.0f; memcpy(&st, (void *)(uintptr_t)(obj + 0xe0), 4);
+        float counter_st = st;
+        if (pause_measured) {
+            float frame60 = pause_ms / (1000.0f / 60.0f);
+            if (frame60 > 4.0f) frame60 = 4.0f;
+            float measured = g_one_pass ? frame60 : frame60 * 0.5f;
+            if (measured > st * 1.1f) counter_st = measured;     /* a frame on time keeps the even step: jitter made counters stand still and jump */
+        }
+        float outer_scale = (scene_fixed && g_one_pass) ? 0.5f : 1.0f;
+        fps_counters_tick_ex(c, counter_st, outer_scale, st);
         static int log = -1;                       /* [witchtime] TEST ONLY: AG_STEPLOG=1: the game's step every 300 updates */
         if (log < 0) log = getenv("AG_STEPLOG") != NULL;
-        if (log && g_upd % 300 == 0) {
+        uint64_t upd = fps_counters_upd();
+        if (log && upd % 300 == 0) {
             float ms, per; memcpy(&ms, (void *)(uintptr_t)(obj + 0xf0), 4); memcpy(&per, (void *)(uintptr_t)(obj + 0xec), 4);
-            printf("steplog: update %llu fixed %d step %g ms %g per %g frames due %llu\n", (unsigned long long)g_upd, fixed, st, ms, per, (unsigned long long)g);
+            printf("steplog: update %llu fixed %d step %g counter_st %g outer %g ms %g per %g\n",
+                   (unsigned long long)upd, fixed, st, counter_st, outer_scale, ms, per);
         }
     }
-    if (fc_on > 0) { while (__atomic_exchange_n(&fc_lock, 1, __ATOMIC_ACQUIRE)) {} g_upd++; if (g_upd % 1200 == 0) fc_dump(); __atomic_store_n(&fc_lock, 0, __ATOMIC_RELEASE); }
-    else __atomic_store_n(&g_upd, g_upd + 1, __ATOMIC_RELEASE);
 }
 
 /* [witchtime] aspect ratios (graphics.ini aspect_ratio; gfx_options.c hands it on as RECOMPS_ASPECT = width / height;
@@ -1261,6 +1217,7 @@ void h_aim_pos(Ctx *c) {
  * the 84th render target, 1600x896, did not fit. */
 B3_FN void f_7100d01380(Ctx *c);
 void h_gfx_setup(Ctx *c) {
+    fps_mode_shadow_reset();
     float a = aspect_max();
     if (a > 16.0f / 9.0f) {
         uint64_t sz; memcpy(&sz, (void *)(uintptr_t)(c->x[0] + 0x90), 8);
