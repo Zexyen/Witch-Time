@@ -26,4 +26,5 @@ static int game_fs_in_order(int code_len, uint64_t hash) {
 #define GAME_TESS_LONE_LANE 1                      /* #207: the clouds' displacement */
 #define GAME_RS_FLOOR 1.0f                         /* an upscaler's quality mode never draws the scene below 900p */
 #define GAME_FINISH_WAIT 1                         /* every nvnQueueFinish waits for the GPU, as in every release */
+#define GAME_VRC_MIN 512                           /* R2: promote 512B..4KB static meshes off the stream ring (-25% ring memcpy) */
 #endif
