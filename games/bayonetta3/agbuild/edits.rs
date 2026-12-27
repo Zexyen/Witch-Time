@@ -15,6 +15,8 @@ use crate::util::hx;
 pub const HOST_OVERRIDES: &[(i64, &str)] = &[
     (0x7100b382c0, "morton_split32"),
     (0x7100d02de0, "fps_mode_set"),
+    (0x7100d02e10, "fps_mode_get"),
+    (0x7100cfd7ac, "gfx_mode_apply"),
     (0x7100c1f600, "frame_clock"),
     (0x71007e1fe4, "quad_walk"),
     (0x7100b20a20, "main_pass"),
@@ -128,6 +130,8 @@ const FPS_EASE_SITES: &[(i64, &str, i32, &str)] = &[
     (0x710063c4bc, "mouse_cam", 0, "fcmp_f(&fl, (double)c->v[0].f[0], (double)c->v[11].f[0]);"),
     (0x710063c7c4, "mouse_cam", 1, "adds32_f(&fl, (uint32_t)c->x[21]"),
     (0x7100199128, "wall_held", 0, "c->x[25] = (uint32_t)(0U | (uint32_t)c->x[0]);"),
+    (0x7100cc379c, "fps_rumble_rem", 0, "c->x[12] = (uint32_t)((uint32_t)c->x[12] - 2ULL);"),
+    (0x7100cc3800, "fps_rumble_rem", 0, "c->x[12] = (uint32_t)((uint32_t)c->x[12] - 2ULL);"),
 ];
 
 /// [witchtime] B3's two attachment-effect updates blend neighbouring transforms.
@@ -357,7 +361,7 @@ pub fn native_edit(entry: i64, pc: i64, plain: &str, port: &str) -> Option<Nativ
     }
     if let Some(&(_, f, r, _)) = FPS_EASE_SITES.iter().find(|s| s.0 == pc) {
         if after(&format!("{{ extern void {}(Ctx *, int); {}(c, {}); }}", f, f, r)) {
-            return edit("pre", 0, [r as i64, 0, 0, 0], f);
+            return edit("pre1", 0, [r as i64, 0, 0, 0], f);
         }
     }
     if let Some(&(_, x, y, _)) = UI_MARK_SITES.iter().find(|s| s.0 == pc) {
