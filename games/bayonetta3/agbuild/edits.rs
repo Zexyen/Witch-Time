@@ -14,6 +14,8 @@ use crate::util::hx;
 /// The last five are the Options screen's fifth tab (docs/RE_NOTES.md section 8, "The fifth tab").
 pub const HOST_OVERRIDES: &[(i64, &str)] = &[
     (0x7100b382c0, "morton_split32"),
+    (0x7100d03ac0, "sort48"),
+    (0x7100cca690, "euler_to_quat"),
     (0x7100d02de0, "fps_mode_set"),
     (0x7100d02e10, "fps_mode_get"),
     (0x7100cfd7ac, "gfx_mode_apply"),
