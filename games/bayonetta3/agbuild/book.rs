@@ -235,12 +235,15 @@ pub fn run(cx: &mut Ctx) -> Result<(), Fail> {
 /// a finished run without the book, whose program is there now (added to the dump after the build)
 pub fn stale(cx: &Ctx) -> bool {
     let (targets1, build1, _) = layout::folders(cx.root(), 1);
-    book_not_built(cx.dump.as_deref(), &targets1, &build1)
+    // a package can't be checked for the book without opening it, so let the step look again. It skips the book if it isn't there
+    book_not_built(cx.dump.as_deref(), is_package(cx), &targets1, &build1)
 }
 
-/// the dump (or extracted targets/program1) has the picture book's program, and build1 (build/program1) has no finished link of it
-fn book_not_built(dump: Option<&str>, targets1: &Path, build1: &Path) -> bool {
-    let has_p1 = dump.map_or(false, |d| Path::new(d).join("program1").join("exefs").join("main").is_file())
+/// the dump (or extracted targets/program1) has the picture book's program, or is a package that may have it, and build1
+/// (build/program1) has no finished link of it
+fn book_not_built(dump: Option<&str>, package: bool, targets1: &Path, build1: &Path) -> bool {
+    let has_p1 = package
+        || dump.map_or(false, |d| Path::new(d).join("program1").join("exefs").join("main").is_file())
         || targets1.join("exefs").join("main").is_file();
     has_p1 && link_outputs(Target::host()).iter().any(|f| !build1.join(f).is_file())
 }
@@ -312,23 +315,25 @@ mod tests {
         );
         fs::create_dir_all(&build1).unwrap();
         let d = dump.to_str();
-        assert!(!book_not_built(None, &targets1, &build1)); // no dump known: nothing to build
-        assert!(!book_not_built(d, &targets1, &build1)); // a dump without program1
+        assert!(!book_not_built(None, false, &targets1, &build1)); // no dump known: nothing to build
+        assert!(!book_not_built(d, false, &targets1, &build1)); // a dump without program1
+        assert!(book_not_built(d, true, &targets1, &build1)); // a package that was missing when the step ran (#473)
         fs::create_dir_all(dump.join("program1").join("exefs")).unwrap();
         fs::write(dump.join("program1").join("exefs").join("main"), b"m").unwrap();
-        assert!(book_not_built(d, &targets1, &build1)); // put in the dump after the build
+        assert!(book_not_built(d, false, &targets1, &build1)); // put in the dump after the build
         for f in link_outputs(Target::host()) {
             fs::write(build1.join(f), b"x").unwrap();
         }
-        assert!(!book_not_built(d, &targets1, &build1)); // built
+        assert!(!book_not_built(d, false, &targets1, &build1)); // built
+        assert!(!book_not_built(d, true, &targets1, &build1));
         // Also detected when extracted into targets/program1 from an NSP/XCI
         fs::remove_dir_all(&build1).unwrap();
         fs::create_dir_all(&build1).unwrap();
         fs::remove_dir_all(dump.join("program1")).unwrap();
-        assert!(!book_not_built(d, &targets1, &build1));
+        assert!(!book_not_built(d, false, &targets1, &build1));
         fs::create_dir_all(targets1.join("exefs")).unwrap();
         fs::write(targets1.join("exefs").join("main"), b"m").unwrap();
-        assert!(book_not_built(d, &targets1, &build1));
+        assert!(book_not_built(d, false, &targets1, &build1));
         fs::remove_dir_all(&t).unwrap();
     }
 
