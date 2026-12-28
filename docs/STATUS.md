@@ -928,6 +928,10 @@ multiplied into the opaque scene's HDR colour right before the one full-screen `
   did. On Highest every drawn instance asks (`h_model_frame`, `h_event_model`), as long as 16 MB of the 56 MB event heap stay
   free for the cutscenes; without that room the model stays at LOD0. Shibuya street, two runs each, RX 9070 XT: 2.31 ->
   2.90 million indices in one frame, GPU 1.29 -> 1.29 ms a frame (median); no weak GPU and no large boss was tried.
+  A level is picked for the whole model, and LODE can lack a mesh that is only used in play: Luka's `GameCoat` (`pl2000`) is
+  one triangle there, so he had no coat on Highest (issue 476, v1.6.0 and v1.6.1). A model whose LODE has under half of
+  LOD0's indices for some mesh now stays at LOD0 unless the game itself picks LODE (`model_lode.h`): `pl2000`, `pl3000`
+  (Jeanne) and `em2200` of the 167 models with LODE. Seen with `spawn pl2000` in Shibuya, not in Chapter 5.
   Highest also keeps the white puff under the flower groups drawn (issue 223, found by ekius42): it is its own model,
   `It0003_ground` (object `0xeef00`), hidden below a screen size of 0.05, the default `710082064c` stores when the object
   is set up; `lod_cut` (game_shim_eh.c) stores 1e-6 for that object instead. Objects already set up keep their cutoff

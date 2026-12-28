@@ -12,6 +12,7 @@
 #include <stdlib.h>
 #include <time.h>
 #include "quad_walk.h"
+#include "model_lode.h"
 #include "rebind.h"
 /* [witchtime] Button rebinding (docs/RE_NOTES.md section 9). The runtime keeps these (options_row.c menu_swap_tick). */
 __declspec(dllexport) uint8_t game_rebind[2][16];      /* by character, 0 Bayonetta, 1 Viola: the layout, rebind.h */
@@ -1000,7 +1001,9 @@ static void keep_movie_flag(Ctx *c) {
  * multi-level mesh stays at its finest, also past its last distance, so the far ones stay drawn. Meshes with one level keep
  * their distance cut, as with the Switch "Increased LOD" mod (mov w8, #0 at 7100bd5b2c), which runs after that cut. The
  * finest is LODE (level *(x0 + 0x1c)), which the game itself picks only in cutscenes, else 0 (issue 443). Bit
- * *(x0 + 0x18) + 8 of the mesh flags *(x6 + 28) says LODE can be drawn: it is clear while LODE's event file is not loaded. */
+ * *(x0 + 0x18) + 8 of the mesh flags *(x6 + 28) says LODE can be drawn: it is clear while LODE's event file is not loaded.
+ * A level is picked for the whole model, so one whose LODE drops a mesh stays at LOD0 in play, otherwise Luka has no coat
+ * (issue 476). The instance is the x19 the one caller, 7100bd5b3c, keeps at sp + 72; its model is at + 8, the .wmb at + 0. */
 B3_FN void f_7100bd563c(Ctx *c);
 static int model_lod_highest(void) {
     if (!game_model_lod) { const char *e = getenv("AG_MODEL_LOD"); game_model_lod = e && !strcmp(e, "highest") ? 2 : 1; }
@@ -1013,9 +1016,15 @@ void h_model_lod(Ctx *c) {
     memcpy(&lode, (void *)(uintptr_t)(c->x[0] + 0x1c), 4);
     memcpy(&flags, (void *)(uintptr_t)(c->x[6] + 28), 4);
     int finest = bit >= 0 && flags >> ((bit + 8) & 31) & 1 ? lode : 0;
+    uint64_t inst, res, wmb; memcpy(&inst, (void *)(uintptr_t)(c->x[31] + 72), 8);
     int levels = (int32_t)c->x[2] < last ? (int32_t)c->x[2] : last;      /* the last level this call may pick */
     f_7100bd563c(c);
-    if (model_lod_highest() && (*out >= 0 || (*out == -1 && levels > 0))) *out = finest;
+    if (!model_lod_highest() || (*out < 0 && (*out != -1 || levels <= 0))) return;
+    if (finest && *out != lode) {      /* a cutscene keeps the LODE the game picked */
+        memcpy(&res, (void *)(uintptr_t)(inst + 8), 8); memcpy(&wmb, (void *)(uintptr_t)res, 8);
+        if (wmb && lode_drops_mesh((const uint8_t *)(uintptr_t)wmb, lode)) finest = 0;
+    }
+    *out = finest;
 }
 /* [witchtime] issue 443: LODE of 79 models is in an event file (.wme) of their own, which the game loads when an instance's
  * flags ask for it (cutscenes; bit 0: the pause menu and photo mode) and drops 3 frames after the last one did. With
