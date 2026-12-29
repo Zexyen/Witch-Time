@@ -1394,6 +1394,12 @@ not changed; it is to be retired).
   a conditional branch for the add too (126 more sites in main; none lost). Census build, `phase p100_HeliportBattle`, one hit:
   180 updates at 60 and at stock 144; patched, 91 at 30, 270 at 90, 357 at 144 (that run averaged 119 fps), 714 at 240, 180 frames
   of game time each. The second three rows were not visited in these runs. Not played by hand, Windows not run.
+- **The staff deflect in the Queen Butterfly fight (issue 479, 2026-12-29)**: the boss (`71001b5ad0`) opens the window with 25 frames
+  of slow motion, which already kept the game's time, and offers the ZR prompt while an int of its own counts down from 25
+  (`71001b7074`), which didn't. It runs on a job thread, so `agbuild fps-census` leaves it out of the report. Look in the raw census
+  file for the others like it. `phase p2c0_Boss_battle_game`, no input, how long the prompt is offered: 0.40 s at 60, 0.20 s at 120
+  before; now 0.40 at 60, 0.41-0.42 at 120, 144 and 240. A scripted ZR 0.3 s after the prompt deflects at 60 (8 of 8), 120 and 144
+  (6 of 6 each). Not played by hand, Windows not run.
 - **The chapter select's ring and map (2026-11-16)**: "the pointer moves too fast above 60". The aim itself (`7100920570`,
   aim + 16) takes the step already: 1.80 map units a second at 60 and at 120. Two smoothings x += k (T - x) a frame did
   not: the ring drawn (aim + 80, `710091f1c8`) eases to the aim at 0.3 while the stick moves it and 0.05 .. 0.15 after a
