@@ -223,3 +223,7 @@
 710043dcd8 float += 0.1 a frame, clamped to 1.0: ridden demon +0x5620 ramp-up companion of 710043e600/710043e940 (710043af7c)  [x8 + 0]
 710043df4c float += 0.1 a frame, clamped to 1.0: ridden demon +0x5620 ramp-up companion of 710043e600/710043e940 (710043af7c)  [x8 + 0]
 710043e0a0 float += 0.1 a frame, clamped to 1.0: ridden demon +0x5630 ramp-up companion of 710043e9d8 (710043af7c)  [x8 + 0]
+# The staff deflect in the Queen Butterfly fight (issue 479, p2c0_Boss_battle_game): the boss (71001b5ad0) opens the window
+# with 25 frames of slow motion (71007a2a64, already in game time) and offers the ZR prompt while this counts down. At 120
+# the prompt was gone after 0.20 s instead of 0.40. It runs on a job thread, so a census report leaves it out.
+71001b7074 int countdown -1 a frame from 25: the deflect window, prompt 0x1a (71001b5ad0)  [x24 + 120]
