@@ -768,6 +768,13 @@ halved in 2:1 steps first).
   520x360 class is now drawn in the scene's pixels (`rs_extra_scale`, 1440 / 520 times the scale; 7.7 times the pixels of
   the pass, 604 MB of scaled images against 403 MB at 1.6). Tested on RADV at 1.6 as patches on the v0.9.3 tree; not on
   NVIDIA, Windows, Metal, or with FSR.
+- **Issue 478, the blocks were back in v1.6.0** (2026-12-28). Two things came with the move to Affogato. (1) Its translator ties
+  gl_FragCoord to the 2 x 2 quad in a stage that shuffles from a fixed lane (Hotel Luigi's point lights need that), and the
+  clouds' stages do, for their texture gradients: at a scale they read the scene's depth in blocks of 2 x 2 texels of the 520x360
+  grid (9.8 pixels wide at 1.6). `GAME_PIXEL_FRAGCOORD` (game_fx.h) turns it off here; players at a scale prepare shaders once
+  more. (2) The 1440 / 520 factor of issue 207 was left behind: `GAME_RS_EXTRA_FACTOR` (project.h). Both hooks are in Affogato
+  v0.13.6. Reproduced and checked on RADV at 1.6 with the reporter's save (Phenomenal Remnant 1, camera turned
+  around), next to a v1.5.0 build; 0.8 and 2.4 looked at with the fix only. At 1.0 nothing changes. Not run on NVIDIA or Windows.
 - **Issue 259, the cloud sea of Chapter 6's boss at a scale** (2026-11-19). That fight (`p2c0_Boss_battle_game`, Verse 11)
   draws its clouds into 800x420 targets, not 520x360: not in `rs_extra_class`, so never scaled. The sky's draws (fs #2607,
   #2623, #5757, #6141, #5577) read the 800x420x3 array at gl_FragCoord / the scene's size and also sample a small texture

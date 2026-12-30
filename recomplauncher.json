@@ -336,7 +336,7 @@
         { "label": "95 %", "set": { "ambient_occlusion_strength": "95" } },
         { "label": "100 %", "set": { "ambient_occlusion_strength": "100" } }
       ],
-      "defaults": { "ambient_occlusion_strength": "75" }
+      "defaults": { "ambient_occlusion_strength": "20" }
     },
     {
       "id": "ambient_occlusion_radius", "label": "AO radius", "group": "Graphics",
@@ -356,7 +356,7 @@
         { "label": "3 m", "set": { "ambient_occlusion_radius": "3" } },
         { "label": "4 m", "set": { "ambient_occlusion_radius": "4" } }
       ],
-      "defaults": { "ambient_occlusion_radius": "1" }
+      "defaults": { "ambient_occlusion_radius": "0.25" }
     },
     {
       "id": "hud_upscale", "label": "HUD upscaling", "group": "Graphics",
