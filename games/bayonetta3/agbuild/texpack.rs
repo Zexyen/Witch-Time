@@ -13,8 +13,9 @@ use std::fs;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::Path;
 use std::process::Command;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use super::text::read_pkz;
 use crate::textures::encode_bc7;
@@ -317,11 +318,12 @@ fn encode(r: &Rec, levels: i32, layers: i32, src: &[u8]) -> Vec<u8> {
     out
 }
 
-/// Every new texture of `jobs` into `shard`; `seen` holds the textures of earlier shards. The entries written.
-fn convert(root: &Path, jobs: &[Job], shard: &Path, seen: &Mutex<HashSet<Key>>) -> R<Vec<Entry>> {
+/// Every new texture of `jobs` into `shard`; `seen` holds the textures of earlier shards, `at` counts the jobs begun. The entries written.
+fn convert(root: &Path, jobs: &[Job], shard: &Path, seen: &Mutex<HashSet<Key>>, at: &AtomicUsize) -> R<Vec<Entry>> {
     let part = shard.with_extension("part");
     let out = Mutex::new((fs::File::create(&part).map_err(|e| format!("{}: {}", part.display(), e))?, 0u64, Vec::new()));
     jobs.par_iter().try_for_each(|j| -> R<()> {
+        at.fetch_add(1, Ordering::Relaxed);
         let r = &j.r;
         let (mut levels, mut layers) = (0, 0);
         // SAFETY: plain values; the C side checks them against the format table
@@ -445,6 +447,7 @@ pub fn main(args: &[String], repo: &Path) -> R<()> {
 }
 
 /// Lines "[i/n] textures <family> ..." and "[n/n] textures: ok": the launcher follows them as it follows the build's steps.
+/// i and n count the archives' files. Counting families left it at 2% for the first quarter of the work, `ba` (#481).
 fn run(repo: &Path, romfs: &Path, dump: Option<&Path>, jobs: usize, env: &dyn Fn(&mut Command), log: &mut dyn FnMut(String)) -> R<()> {
     let dir = repo.join("build").join("cache").join("bc7");
     fs::create_dir_all(&dir).map_err(|e| format!("{}: {}", dir.display(), e))?;
@@ -458,31 +461,51 @@ fn run(repo: &Path, romfs: &Path, dump: Option<&Path>, jobs: usize, env: &dyn Fn
         }
     }
     let seen = Mutex::new(seen);
+    // tex_decode.c builds its format table at the first call with no lock, and threads that share that call can crash or read a wrong size
+    // SAFETY: plain values; the C side checks them against the format table
+    unsafe { tx_any_info(1, 0x79, 4, 4, 1, 1, 0, &mut 0, &mut 0) };
     let pool = rayon::ThreadPoolBuilder::new().num_threads(jobs).build().map_err(|e| e.to_string())?;
     let tmp = dir.join("tmp");
     let t0 = Instant::now();
-    let (n, mut left_out) = (fam.len(), 0);
-    for (i, (f, (archives, entries))) in fam.iter().enumerate() {
+    let (n, mut before, mut left_out) = (fam.values().map(|x| x.1.len()).sum::<usize>(), 0, 0);
+    for (f, (archives, entries)) in &fam {
+        let first = before;
+        before += entries.len();
         let name = format!("{}.wtx", f);
         if shards.iter().any(|s| s.0 == name) {
             continue;
         }
-        log(format!("[{}/{}] textures {} ...", i + 1, n, f));
+        log(format!("[{}/{}] textures {} ...", first, n, f));
+        let t = Instant::now();
         if dump.is_none() {
             for l in dump_family(repo, romfs, archives, &tmp, env)? {
                 log(format!("  {}", l));
                 left_out += 1;
             }
+            log(format!("  {}: {} files unpacked in {} s", f, entries.len(), t.elapsed().as_secs()));
         }
         let root = dump.unwrap_or(&tmp);
         let files: BTreeMap<String, FileIndex> = pool.install(|| entries.par_iter().map(|e| (e.clone(), index_file(&root.join(e), e))).collect());
         let list = jobs_of(&files);
-        let done = pool.install(|| convert(root, &list, &dir.join(&name), &seen));
+        let at = AtomicUsize::new(0);
+        let done = std::thread::scope(|s| {
+            let work = s.spawn(|| pool.install(|| convert(root, &list, &dir.join(&name), &seen, &at)));
+            let mut told = first;
+            while !work.is_finished() {
+                std::thread::sleep(Duration::from_millis(200));
+                let now = first + entries.len() * at.load(Ordering::Relaxed) / list.len().max(1);
+                if now != told {
+                    println!("[{}/{}] textures {} ...", now, n, f); // for the launcher only, textures.log would fill up
+                    told = now;
+                }
+            }
+            work.join().unwrap()
+        });
         if done.is_err() {
             let _ = fs::remove_file(dir.join(&name).with_extension("part"));
         }
         let es = done?;
-        log(format!("  {}: {} textures, {} MB", f, es.len(), es.iter().map(|e| e.stored as u64).sum::<u64>() >> 20));
+        log(format!("  {}: {} textures, {} MB in {} s", f, es.len(), es.iter().map(|e| e.stored as u64).sum::<u64>() >> 20, t.elapsed().as_secs()));
         shards.push((name, es));
         write_index(&dir, &shards)?;
     }
@@ -630,14 +653,16 @@ mod tests {
         assert_eq!(list.len(), 1);
         assert_eq!(list[0].file, "a.dtt");
         let seen = Mutex::new(HashSet::new());
-        let es = convert(&d, &list, &d.join("x.wtx"), &seen).unwrap();
+        let at = AtomicUsize::new(0);
+        let es = convert(&d, &list, &d.join("x.wtx"), &seen, &at).unwrap();
         assert_eq!(es.len(), 1);
+        assert_eq!(at.load(Ordering::Relaxed), list.len());   // what the launcher's progress is made of
         assert_eq!(es[0].raw, 16 * 4);                // 8x8: four blocks
         assert_eq!((es[0].key.width, es[0].key.levels, es[0].key.format), (8, 1, 0x79));
         let back = read_shard(&d.join("x.wtx")).unwrap();
         assert_eq!(back.len(), 1);
         assert_eq!(back[0].key, es[0].key);
-        assert!(convert(&d, &list, &d.join("y.wtx"), &seen).unwrap().is_empty());     // dedupe across shards
+        assert!(convert(&d, &list, &d.join("y.wtx"), &seen, &at).unwrap().is_empty());     // dedupe across shards
         write_index(&d, &[("x.wtx".into(), back)]).unwrap();
         let idx = fs::read(d.join("index.wtx")).unwrap();
         assert_eq!(&idx[..4], b"WTXI");
