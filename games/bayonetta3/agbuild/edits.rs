@@ -128,6 +128,8 @@ const UI_MARK_SITES: &[(i64, u32, u32, &str)] = &[(0x71009a83e8, 1, 0, "&c->v[1]
 /// And issue 487, the cloth and hair tick 0x71008132f8. Gravity, wind and the joints take the step there, but these don't:
 /// the pull to where the parent bone wants a joint (0x710081379c) and to the animated pose (0x71008142d0), the sway's phase
 /// (0x710081395c) and push (0x71008139b4), and how much of a bend past its limit is kept (0x7100814af4).
+/// And issue 489: 0x7100422b9c, where the count of the demon's combo finisher is tested for 44, the frame the purple flash
+/// plays (game_shim_eh.c combo_light).
 const FPS_EASE_SITES: &[(i64, &str, i32, &str)] = &[
     (0x710091f1c8, "fps_ease", 1, "&c->v[1], 0, F_MLA"),
     (0x7100626410, "fps_ease", 1, "v_f3e(&c->v[1], &c->v[2], &c->v[1], 0, F_MUL, 0, 4);"),
@@ -145,6 +147,7 @@ const FPS_EASE_SITES: &[(i64, &str, i32, &str)] = &[
     (0x71008139b4, "cloth_scale", 1, "v_f3e(&c->v[0], &c->v[0], &c->v[1], 0, F_MUL, 0, 4);"),
     (0x71008142d0, "cloth_ease", 0, "v_f3e(&c->v[1], &c->v[2], &c->v[0], 0, F_MLA, 0, 4);"),
     (0x7100814af4, "cloth_keep", 3, "fnan32(c->v[0].f[0] * c->v[3].f[0])"),
+    (0x7100422b9c, "combo_light", 8, "adds32_f(&fl, (uint32_t)c->x[8], ~(uint32_t)44ULL, 1)"),
 ];
 
 /// [witchtime] frame rates above 60: hardcoded -1/60 float countdowns whose store uses a computed address
