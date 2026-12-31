@@ -113,10 +113,11 @@ const UI_MARK_SITES: &[(i64, u32, u32, &str)] = &[(0x71009a83e8, 1, 0, "&c->v[1]
 /// [witchtime] frame rates above 60: smoothings x += k (T - x) a frame, which closed in twice as fast at 120. The k (its
 /// float register) is made the k of this update's step just before the statement at pc (game_shim_eh.c, the function
 /// named); the text names the statement expected. The chapter select: 0x710091f1c8, the ring drawn (aim + 80) easing to
-/// the aim (aim + 16) at 0.3 a frame while the stick moves it, 0.05 .. 0.15 after a d-pad hop to a chapter; 0x7100626404,
-/// the camera manager's easing to its goal (0x7100626308: eye, target, up, roll at the mode's rate, +0x328 / +0x338, read
-/// just before; the map camera's is 0.15). That update serves every camera of the game, whose modes are not read yet:
-/// eased only while the chapter select's update (0x710091dba8, register -1) runs.
+/// the aim (aim + 16) at 0.3 a frame while the stick moves it, 0.05 .. 0.15 after a d-pad hop to a chapter.
+/// Issue 485: 0x7100626308, the camera's easing to its goal, for every camera of the game. The modes set the rate per frame
+/// (+0x328 / +0x338) and none takes the step, so the camera got stiffer the higher the frame rate. The k of the eye
+/// (0x7100626410), the target (0x7100626428) and the rest (0x710062643c: up, roll, field of view) are each eased where
+/// they're used, after the eye's and target's own factors; 0x71006264e8 is the easing of the rate itself.
 /// The table also serves issue 223: 0x710082064c stores an object's default draw cutoff (0.05 of the screen) from w11,
 /// which model_lod = highest shrinks for the puff under the flower groups (game_shim_eh.c lod_cut).
 /// And issue 404, the mouse camera: 0x710063c148 turns the gameplay camera by the right stick (docs/RE_NOTES.md section 9).
@@ -126,8 +127,10 @@ const UI_MARK_SITES: &[(i64, u32, u32, &str)] = &[(0x71009a83e8, 1, 0, "&c->v[1]
 /// (game_shim_eh.c wall_held).
 const FPS_EASE_SITES: &[(i64, &str, i32, &str)] = &[
     (0x710091f1c8, "fps_ease", 1, "&c->v[1], 0, F_MLA"),
-    (0x710091dba8, "fps_ease_map", -1, "c->x[31] +="),
-    (0x7100626404, "fps_ease_map", 0, "c->x[8] = (uint64_t)(c->x[19] + 496ULL);"),
+    (0x7100626410, "fps_ease", 1, "v_f3e(&c->v[1], &c->v[2], &c->v[1], 0, F_MUL, 0, 4);"),
+    (0x7100626428, "fps_ease", 2, "v_f3e(&c->v[2], &c->v[3], &c->v[2], 0, F_MUL, 0, 4);"),
+    (0x710062643c, "fps_ease", 0, "cond_f(&fl, 12) ? c->v[8].f[0] : c->v[0].f[0]"),
+    (0x71006264e8, "fps_ease", 2, "fnan32(c->v[0].f[0] * c->v[2].f[0])"),
     (0x710082064c, "lod_cut", 11, "wr32(a, (uint32_t)c->x[11]);"),
     (0x710063c4bc, "mouse_cam", 0, "fcmp_f(&fl, (double)c->v[0].f[0], (double)c->v[11].f[0]);"),
     (0x710063c7c4, "mouse_cam", 1, "adds32_f(&fl, (uint32_t)c->x[21]"),
