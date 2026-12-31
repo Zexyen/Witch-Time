@@ -968,6 +968,18 @@ void fps_ease(Ctx *c, int r) {
     float k = c->v[r].f[0], st = fps_ease_step();
     if (fc_sites_on() && st != 1.0f && k > 0.0f && k < 1.0f) c->v[r].f[0] = 1.0f - powf(1.0f - k, st);
 }
+/* The cloth and hair tick 0x71008132f8 (#487; the sites are in agbuild/edits.rs). Its pull to the animated pose, its sway and its
+ * soft bend limit ran once a frame at full strength while gravity took the step, so hair and skirts hung higher the higher the
+ * frame rate. The tick's own step is at sp + 0x60 and never above 1. When it's 1 the terms are right as made, and that covers
+ * 60 fps and below and the 15 whole steps it runs at once to settle after a reset. */
+static float cloth_step(Ctx *c) {
+    float own, st = fps_ease_step();
+    memcpy(&own, (void *)(uintptr_t)(c->x[31] + 0x60), 4);
+    return fc_sites_on() && own < 1.0f && st < 1.0f ? st : 1.0f;
+}
+void cloth_ease(Ctx *c, int r) { if (cloth_step(c) < 1.0f) fps_ease(c, r); }
+void cloth_scale(Ctx *c, int r) { c->v[r].f[0] *= cloth_step(c); }
+void cloth_keep(Ctx *c, int r) { c->v[r].f[0] = powf(c->v[r].f[0], cloth_step(c)); }
 /* f_71007077d0(w0): the game's set / clear of flag 28, called by a scene's start (0x7100bb1bf4) and end (0x7100bb2a6c, after it
  * zeroes the movie handle at +168). A movie scene left without it plays on with the subtitles of a 30 fps scene (#72), so it is
  * set again here. Not seen on Linux; the line in the log tells whether that is what a reporter's PC does. */

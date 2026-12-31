@@ -1428,6 +1428,18 @@ not changed; it is to be retired).
   The spider ride at 120 and the chapter select at 60 and 120 give 9.75 too. Not done: the ramps that load the rate another way
   (`7100628740`, `71006287a0`, `7100630520`, `7100631fd8`, `7100632558`, `7100632a70`, `71006331b0`), and the camera's shake
   wasn't looked at. Not played by hand, Windows not run.
+- **Cloth, hair and items (issue 487, 2026-12-30)**: hair and skirts hung higher the higher the frame rate. The cloth tick
+  `71008132f8` gives gravity, wind and the joints the step, but five terms ran once a frame at full strength: the pull to where the
+  parent bone wants a joint (`71008137b0`), the pull to the animated pose (`71008142d0`), the sway's phase (`710081395c`, 5 degrees)
+  and push (`71008139b4`), and what's kept of a bend past its limit (`7100814af4`). They take the update's step now
+  (`FPS_EASE_SITES`, `cloth_step`), unless the tick's own step is a whole one: 60 fps and below, and the settling after a reset.
+  Measured in the training room with its enemy attacking, 25 s a run, how far the joints hang below the animated pose (median of the
+  seconds' medians), at 60, 120 and 240: a 12-joint cloth of Bayonetta 0.594, 0.557, 0.470 before and 0.602, 0.605, 0.609 now; her
+  120-joint one 0.0190, 0.0127, 0.0069 before and 0.0197, 0.0197, 0.0165 now.
+  Items: `It0010`, `It0014`, `It0400` and `Bab00b` turn by a constant a frame (`fps_counters.txt`). `It0010` and `It0014` on the
+  ground turned at 3, 6 and 12 rad/s at 60, 120 and 240, now 3 at all three; the others, and items flying to the player, were only
+  read. Not done: how fast `It0400` falls and flies. The sway was off in every cloth of these runs. Nothing was found in the
+  weapons' own idle animation, only their cloth. Not played by hand, Windows not run.
 - **Below 60 fps real time and `frame_rate = 30 .. 59` (issue 210, 2026-11-25)**: `7100c1f600` clamped gameplay steps
   to `[1.0, 2.0]` (dropping time whenever a frame exceeded 33.3 ms, so anything below 30 fps ran in slow motion), and
   the converted frame-counter / smoothing sites (`fps_ci`, `fps_cf`, `fps_fs`, `fps_ease`) were gated on `frame_rate > 60`
