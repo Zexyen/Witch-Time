@@ -12,6 +12,7 @@
 #include <stdlib.h>
 #include <time.h>
 #include "quad_walk.h"
+#include "model_lode.h"
 #include "rebind.h"
 /* [witchtime] Button rebinding (docs/RE_NOTES.md section 9). The runtime keeps these (options_row.c menu_swap_tick). */
 __declspec(dllexport) uint8_t game_rebind[2][16];      /* by character, 0 Bayonetta, 1 Viola: the layout, rebind.h */
@@ -967,14 +968,22 @@ void fps_ease(Ctx *c, int r) {
     float k = c->v[r].f[0], st = fps_ease_step();
     if (fc_sites_on() && st != 1.0f && k > 0.0f && k < 1.0f) c->v[r].f[0] = 1.0f - powf(1.0f - k, st);
 }
-/* the same for a site of shared code, only while the chapter select runs: r < 0 is its update (once an update), else the
- * k is eased when that ran in this update or the one before (the two are not ordered here). */
-void fps_ease_map(Ctx *c, int r) {
-    static uint64_t map_upd = ~(uint64_t)0 - 1;
-    uint64_t n = fps_counters_upd();
-    if (r < 0) __atomic_store_n(&map_upd, n, __ATOMIC_RELEASE);
-    else if (n - __atomic_load_n(&map_upd, __ATOMIC_ACQUIRE) <= 1) fps_ease(c, r);
+/* The cloth and hair tick 0x71008132f8 (#487; the sites are in agbuild/edits.rs). Its pull to the animated pose, its sway and its
+ * soft bend limit ran once a frame at full strength while gravity took the step, so hair and skirts hung higher the higher the
+ * frame rate. The tick's own step is at sp + 0x60 and never above 1. When it's 1 the terms are right as made, and that covers
+ * 60 fps and below and the 15 whole steps it runs at once to settle after a reset. */
+static float cloth_step(Ctx *c) {
+    float own, st = fps_ease_step();
+    memcpy(&own, (void *)(uintptr_t)(c->x[31] + 0x60), 4);
+    return fc_sites_on() && own < 1.0f && st < 1.0f ? st : 1.0f;
 }
+void cloth_ease(Ctx *c, int r) { if (cloth_step(c) < 1.0f) fps_ease(c, r); }
+void cloth_scale(Ctx *c, int r) { c->v[r].f[0] *= cloth_step(c); }
+void cloth_keep(Ctx *c, int r) { c->v[r].f[0] = powf(c->v[r].f[0], cloth_step(c)); }
+/* The purple flash at the end of a combo (#489): its count goes from 45 to 0, and the game plays the flash when the count it just
+ * loaded (w8) is 44. Above 60 fps the count stays at 44 for more than one update and below 60 it can skip it, so the flash goes
+ * with the one update that takes the count (w9 is the new one) below 44. At 60 that's the same frame as before. */
+void combo_light(Ctx *c, int r) { c->x[r] = (int32_t)c->x[r] >= 44 && (int32_t)c->x[9] < 44 ? 44 : 0; }
 /* f_71007077d0(w0): the game's set / clear of flag 28, called by a scene's start (0x7100bb1bf4) and end (0x7100bb2a6c, after it
  * zeroes the movie handle at +168). A movie scene left without it plays on with the subtitles of a 30 fps scene (#72), so it is
  * set again here. Not seen on Linux; the line in the log tells whether that is what a reporter's PC does. */
@@ -1000,7 +1009,9 @@ static void keep_movie_flag(Ctx *c) {
  * multi-level mesh stays at its finest, also past its last distance, so the far ones stay drawn. Meshes with one level keep
  * their distance cut, as with the Switch "Increased LOD" mod (mov w8, #0 at 7100bd5b2c), which runs after that cut. The
  * finest is LODE (level *(x0 + 0x1c)), which the game itself picks only in cutscenes, else 0 (issue 443). Bit
- * *(x0 + 0x18) + 8 of the mesh flags *(x6 + 28) says LODE can be drawn: it is clear while LODE's event file is not loaded. */
+ * *(x0 + 0x18) + 8 of the mesh flags *(x6 + 28) says LODE can be drawn: it is clear while LODE's event file is not loaded.
+ * A level is picked for the whole model, so one whose LODE drops a mesh stays at LOD0 in play, otherwise Luka has no coat
+ * (issue 476). The instance is the x19 the one caller, 7100bd5b3c, keeps at sp + 72; its model is at + 8, the .wmb at + 0. */
 B3_FN void f_7100bd563c(Ctx *c);
 static int model_lod_highest(void) {
     if (!game_model_lod) { const char *e = getenv("AG_MODEL_LOD"); game_model_lod = e && !strcmp(e, "highest") ? 2 : 1; }
@@ -1013,9 +1024,15 @@ void h_model_lod(Ctx *c) {
     memcpy(&lode, (void *)(uintptr_t)(c->x[0] + 0x1c), 4);
     memcpy(&flags, (void *)(uintptr_t)(c->x[6] + 28), 4);
     int finest = bit >= 0 && flags >> ((bit + 8) & 31) & 1 ? lode : 0;
+    uint64_t inst, res, wmb; memcpy(&inst, (void *)(uintptr_t)(c->x[31] + 72), 8);
     int levels = (int32_t)c->x[2] < last ? (int32_t)c->x[2] : last;      /* the last level this call may pick */
     f_7100bd563c(c);
-    if (model_lod_highest() && (*out >= 0 || (*out == -1 && levels > 0))) *out = finest;
+    if (!model_lod_highest() || (*out < 0 && (*out != -1 || levels <= 0))) return;
+    if (finest && *out != lode) {      /* a cutscene keeps the LODE the game picked */
+        memcpy(&res, (void *)(uintptr_t)(inst + 8), 8); memcpy(&wmb, (void *)(uintptr_t)res, 8);
+        if (wmb && lode_drops_mesh((const uint8_t *)(uintptr_t)wmb, lode)) finest = 0;
+    }
+    *out = finest;
 }
 /* [witchtime] issue 443: LODE of 79 models is in an event file (.wme) of their own, which the game loads when an instance's
  * flags ask for it (cutscenes; bit 0: the pause menu and photo mode) and drops 3 frames after the last one did. With

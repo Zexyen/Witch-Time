@@ -768,6 +768,13 @@ halved in 2:1 steps first).
   520x360 class is now drawn in the scene's pixels (`rs_extra_scale`, 1440 / 520 times the scale; 7.7 times the pixels of
   the pass, 604 MB of scaled images against 403 MB at 1.6). Tested on RADV at 1.6 as patches on the v0.9.3 tree; not on
   NVIDIA, Windows, Metal, or with FSR.
+- **Issue 478, the blocks were back in v1.6.0** (2026-12-28). Two things came with the move to Affogato. (1) Its translator ties
+  gl_FragCoord to the 2 x 2 quad in a stage that shuffles from a fixed lane (Hotel Luigi's point lights need that), and the
+  clouds' stages do, for their texture gradients: at a scale they read the scene's depth in blocks of 2 x 2 texels of the 520x360
+  grid (9.8 pixels wide at 1.6). `GAME_PIXEL_FRAGCOORD` (game_fx.h) turns it off here; players at a scale prepare shaders once
+  more. (2) The 1440 / 520 factor of issue 207 was left behind: `GAME_RS_EXTRA_FACTOR` (project.h). Both hooks are in Affogato
+  v0.13.6. Reproduced and checked on RADV at 1.6 with the reporter's save (Phenomenal Remnant 1, camera turned
+  around), next to a v1.5.0 build; 0.8 and 2.4 looked at with the fix only. At 1.0 nothing changes. Not run on NVIDIA or Windows.
 - **Issue 259, the cloud sea of Chapter 6's boss at a scale** (2026-11-19). That fight (`p2c0_Boss_battle_game`, Verse 11)
   draws its clouds into 800x420 targets, not 520x360: not in `rs_extra_class`, so never scaled. The sky's draws (fs #2607,
   #2623, #5757, #6141, #5577) read the 800x420x3 array at gl_FragCoord / the scene's size and also sample a small texture
@@ -928,6 +935,10 @@ multiplied into the opaque scene's HDR colour right before the one full-screen `
   did. On Highest every drawn instance asks (`h_model_frame`, `h_event_model`), as long as 16 MB of the 56 MB event heap stay
   free for the cutscenes; without that room the model stays at LOD0. Shibuya street, two runs each, RX 9070 XT: 2.31 ->
   2.90 million indices in one frame, GPU 1.29 -> 1.29 ms a frame (median); no weak GPU and no large boss was tried.
+  A level is picked for the whole model, and LODE can lack a mesh that is only used in play: Luka's `GameCoat` (`pl2000`) is
+  one triangle there, so he had no coat on Highest (issue 476, v1.6.0 and v1.6.1). A model whose LODE has under half of
+  LOD0's indices for some mesh now stays at LOD0 unless the game itself picks LODE (`model_lode.h`): `pl2000`, `pl3000`
+  (Jeanne) and `em2200` of the 167 models with LODE. Seen with `spawn pl2000` in Shibuya, not in Chapter 5.
   Highest also keeps the white puff under the flower groups drawn (issue 223, found by ekius42): it is its own model,
   `It0003_ground` (object `0xeef00`), hidden below a screen size of 0.05, the default `710082064c` stores when the object
   is set up; `lod_cut` (game_shim_eh.c) stores 1e-6 for that object instead. Objects already set up keep their cutoff
@@ -1390,6 +1401,12 @@ not changed; it is to be retired).
   a conditional branch for the add too (126 more sites in main; none lost). Census build, `phase p100_HeliportBattle`, one hit:
   180 updates at 60 and at stock 144; patched, 91 at 30, 270 at 90, 357 at 144 (that run averaged 119 fps), 714 at 240, 180 frames
   of game time each. The second three rows were not visited in these runs. Not played by hand, Windows not run.
+- **The staff deflect in the Queen Butterfly fight (issue 479, 2026-12-29)**: the boss (`71001b5ad0`) opens the window with 25 frames
+  of slow motion, which already kept the game's time, and offers the ZR prompt while an int of its own counts down from 25
+  (`71001b7074`), which didn't. It runs on a job thread, so `agbuild fps-census` leaves it out of the report. Look in the raw census
+  file for the others like it. `phase p2c0_Boss_battle_game`, no input, how long the prompt is offered: 0.40 s at 60, 0.20 s at 120
+  before; now 0.40 at 60, 0.41-0.42 at 120, 144 and 240. A scripted ZR 0.3 s after the prompt deflects at 60 (8 of 8), 120 and 144
+  (6 of 6 each). Not played by hand, Windows not run.
 - **The chapter select's ring and map (2026-11-16)**: "the pointer moves too fast above 60". The aim itself (`7100920570`,
   aim + 16) takes the step already: 1.80 map units a second at 60 and at 120. Two smoothings x += k (T - x) a frame did
   not: the ring drawn (aim + 80, `710091f1c8`) eases to the aim at 0.3 while the stick moves it and 0.05 .. 0.15 after a
@@ -1397,11 +1414,41 @@ not changed; it is to be retired).
   is 0.15). At 120 a hop's glide took 0.125 s to 90 % instead of 0.25 s and the ring led the screen's middle by 37 px
   instead of 74. Each k is now 1 - (1 - k)^step (`fps_ease`, `lifter/eh.rs` `FPS_EASE_SITES`; stock at 60): at 120 the
   glide takes 0.25 s, the ring leads by 74 px and is back in the middle as late as at 60 (scripted d-pad hops and stick
-  holds from the title, Linux, RADV; not played by hand). **The camera manager's easing serves every camera of the game**
-  and is as frame-locked in a fight above 60; there it is left alone (eased only while the chapter select's update
-  `710091dba8` runs): its modes set the rate in about 40 places, none read, some may take the step themselves. Not done:
+  holds from the title, Linux, RADV; not played by hand). The camera manager's easing
+  serves every camera of the game, and since issue 485 (next entry) it is eased for all of them. Not done:
   the aim's snap to a chapter when the stick is let go (`71009202bc`, 6 frames of t += 0.2: 0.1 s at 60, 0.05 s at 120;
   the ring's own easing hides it).
+- **The camera's easing (issue 485, 2026-12-30)**: the higher the frame rate, the harder the camera moved. Every camera mode
+  leaves its goal (eye, target, up, roll, field of view) to `7100626308`, which closes in on it by a rate per frame (+0x328,
+  0.15 for the gameplay camera), and about 50 places set that rate: no mode was found that scales it by the step. The k's are eased there for every camera
+  now (`FPS_EASE_SITES`), after the eye's and target's own factors. The rate itself starts at 0.02 after some events and
+  climbs 0.002 a frame (`7100629e7c`); that ramp and the 22 like it in the other modes are in `fps_counters.txt`.
+  Measured in the training room (stick turns, runs, a jump), how fast the camera closes in: 9.75 /s at 60, 19.5 at 120 and 39 at
+  240 before, 9.75 at 30, 60, 120, 144 and 240 now. The ramp: 1.08 s at 60, 0.54 and 0.27 before, 1.08 at 60, 120 and 240 now.
+  The spider ride at 120 and the chapter select at 60 and 120 give 9.75 too. Not done: the ramps that load the rate another way
+  (`7100628740`, `71006287a0`, `7100630520`, `7100631fd8`, `7100632558`, `7100632a70`, `71006331b0`), and the camera's shake
+  wasn't looked at. Not played by hand, Windows not run.
+- **Cloth, hair and items (issue 487, 2026-12-30)**: hair and skirts hung higher the higher the frame rate. The cloth tick
+  `71008132f8` gives gravity, wind and the joints the step, but five terms ran once a frame at full strength: the pull to where the
+  parent bone wants a joint (`71008137b0`), the pull to the animated pose (`71008142d0`), the sway's phase (`710081395c`, 5 degrees)
+  and push (`71008139b4`), and what's kept of a bend past its limit (`7100814af4`). They take the update's step now
+  (`FPS_EASE_SITES`, `cloth_step`), unless the tick's own step is a whole one: 60 fps and below, and the settling after a reset.
+  Measured in the training room with its enemy attacking, 25 s a run, how far the joints hang below the animated pose (median of the
+  seconds' medians), at 60, 120 and 240: a 12-joint cloth of Bayonetta 0.594, 0.557, 0.470 before and 0.602, 0.605, 0.609 now; her
+  120-joint one 0.0190, 0.0127, 0.0069 before and 0.0197, 0.0197, 0.0165 now.
+  Items: `It0010`, `It0014`, `It0400` and `Bab00b` turn by a constant a frame (`fps_counters.txt`). `It0010` and `It0014` on the
+  ground turned at 3, 6 and 12 rad/s at 60, 120 and 240, now 3 at all three; the others, and items flying to the player, were only
+  read. Not done: how fast `It0400` falls and flies. The sway was off in every cloth of these runs. Nothing was found in the
+  weapons' own idle animation, only their cloth. Not played by hand, Windows not run.
+- **The demon's combo finisher (issue 489, 2026-12-30)**: the purple flash at the end of a combo, and the window to call the demon
+  on it. The combo's last motion sets a count to 45 (`7100532518`, only with the skill: bit 26 of the save's flags at +0x7fc), the
+  player's tick `71004224b0` plays the flash (effect 450, `core_Mov_ComboSummonsLight`) when the count it loaded is 44, and the
+  demon button works until 0. The count ran once a frame; it's in `fps_counters.txt` now. The count then stays at 44 for two or
+  three updates at 120, so `combo_light` plays the flash only on the update that takes it below 44.
+  Measured in the training room, from the flash to the window's end: 0.72 s at 60 and 0.36 at 120 before, 0.72 at 120, 144 and 240
+  and 0.70 at 30 now, with one flash a combo. A scripted press 0.5 s after the flash was too late at 120 before, and calls the
+  demon at 60 and 120 now. Not played by hand, Windows not run. The same tick has six more counts of whole frames that aren't
+  listed (`71004228e8`, `7100422a44`, `7100422ac0`, `7100422e14`, `7100422e24`, `7100422e34`): not known what they time.
 - **Below 60 fps real time and `frame_rate = 30 .. 59` (issue 210, 2026-11-25)**: `7100c1f600` clamped gameplay steps
   to `[1.0, 2.0]` (dropping time whenever a frame exceeded 33.3 ms, so anything below 30 fps ran in slow motion), and
   the converted frame-counter / smoothing sites (`fps_ci`, `fps_cf`, `fps_fs`, `fps_ease`) were gated on `frame_rate > 60`

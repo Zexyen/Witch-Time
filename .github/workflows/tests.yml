@@ -37,7 +37,7 @@ jobs:
         run: |
           G=games/bayonetta3/runtime L=games/bayonetta3/runtime/third_party/rl_achievements
           t() { local name=$1; shift; clang -O2 -Wall -I $G -I affogato/runtime "tests/${name}_test.c" "$@" -lm -o "$RUNNER_TEMP/$name" && "$RUNNER_TEMP/$name"; }
-          for name in rebind debug_cmd training_mod quad_walk spider_ride spin_qte; do t $name; done
+          for name in rebind debug_cmd training_mod quad_walk spider_ride spin_qte model_lode; do t $name; done
           t language -w -I affogato/runtime/posix
           t presence -I affogato/runtime/posix '-D__declspec(x)=' -lpthread
           t prompts -DPROMPTS_NO_WIN -D_stricmp=strcasecmp $G/prompts.c affogato/runtime/tex_decode.c affogato/runtime/tex_pack.c

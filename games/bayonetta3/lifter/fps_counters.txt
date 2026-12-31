@@ -223,3 +223,52 @@
 710043dcd8 float += 0.1 a frame, clamped to 1.0: ridden demon +0x5620 ramp-up companion of 710043e600/710043e940 (710043af7c)  [x8 + 0]
 710043df4c float += 0.1 a frame, clamped to 1.0: ridden demon +0x5620 ramp-up companion of 710043e600/710043e940 (710043af7c)  [x8 + 0]
 710043e0a0 float += 0.1 a frame, clamped to 1.0: ridden demon +0x5630 ramp-up companion of 710043e9d8 (710043af7c)  [x8 + 0]
+# The staff deflect in the Queen Butterfly fight (issue 479, p2c0_Boss_battle_game): the boss (71001b5ad0) opens the window
+# with 25 frames of slow motion (71007a2a64, already in game time) and offers the ZR prompt while this counts down. At 120
+# the prompt was gone after 0.20 s instead of 0.40. It runs on a job thread, so a census report leaves it out.
+71001b7074 int countdown -1 a frame from 25: the deflect window, prompt 0x1a (71001b5ad0)  [x24 + 120]
+# The camera's easing rate (issue 485): most camera modes start it low and let it climb a little every frame to its limit, so
+# above 60 the camera was back at full speed too soon: 1.08 s from 0.02 to 0.15 at 60, 0.54 at 120. The gameplay camera is
+# the first (7100629c60, the only one measured), the others are the same code in the other modes.
+7100629e7c float += 0.002 a frame, clamped: the easing rate of the gameplay camera  [x19 + 1436]
+710062cdf4 float += 0.01 a frame, clamped: the easing rate  [x19 + 1436]
+710062d3a0 float += 0.01 a frame, clamped: the easing rate  [x19 + 1436]
+710062d740 float += 0.01 a frame, clamped: the easing rate  [x19 + 1436]
+710062dd0c float += 0.01 a frame, clamped: the easing rate  [x19 + 1436]
+710062f8a4 float += 0.01 a frame, clamped: the easing rate  [x19 + 1436]
+710062fc44 float += 0.01 a frame, clamped: the easing rate  [x19 + 1436]
+710062ff78 float += 0.01 a frame, clamped: the easing rate  [x19 + 1436]
+71006302c4 float += 0.01 a frame, clamped: the easing rate  [x19 + 1436]
+7100631148 float += 0.002 a frame, clamped: the easing rate  [x19 + 1436]
+7100631428 float += 0.005 a frame, clamped: the easing rate  [x19 + 1436]
+7100632314 float += 0.002 a frame, clamped: the easing rate  [x19 + 1436]
+7100633664 float += 0.01 a frame, clamped: the easing rate  [x19 + 1436]
+7100633c5c float += 0.001 a frame, clamped: the easing rate  [x19 + 1436]
+7100635104 float += 0.0125 a frame, clamped: the easing rate  [x19 + 1436]
+71006359f4 float += 0.001 a frame, clamped: the easing rate  [x19 + 1436]
+7100636cb4 float += 0.01 a frame, clamped: the easing rate  [x19 + 1436]
+71006370a0 float += 0.01 a frame, clamped: the easing rate  [x19 + 1436]
+7100637498 float += 0.01 a frame, clamped: the easing rate  [x19 + 1436]
+7100638b64 float += 0.002 a frame, clamped: the easing rate  [x19 + 1436]
+7100638e98 float += 0.002 a frame, clamped: the easing rate  [x19 + 1436]
+71006391c4 float += 0.002 a frame, clamped: the easing rate  [x19 + 1436]
+71006394ec float += 0.002 a frame, clamped: the easing rate  [x19 + 1436]
+# The gameplay camera again, read but not seen running: a second ramp of the rate, and the eye's and target's own factors
+# climbing back to 1.
+710062a004 int counter +1 a frame up to +2572: the second ramp's frames  [x19 + 2576]
+710062a03c float += 0.02 a frame, clamped to 1.0: the eye's factor  [x19 + 1444]
+710062a048 float += 0.02 a frame, clamped to 1.0: the target's factor  [x19 + 1448]
+# Items on the ground (issue 487): their bob takes the step, but their turning doesn't, so they spin faster above 60. Read in
+# the code; the material items take the step for both already. +148 is the turn around y.
+7100403a50 float += 0.05 a frame: It0010 lying on the ground  [x19 + 148]
+7100403934 float += 0.2 a frame: It0010 flying to the player  [x19 + 148]
+7100404698 float += 0.05 a frame: It0014 lying on the ground  [x19 + 148]
+710040458c float += 0.2 a frame: It0014 flying to the player  [x19 + 148]
+710040551c float += 0.05 a frame: It0400 before it falls (its idle turn is 710040573c above)  [x19 + 148]
+71004054b0 float += 0.05 a frame: It0400 falling  [x19 + 148]
+71004059b0 float += 0.2 a frame: It0400 flying to the player  [x19 + 148]
+71005e1d78 float += pi/180 a frame: Bab00b, an object that hovers in place, its turn  [x19 + 148]
+71005e1d84 float += pi/90 a frame: Bab00b, the phase of its bob  [x19 + 7620]
+# The demon's combo finisher (issue 489): the end of a combo sets this to 45 (7100532518), the purple flash plays as it goes below
+# 44 (game_shim_eh.c combo_light), and the demon button works until it is 0. At 120 that was 0.37 s instead of 0.75.
+7100422ba0 int countdown -1 a frame: the finisher's window (71004224b0)  [x22 + 12204]

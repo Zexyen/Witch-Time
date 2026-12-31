@@ -61,6 +61,9 @@
 
 #define GAME_NATIVE_H_DOCKED 900
 #define GAME_NATIVE_H_HANDHELD 496
+/* The clouds are cut out around whoever stands in front of them in a 520x360 pass, so draw it as wide as the 1440 scene, otherwise
+ * the player's outline turns into blocks (#207, #478). */
+#define GAME_RS_EXTRA_FACTOR (1440.0f / 520.0f)
 #define GAME_HAS_ASPECT 1
 #define GAME_LIVE_ASPECT 1               /* game_shim_eh.c takes a new shape while the game runs (Android foldables) */
 #define GAME_HAS_HUD_AREA 1
