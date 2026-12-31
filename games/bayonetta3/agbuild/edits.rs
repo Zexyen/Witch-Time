@@ -130,6 +130,10 @@ const UI_MARK_SITES: &[(i64, u32, u32, &str)] = &[(0x71009a83e8, 1, 0, "&c->v[1]
 /// (0x710081395c) and push (0x71008139b4), and how much of a bend past its limit is kept (0x7100814af4).
 /// And issue 489: 0x7100422b9c, where the count of the demon's combo finisher is tested for 44, the frame the purple flash
 /// plays (game_shim_eh.c combo_light).
+/// And the floors that break away in Ginnungagap, St4FloorGimmick (its update is 0x71003667c0, one routine for each kind of
+/// floor). They count whole frames for everything: the wait before a piece breaks off, gravity, the fall and the tilt. What looks
+/// like a step there (the virtual call at +0x130) always answers 1.0. First the fall and the tilt, four adds a routine, then
+/// every use of that 1.0 (game_shim_eh.c fall_step).
 const FPS_EASE_SITES: &[(i64, &str, i32, &str)] = &[
     (0x710091f1c8, "fps_ease", 1, "&c->v[1], 0, F_MLA"),
     (0x7100626410, "fps_ease", 1, "v_f3e(&c->v[1], &c->v[2], &c->v[1], 0, F_MUL, 0, 4);"),
@@ -148,6 +152,50 @@ const FPS_EASE_SITES: &[(i64, &str, i32, &str)] = &[
     (0x71008142d0, "cloth_ease", 0, "v_f3e(&c->v[1], &c->v[2], &c->v[0], 0, F_MLA, 0, 4);"),
     (0x7100814af4, "cloth_keep", 3, "fnan32(c->v[0].f[0] * c->v[3].f[0])"),
     (0x7100422b9c, "combo_light", 8, "adds32_f(&fl, (uint32_t)c->x[8], ~(uint32_t)44ULL, 1)"),
+    (0x7100367254, "fall_step", 0, "fnan32(c->v[0].f[0] + c->v[1].f[0])"),
+    (0x7100367264, "fall_step", 0, "fnan32(c->v[0].f[0] + c->v[1].f[0])"),
+    (0x7100367274, "fall_step", 0, "fnan32(c->v[0].f[0] + c->v[1].f[0])"),
+    (0x7100367280, "fall_step", 0, "fnan32(c->v[0].f[0] + c->v[2].f[0])"),
+    (0x7100367d00, "fall_step", 0, "fnan32(c->v[0].f[0] + c->v[1].f[0])"),
+    (0x7100367d0c, "fall_step", 0, "fnan32(c->v[0].f[0] + c->v[1].f[0])"),
+    (0x7100367d1c, "fall_step", 0, "fnan32(c->v[0].f[0] + c->v[1].f[0])"),
+    (0x7100367d28, "fall_step", 0, "fnan32(c->v[0].f[0] + c->v[2].f[0])"),
+    (0x7100368b7c, "fall_step", 0, "fnan32(c->v[0].f[0] + c->v[1].f[0])"),
+    (0x7100368b8c, "fall_step", 0, "fnan32(c->v[0].f[0] + c->v[1].f[0])"),
+    (0x7100368b9c, "fall_step", 0, "fnan32(c->v[0].f[0] + c->v[1].f[0])"),
+    (0x7100368ba8, "fall_step", 0, "fnan32(c->v[0].f[0] + c->v[2].f[0])"),
+    (0x7100369d3c, "fall_step", 0, "fnan32(c->v[0].f[0] + c->v[1].f[0])"),
+    (0x7100369d4c, "fall_step", 0, "fnan32(c->v[0].f[0] + c->v[1].f[0])"),
+    (0x7100369d5c, "fall_step", 0, "fnan32(c->v[0].f[0] + c->v[1].f[0])"),
+    (0x7100369d68, "fall_step", 0, "fnan32(c->v[0].f[0] + c->v[2].f[0])"),
+    (0x710036a6bc, "fall_step", 0, "fnan32(c->v[0].f[0] + c->v[1].f[0])"),
+    (0x710036a6cc, "fall_step", 0, "fnan32(c->v[0].f[0] + c->v[1].f[0])"),
+    (0x710036a6dc, "fall_step", 0, "fnan32(c->v[0].f[0] + c->v[1].f[0])"),
+    (0x710036a6e8, "fall_step", 0, "fnan32(c->v[0].f[0] + c->v[2].f[0])"),
+    (0x710036b47c, "fall_step", 0, "fnan32(c->v[0].f[0] + c->v[1].f[0])"),
+    (0x710036b48c, "fall_step", 0, "fnan32(c->v[0].f[0] + c->v[1].f[0])"),
+    (0x710036b49c, "fall_step", 0, "fnan32(c->v[0].f[0] + c->v[1].f[0])"),
+    (0x710036b4a8, "fall_step", 0, "fnan32(c->v[0].f[0] + c->v[2].f[0])"),
+    (0x710036c930, "fall_step", 0, "fnan32(c->v[0].f[0] + c->v[1].f[0])"),
+    (0x710036c940, "fall_step", 0, "fnan32(c->v[0].f[0] + c->v[1].f[0])"),
+    (0x710036c950, "fall_step", 0, "fnan32(c->v[0].f[0] + c->v[1].f[0])"),
+    (0x710036c95c, "fall_step", 0, "fnan32(c->v[0].f[0] + c->v[2].f[0])"),
+    (0x7100367240, "fall_step", 0, "* c->v[0].f[0])"),
+    (0x71003675ac, "fall_step", 0, "- c->v[0].f[0])"),
+    (0x7100367cc8, "fall_step", 0, "* c->v[0].f[0])"),
+    (0x7100368b68, "fall_step", 0, "* c->v[0].f[0])"),
+    (0x7100368e78, "fall_step", 0, "* c->v[0].f[0])"),
+    (0x7100369d28, "fall_step", 0, "* c->v[0].f[0])"),
+    (0x710036a0b0, "fall_step", 0, "* c->v[0].f[0])"),
+    (0x710036a49c, "fall_step", 0, "- c->v[0].f[0])"),
+    (0x710036a510, "fall_step", 0, "- c->v[0].f[0])"),
+    (0x710036a57c, "fall_step", 0, "- c->v[0].f[0])"),
+    (0x710036a6a8, "fall_step", 0, "(c->v[0].f[0] *"),
+    (0x710036a718, "fall_step", 0, "(c->v[0].f[0] *"),
+    (0x710036b468, "fall_step", 0, "* c->v[0].f[0])"),
+    (0x710036b7b0, "fall_step", 0, "* c->v[0].f[0])"),
+    (0x710036c91c, "fall_step", 0, "* c->v[0].f[0])"),
+    (0x710036cccc, "fall_step", 0, "* c->v[0].f[0])"),
 ];
 
 /// [witchtime] frame rates above 60: hardcoded -1/60 float countdowns whose store uses a computed address

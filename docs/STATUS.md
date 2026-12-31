@@ -1449,6 +1449,14 @@ not changed; it is to be retired).
   and 0.70 at 30 now, with one flash a combo. A scripted press 0.5 s after the flash was too late at 120 before, and calls the
   demon at 60 and 120 now. Not played by hand, Windows not run. The same tick has six more counts of whole frames that aren't
   listed (`71004228e8`, `7100422a44`, `7100422ac0`, `7100422e14`, `7100422e24`, `7100422e34`): not known what they time.
+- **The breaking floors of Ginnungagap (issue 487, 2026-12-31)**: they fell apart too fast above 60. `St4FloorGimmick` (objects c8600-04,
+  f8610-14 and f8810-15, update `71003667c0`, seven routines) counts whole frames for the wait before a piece breaks off, gravity, the
+  fall and the tilt. Its step is the virtual call at +0x130, which always answers 1.0 (`71000005ac`). Every use of it there and the
+  fall's own adds take the update's step now (`fall_step`, 44 sites in `FPS_EASE_SITES`). Other classes may use the same call, not looked at.
+  Measured: from `phase p860_Hazama_BrokenGround1` a f8614 piece falls 200 units in 1.77, 0.89 and 0.44 s at 60, 120 and 240 before,
+  1.77, 1.78 and 1.78 now. From `phase p880_Hazama_BreakRoad02`, with a test build starting a 60 frame wait, the wait took 0.97 s at 60
+  and 0.48 at 120 before, 0.98 at 120 now. Seen running: the routines of f8610-12, f8614 and f8810 / f8812-15; the other four were only
+  read. Not done: the trembling's random kicks, and the two counts at object + 0x7fd8 / + 0x7fe0. Not played by hand, Windows not run.
 - **Below 60 fps real time and `frame_rate = 30 .. 59` (issue 210, 2026-11-25)**: `7100c1f600` clamped gameplay steps
   to `[1.0, 2.0]` (dropping time whenever a frame exceeded 33.3 ms, so anything below 30 fps ran in slow motion), and
   the converted frame-counter / smoothing sites (`fps_ci`, `fps_cf`, `fps_fs`, `fps_ease`) were gated on `frame_rate > 60`
