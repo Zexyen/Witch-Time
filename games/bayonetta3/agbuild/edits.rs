@@ -125,6 +125,9 @@ const UI_MARK_SITES: &[(i64, u32, u32, &str)] = &[(0x71009a83e8, 1, 0, "&c->v[1]
 /// frame's pitch (s9) and yaw (s0) from the stick, where the mouse's angle is added (game_shim_eh.c mouse_cam).
 /// And issue 453: 0x7100199128, the ridden spider's jump off a wall, where its ray for the wall has just answered in w0
 /// (game_shim_eh.c wall_held).
+/// And issue 487, the cloth and hair tick 0x71008132f8. Gravity, wind and the joints take the step there, but these don't:
+/// the pull to where the parent bone wants a joint (0x710081379c) and to the animated pose (0x71008142d0), the sway's phase
+/// (0x710081395c) and push (0x71008139b4), and how much of a bend past its limit is kept (0x7100814af4).
 const FPS_EASE_SITES: &[(i64, &str, i32, &str)] = &[
     (0x710091f1c8, "fps_ease", 1, "&c->v[1], 0, F_MLA"),
     (0x7100626410, "fps_ease", 1, "v_f3e(&c->v[1], &c->v[2], &c->v[1], 0, F_MUL, 0, 4);"),
@@ -137,6 +140,11 @@ const FPS_EASE_SITES: &[(i64, &str, i32, &str)] = &[
     (0x7100199128, "wall_held", 0, "c->x[25] = (uint32_t)(0U | (uint32_t)c->x[0]);"),
     (0x7100cc379c, "fps_rumble_rem", 0, "c->x[12] = (uint32_t)((uint32_t)c->x[12] - 2ULL);"),
     (0x7100cc3800, "fps_rumble_rem", 0, "c->x[12] = (uint32_t)((uint32_t)c->x[12] - 2ULL);"),
+    (0x710081379c, "cloth_ease", 0, "fnan32((float)1.0);"),
+    (0x710081395c, "cloth_scale", 0, "fnan32(c->v[1].f[0] + c->v[0].f[0])"),
+    (0x71008139b4, "cloth_scale", 1, "v_f3e(&c->v[0], &c->v[0], &c->v[1], 0, F_MUL, 0, 4);"),
+    (0x71008142d0, "cloth_ease", 0, "v_f3e(&c->v[1], &c->v[2], &c->v[0], 0, F_MLA, 0, 4);"),
+    (0x7100814af4, "cloth_keep", 3, "fnan32(c->v[0].f[0] * c->v[3].f[0])"),
 ];
 
 /// [witchtime] frame rates above 60: hardcoded -1/60 float countdowns whose store uses a computed address

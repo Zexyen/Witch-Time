@@ -258,3 +258,14 @@
 710062a004 int counter +1 a frame up to +2572: the second ramp's frames  [x19 + 2576]
 710062a03c float += 0.02 a frame, clamped to 1.0: the eye's factor  [x19 + 1444]
 710062a048 float += 0.02 a frame, clamped to 1.0: the target's factor  [x19 + 1448]
+# Items on the ground (issue 487): their bob takes the step, but their turning doesn't, so they spin faster above 60. Read in
+# the code; the material items take the step for both already. +148 is the turn around y.
+7100403a50 float += 0.05 a frame: It0010 lying on the ground  [x19 + 148]
+7100403934 float += 0.2 a frame: It0010 flying to the player  [x19 + 148]
+7100404698 float += 0.05 a frame: It0014 lying on the ground  [x19 + 148]
+710040458c float += 0.2 a frame: It0014 flying to the player  [x19 + 148]
+710040551c float += 0.05 a frame: It0400 before it falls (its idle turn is 710040573c above)  [x19 + 148]
+71004054b0 float += 0.05 a frame: It0400 falling  [x19 + 148]
+71004059b0 float += 0.2 a frame: It0400 flying to the player  [x19 + 148]
+71005e1d78 float += pi/180 a frame: Bab00b, an object that hovers in place, its turn  [x19 + 148]
+71005e1d84 float += pi/90 a frame: Bab00b, the phase of its bob  [x19 + 7620]
