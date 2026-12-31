@@ -1414,11 +1414,20 @@ not changed; it is to be retired).
   is 0.15). At 120 a hop's glide took 0.125 s to 90 % instead of 0.25 s and the ring led the screen's middle by 37 px
   instead of 74. Each k is now 1 - (1 - k)^step (`fps_ease`, `lifter/eh.rs` `FPS_EASE_SITES`; stock at 60): at 120 the
   glide takes 0.25 s, the ring leads by 74 px and is back in the middle as late as at 60 (scripted d-pad hops and stick
-  holds from the title, Linux, RADV; not played by hand). **The camera manager's easing serves every camera of the game**
-  and is as frame-locked in a fight above 60; there it is left alone (eased only while the chapter select's update
-  `710091dba8` runs): its modes set the rate in about 40 places, none read, some may take the step themselves. Not done:
+  holds from the title, Linux, RADV; not played by hand). The camera manager's easing
+  serves every camera of the game, and since issue 485 (next entry) it is eased for all of them. Not done:
   the aim's snap to a chapter when the stick is let go (`71009202bc`, 6 frames of t += 0.2: 0.1 s at 60, 0.05 s at 120;
   the ring's own easing hides it).
+- **The camera's easing (issue 485, 2026-12-30)**: the higher the frame rate, the harder the camera moved. Every camera mode
+  leaves its goal (eye, target, up, roll, field of view) to `7100626308`, which closes in on it by a rate per frame (+0x328,
+  0.15 for the gameplay camera), and about 50 places set that rate: no mode was found that scales it by the step. The k's are eased there for every camera
+  now (`FPS_EASE_SITES`), after the eye's and target's own factors. The rate itself starts at 0.02 after some events and
+  climbs 0.002 a frame (`7100629e7c`); that ramp and the 22 like it in the other modes are in `fps_counters.txt`.
+  Measured in the training room (stick turns, runs, a jump), how fast the camera closes in: 9.75 /s at 60, 19.5 at 120 and 39 at
+  240 before, 9.75 at 30, 60, 120, 144 and 240 now. The ramp: 1.08 s at 60, 0.54 and 0.27 before, 1.08 at 60, 120 and 240 now.
+  The spider ride at 120 and the chapter select at 60 and 120 give 9.75 too. Not done: the ramps that load the rate another way
+  (`7100628740`, `71006287a0`, `7100630520`, `7100631fd8`, `7100632558`, `7100632a70`, `71006331b0`), and the camera's shake
+  wasn't looked at. Not played by hand, Windows not run.
 - **Below 60 fps real time and `frame_rate = 30 .. 59` (issue 210, 2026-11-25)**: `7100c1f600` clamped gameplay steps
   to `[1.0, 2.0]` (dropping time whenever a frame exceeded 33.3 ms, so anything below 30 fps ran in slow motion), and
   the converted frame-counter / smoothing sites (`fps_ci`, `fps_cf`, `fps_fs`, `fps_ease`) were gated on `frame_rate > 60`
