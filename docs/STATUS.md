@@ -1440,6 +1440,15 @@ not changed; it is to be retired).
   ground turned at 3, 6 and 12 rad/s at 60, 120 and 240, now 3 at all three; the others, and items flying to the player, were only
   read. Not done: how fast `It0400` falls and flies. The sway was off in every cloth of these runs. Nothing was found in the
   weapons' own idle animation, only their cloth. Not played by hand, Windows not run.
+- **The demon's combo finisher (issue 489, 2026-12-30)**: the purple flash at the end of a combo, and the window to call the demon
+  on it. The combo's last motion sets a count to 45 (`7100532518`, only with the skill: bit 26 of the save's flags at +0x7fc), the
+  player's tick `71004224b0` plays the flash (effect 450, `core_Mov_ComboSummonsLight`) when the count it loaded is 44, and the
+  demon button works until 0. The count ran once a frame; it's in `fps_counters.txt` now. The count then stays at 44 for two or
+  three updates at 120, so `combo_light` plays the flash only on the update that takes it below 44.
+  Measured in the training room, from the flash to the window's end: 0.72 s at 60 and 0.36 at 120 before, 0.72 at 120, 144 and 240
+  and 0.70 at 30 now, with one flash a combo. A scripted press 0.5 s after the flash was too late at 120 before, and calls the
+  demon at 60 and 120 now. Not played by hand, Windows not run. The same tick has six more counts of whole frames that aren't
+  listed (`71004228e8`, `7100422a44`, `7100422ac0`, `7100422e14`, `7100422e24`, `7100422e34`): not known what they time.
 - **Below 60 fps real time and `frame_rate = 30 .. 59` (issue 210, 2026-11-25)**: `7100c1f600` clamped gameplay steps
   to `[1.0, 2.0]` (dropping time whenever a frame exceeded 33.3 ms, so anything below 30 fps ran in slow motion), and
   the converted frame-counter / smoothing sites (`fps_ci`, `fps_cf`, `fps_fs`, `fps_ease`) were gated on `frame_rate > 60`

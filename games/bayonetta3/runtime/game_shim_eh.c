@@ -980,6 +980,10 @@ static float cloth_step(Ctx *c) {
 void cloth_ease(Ctx *c, int r) { if (cloth_step(c) < 1.0f) fps_ease(c, r); }
 void cloth_scale(Ctx *c, int r) { c->v[r].f[0] *= cloth_step(c); }
 void cloth_keep(Ctx *c, int r) { c->v[r].f[0] = powf(c->v[r].f[0], cloth_step(c)); }
+/* The purple flash at the end of a combo (#489): its count goes from 45 to 0, and the game plays the flash when the count it just
+ * loaded (w8) is 44. Above 60 fps the count stays at 44 for more than one update and below 60 it can skip it, so the flash goes
+ * with the one update that takes the count (w9 is the new one) below 44. At 60 that's the same frame as before. */
+void combo_light(Ctx *c, int r) { c->x[r] = (int32_t)c->x[r] >= 44 && (int32_t)c->x[9] < 44 ? 44 : 0; }
 /* f_71007077d0(w0): the game's set / clear of flag 28, called by a scene's start (0x7100bb1bf4) and end (0x7100bb2a6c, after it
  * zeroes the movie handle at +168). A movie scene left without it plays on with the subtitles of a 30 fps scene (#72), so it is
  * set again here. Not seen on Linux; the line in the log tells whether that is what a reporter's PC does. */
