@@ -980,6 +980,8 @@ static float cloth_step(Ctx *c) {
 void cloth_ease(Ctx *c, int r) { if (cloth_step(c) < 1.0f) fps_ease(c, r); }
 void cloth_scale(Ctx *c, int r) { c->v[r].f[0] *= cloth_step(c); }
 void cloth_keep(Ctx *c, int r) { c->v[r].f[0] = powf(c->v[r].f[0], cloth_step(c)); }
+/* the breaking floors of Ginnungagap count in 60 Hz frames, so only this update's part of a frame is taken (#487) */
+void fall_step(Ctx *c, int r) { if (fc_sites_on()) c->v[r].f[0] *= fps_ease_step(); }
 /* The purple flash at the end of a combo (#489): its count goes from 45 to 0, and the game plays the flash when the count it just
  * loaded (w8) is 44. Above 60 fps the count stays at 44 for more than one update and below 60 it can skip it, so the flash goes
  * with the one update that takes the count (w9 is the new one) below 44. At 60 that's the same frame as before. */
