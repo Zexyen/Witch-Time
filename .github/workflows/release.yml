@@ -20,5 +20,5 @@ permissions:
 
 jobs:
   release:
-    uses: Zexyen/Affogato/.github/workflows/release.yml@v0.13.7
+    uses: Zexyen/Affogato/.github/workflows/release.yml@v0.13.9
     with: { android: true }     # the app in android/ (android/README.md): built, not in the release yet
