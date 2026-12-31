@@ -20,7 +20,7 @@
 #define GAME_BUILTIN_MODS(X) \
     X("training-infinite-hp", "Training room: infinite enemy HP", "Enemies in the training room cannot die and refill their health; next start")
 #define GAME_MODS_NOTE " No achievements while a code mod is on."
-#define GAME_PROGRAM_MISSING "The Old Picture Book isn't built. Use Change dump to pick an XCI or NSP with Update 1.2.0."
+#define GAME_PROGRAM_MISSING "The Old Picture Book isn't built. Use Change dump: an XCI or NSP with Update 1.2.0, or a folder with program1."
 
 /* What nn::settings gives the game (its main has these ten). */
 #define GAME_LANGUAGES(X) \
