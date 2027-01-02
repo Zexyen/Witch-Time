@@ -134,6 +134,7 @@ const UI_MARK_SITES: &[(i64, u32, u32, &str)] = &[(0x71009a83e8, 1, 0, "&c->v[1]
 /// floor). They count whole frames for everything: the wait before a piece breaks off, gravity, the fall and the tilt. What looks
 /// like a step there (the virtual call at +0x130) always answers 1.0. First the fall and the tilt, four adds a routine, then
 /// every use of that 1.0 (game_shim_eh.c fall_step).
+/// And issue 497: 0x71008ddda4, where the credits let the game run again behind the black screen (game_shim_eh.c credits_hold).
 const FPS_EASE_SITES: &[(i64, &str, i32, &str)] = &[
     (0x710091f1c8, "fps_ease", 1, "&c->v[1], 0, F_MLA"),
     (0x7100626410, "fps_ease", 1, "v_f3e(&c->v[1], &c->v[2], &c->v[1], 0, F_MUL, 0, 4);"),
@@ -152,6 +153,7 @@ const FPS_EASE_SITES: &[(i64, &str, i32, &str)] = &[
     (0x71008142d0, "cloth_ease", 0, "v_f3e(&c->v[1], &c->v[2], &c->v[0], 0, F_MLA, 0, 4);"),
     (0x7100814af4, "cloth_keep", 3, "fnan32(c->v[0].f[0] * c->v[3].f[0])"),
     (0x7100422b9c, "combo_light", 8, "adds32_f(&fl, (uint32_t)c->x[8], ~(uint32_t)44ULL, 1)"),
+    (0x71008ddda4, "credits_hold", 25, "wr32(a, (uint32_t)c->x[8]);"),
     (0x7100367254, "fall_step", 0, "fnan32(c->v[0].f[0] + c->v[1].f[0])"),
     (0x7100367264, "fall_step", 0, "fnan32(c->v[0].f[0] + c->v[1].f[0])"),
     (0x7100367274, "fall_step", 0, "fnan32(c->v[0].f[0] + c->v[1].f[0])"),
@@ -580,6 +582,18 @@ mod tests {
             assert!(!guard_model_manager_publish(&im, 0x7100bdb570, &mut other_call));
             assert_eq!(other_call, expected);
         }
+    }
+
+    #[test]
+    fn credits_hold_sits_on_the_store_that_ends_the_pause() {
+        const ENTRY: i64 = 0x71008dd9b4;
+        const STORE: i64 = 0x71008ddda4;
+        let (im, mut lines) = guard_site(&[(STORE, 0xb9000328)], true, true, ENTRY, 0x71008de024); // str w8, [x25]
+        let plain = lines[0].1.clone();
+        edit_function(&im, ENTRY, &mut lines);
+        assert_eq!(lines[0].1, format!("{{ extern void credits_hold(Ctx *, int); credits_hold(c, 25); }} {}", plain));
+        let native = native_edit(ENTRY, STORE, &plain, &lines[0].1).unwrap();
+        assert_eq!((native.kind, native.name), ("pre1", "credits_hold"));
     }
 
     #[test]

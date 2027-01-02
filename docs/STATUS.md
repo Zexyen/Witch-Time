@@ -1457,6 +1457,16 @@ not changed; it is to be retired).
   1.77, 1.78 and 1.78 now. From `phase p880_Hazama_BreakRoad02`, with a test build starting a 60 frame wait, the wait took 0.97 s at 60
   and 0.48 at 120 before, 0.98 at 120 now. Seen running: the routines of f8610-12, f8614 and f8810 / f8812-15; the other four were only
   read. Not done: the trembling's random kicks, and the two counts at object + 0x7fd8 / + 0x7fe0. Not played by hand, Windows not run.
+- **Bayonetta fighting on behind the credits (issue 497, 2027-01-02)**: after chapter 14's last credits fight (`p700_Ending_Battle_4`,
+  `71008dd9b4`) the game sets 0x60000000 in the third group of state flags (`[710249c388]` + 0x10), and 0x40000000 is what stops
+  the player's update. A scene's start clears that bit (`71007b5ef8`). At 60 the scene that follows the fight has started before
+  the flags are set, at 120 it starts a frame after, so the bit was lost and the pad still moved her behind the black credits.
+  `credits_hold` sets it again at `71008ddda4`, where the game starts running again after the scene, and the game clears it itself
+  at the end (`71008ddf04`).
+  Run from `phase p700_Ending_Battle_1` with the movies on, pressing buttons during the black part: she jumped and moved at 120
+  before, and stands still at 120 now, as at 60. Not played by hand, Windows not run.
+  The credits fights (verses 5 to 8) end at fixed places in the music, in ms (`71008df2c8`), so they're short by design: verses 6
+  to 8 took 25.1 to 25.5 s from start to end, results included, at 60 and at 120.
 - **Below 60 fps real time and `frame_rate = 30 .. 59` (issue 210, 2026-11-25)**: `7100c1f600` clamped gameplay steps
   to `[1.0, 2.0]` (dropping time whenever a frame exceeded 33.3 ms, so anything below 30 fps ran in slow motion), and
   the converted frame-counter / smoothing sites (`fps_ci`, `fps_cf`, `fps_fs`, `fps_ease`) were gated on `frame_rate > 60`

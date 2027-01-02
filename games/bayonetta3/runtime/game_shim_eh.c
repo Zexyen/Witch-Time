@@ -986,6 +986,11 @@ void fall_step(Ctx *c, int r) { if (fc_sites_on()) c->v[r].f[0] *= fps_ease_step
  * loaded (w8) is 44. Above 60 fps the count stays at 44 for more than one update and below 60 it can skip it, so the flash goes
  * with the one update that takes the count (w9 is the new one) below 44. At 60 that's the same frame as before. */
 void combo_light(Ctx *c, int r) { c->x[r] = (int32_t)c->x[r] >= 44 && (int32_t)c->x[9] < 44 ? 44 : 0; }
+/* The black part of the credits (#497). After the last fight the game sets 0x40000000 so Bayonetta stops, and a scene's start clears
+ * it (0x71007b5ef8). At 60 the scene after that fight has already started by then, at 120 it starts a frame later and the flag is
+ * lost, so you could hear her fight on behind the credits. It goes back on as the game starts running again after the scene, and
+ * the game clears it itself when the credits are over. */
+void credits_hold(Ctx *c, int r) { uint64_t a = c->x[r] + 0x10; wr32(a, rd32(a) | 0x40000000u); }
 /* f_71007077d0(w0): the game's set / clear of flag 28, called by a scene's start (0x7100bb1bf4) and end (0x7100bb2a6c, after it
  * zeroes the movie handle at +168). A movie scene left without it plays on with the subtitles of a 30 fps scene (#72), so it is
  * set again here. Not seen on Linux; the line in the log tells whether that is what a reporter's PC does. */
