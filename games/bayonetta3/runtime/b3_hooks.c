@@ -15,11 +15,15 @@
 void options_row_install(void);                         /* options_row.c */
 void presence_start(void);                              /* presence.c */
 static void ret0(Ctx *c) { c->x[0] = 0; }
+static void ret1(Ctx *c) { c->x[0] = 1; }
 void register_b3_game(void) {
     static const ImportDef imports[] = {
         {"_ZN2nn3hid21ShowControllerSupportERKNS0_20ControllerSupportArgE", ret0},      /* the applet: "controllers are fine" */
+        /* The game only asks this about Bayonetta 1 and 2, to put Scarborough Fair and Love Is Blue in the shop. A PC has
+         * neither game's save, so say yes for both, otherwise nobody can get them (#495). */
+        {"_ZN2nn2fs18IsSaveDataExistingENS_13ApplicationIdERKNS_7account3UidE", ret1},
     };
-    register_imports(imports, 1);
+    register_imports(imports, sizeof imports / sizeof *imports);
     options_row_install();
     presence_start();
     achievements_start();
